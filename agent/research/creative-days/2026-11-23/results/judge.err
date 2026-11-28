@@ -1,0 +1,12 @@
+
+Fetching 5 files:   0%|          | 0/5 [00:00<?, ?it/s]
+Fetching 5 files: 100%|██████████| 5/5 [00:00<00:00, 725.41it/s]
+$HOME/.pi/agent/research/creative-days/2026-11-23/judge.py:28: RuntimeWarning: laya: this checkpoint ships invalid temperatures or values outside [0.5, 5]; using choice:11+=0.10058280825614929 -> 0.5. Treat confidence from the affected entries as uncalibrated.
+  agent = laya.Agent("convaiinnovations/laya")
+Traceback (most recent call last):
+  File "$HOME/.pi/agent/research/creative-days/2026-11-23/judge.py", line 96, in <module>
+    main()
+  File "$HOME/.pi/agent/research/creative-days/2026-11-23/judge.py", line 61, in main
+    p = float(a.get("p", a.get("noul", a.get("probabilities", [0, 0])[-1] if isinstance(a.get("probabilities"), list) else 0)))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: float() argument must be a string or a real number, not 'NoneType'

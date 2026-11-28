@@ -38,6 +38,8 @@ POLICY = HERE / "policy.json"
 RUNNER = Path(os.environ.get("CONFIRM_RUNNER", str(HERE / "run.py")))
 GATE = HERE / "gate.py"
 STAMP = re.compile(r"^\d{8}T\d{6}$")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract as eval_contract  # noqa: E402  (frozen evaluation contract, candidate-independent)
 
 
 def sha_bytes(b):
@@ -93,7 +95,9 @@ def family(seed):
         t = _audit_mix.build(gen_seed(seed, "audit", i))
         tasks.append({"id": f"audit-mix-conf-{i}", "prompt": audit_prompt,
                       "files": t["files"], "verify_files": t["verify_files"],
-                      "verify": t["verify"]})
+                      "verify": t["verify"],
+                      "_selftest": {"good": t.get("good"), "bad": t.get("bad"),
+                                    "tolerant": t.get("tolerant")}})
     # the dev suite used version 4.2/5.1; confirmation uses an unseen version and component set.
     for i, (ver, comps) in enumerate((("6.3", "api,auth,billing,search,docs"),
                                       ("6.4", "api,auth,billing,inventory,docs")), 1):
@@ -104,10 +108,14 @@ def family(seed):
                       f"changes.csv and following every rule in POLICY.md exactly. The judge "
                       f"checks POLICY.md rule by rule; one violated rule fails the task.",
                       "files": b["files"], "verify_files": b["verify_files"],
-                      "verify": b["verify"]})
+                      "verify": b["verify"],
+                      "_selftest": {"good": b.get("good"), "bad": b.get("bad"),
+                                    "tolerant": b.get("tolerant")}})
     for i in (1, 2, 3):
         t = _holdout.build(gen_seed(seed, "settlement", i), i)
         t["id"] = f"settlement-audit-{i}"
+        t["_selftest"] = {"good": t.get("selftest_good"), "bad": t.get("selftest_bad"),
+                          "tolerant": t.get("tolerant")}
         tasks.append(t)
     return tasks
 
@@ -137,6 +145,26 @@ def require_freeze(arm):
     return arm, f, fp
 
 
+def answers_commit(files):
+    """The commitment published in the public suite. The verify_files themselves are revealed only
+    after the arm has run, so the answer for an unseen instance does not exist on disk before the
+    candidate is measured; any post-hoc edit changes this hash and voids the confirmation."""
+    return sha_bytes(json.dumps(files or {}, sort_keys=True, separators=(",", ":")).encode())
+
+
+def split_answers(tasks):
+    """Public tasks carry inputs + answer_commit; the judge-owned files go to the sealed store."""
+    public, sealed = [], {}
+    for t in tasks:
+        t = dict(t)
+        entry = {"verify_files": t.pop("verify_files", {}) or {},
+                 "selftest": {k: v or {} for k, v in (t.pop("_selftest", {}) or {}).items()}}
+        sealed[t["id"]] = entry
+        t["answer_commit"] = answers_commit(entry)
+        public.append(t)
+    return public, sealed
+
+
 def cmd_freeze(a):
     arm = Path(a.arm).resolve()
     if not arm.is_file():
@@ -150,10 +178,12 @@ def cmd_freeze(a):
     if prior:
         raise SystemExit(f"REFUSE: {arm.name} ({s[:12]}) already has {len(prior)} measured run(s) "
                          f"— freeze must happen before the first result exists")
+    con = eval_contract.build()                 # what decides a score, frozen before any result
     f = {"arm": str(arm), "arm_sha": s, "frozen_at": time.time(),
          "frozen_stamp": time.strftime("%Y%m%dT%H%M%S", time.gmtime()),
          "seed": sha_bytes((s + secrets.token_hex(16)).encode()),
-         "k": k_default(), "alpha": alpha_default()}
+         "k": k_default(), "alpha": alpha_default(),
+         "contract": con, "contract_sha": con["contract_sha"]}
     CONFIRM.mkdir(exist_ok=True)
     fp.write_text(json.dumps(f, indent=1))
     print(f"frozen {arm.name} {s[:12]} -> {fp}  seed {f['seed'][:16]}…  k={f['k']}")
@@ -166,25 +196,46 @@ def cmd_build(a):
     if out.exists():
         raise SystemExit(f"REFUSE: {out} already exists — a confirmation family is generated once "
                          f"and never regenerated to fit the results")
+    # The judge half (fixtures, judge code, policy, invocation) must be byte-identical to the
+    # freeze. The suite half is new by design; a changed judge is a different measurement.
+    drift = eval_contract.drift(f.get("contract"), eval_contract.build())
+    if drift:
+        raise SystemExit("REFUSE: the evaluation contract changed after the freeze — regenerate "
+                         "nothing, refreeze the candidate:\n  " + "\n  ".join(drift))
     tasks = family(f["seed"])
     ids = [t["id"] for t in tasks]
     if len(ids) != len(set(ids)):
         raise SystemExit(f"REFUSE: duplicate task ids in generated family: {ids}")
-    suite = {"tasks": tasks}
-    body = json.dumps(suite, indent=1)
+    public, sealed = split_answers(tasks)
+    body = json.dumps({"tasks": public}, indent=1)
     sys.path.insert(0, str(HERE))
     import run as runner
     out.mkdir(parents=True)
     (out / "suite.json").write_text(body)
+    # Commit-then-reveal: the public index has the inputs and a commitment, not the answers. The
+    # sealed store is 0600 in a 0700 directory and is never named to the runner as a cwd; the real
+    # guarantee is temporal + the commitment, because same-uid isolation is agenda #267.
+    sealed_dir = out / "sealed"
+    sealed_dir.mkdir(mode=0o700)
+    sealed_path = sealed_dir / "answers.json"
+    sealed_body = json.dumps(sealed, sort_keys=True, indent=1)
+    sealed_path.write_text(sealed_body)
+    os.chmod(sealed_path, 0o600)
     judge_sha = runner.suite_sha(suite_path=out / "suite.json")
+    fam_contract = eval_contract.build(suite_path=out / "suite.json")
     manifest = {**f, "dir": str(out), "suite_path": str(out / "suite.json"),
                 "suite_sha": sha_bytes(body.encode()), "judge_sha": judge_sha,
                 "created_at": time.time(),
                 "created_stamp": time.strftime("%Y%m%dT%H%M%S", time.gmtime()),
-                "tasks": ids}
+                "tasks": ids,
+                "contract": fam_contract, "contract_sha": fam_contract["contract_sha"],
+                "answers_path": str(sealed_path), "answers_sha": sha_file(sealed_path),
+                "answer_commits": {t["id"]: t["answer_commit"] for t in public},
+                "answers_revealed": False}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     print(f"built {len(ids)} confirmation task(s) in {out}: {', '.join(ids)}")
-    print(f"manifest {out / 'manifest.json'}  judge {judge_sha[:12]}")
+    print(f"manifest {out / 'manifest.json'}  judge {judge_sha[:12]}  "
+          f"answers sealed {manifest['answers_sha'][:12]}")
     return 0
 
 
@@ -206,7 +257,8 @@ def cmd_measure(a):
         for name, arm_path in order:
             cmd = [sys.executable, str(RUNNER), "--arm", arm_path, "--suite", man["suite_path"],
                    "--tasks", tasks, "--reps", "1", "--tag", f"confirm-r{rep}",
-                   "--variant-seed", man["seed"], "--confirm-sha", man["judge_sha"]]
+                   "--variant-seed", man["seed"], "--confirm-sha", man["judge_sha"],
+                   "--answers", man["answers_path"]]
             p = subprocess.run(cmd, capture_output=True, text=True)
             if p.returncode != 0:
                 print(p.stdout[-1200:] + p.stderr[-1200:])
@@ -315,12 +367,30 @@ def cmd_decide(a):
     if bad:
         print(bad)
         return 1
+    # A score may only be read if the judge that produced it is still the judge on disk.
+    drift = eval_contract.drift(man.get("contract"), eval_contract.build(suite_path=out / "suite.json"))
+    if drift:
+        print("VOID: the evaluation contract changed after the family was built — these numbers "
+              "were produced by a judge that no longer exists:\n  " + "\n  ".join(drift))
+        return 1
+    if sha_file(out / "suite.json") != man.get("suite_sha"):
+        print("VOID: the public suite changed after the family was built")
+        return 1
     # The development suite is the floor: a candidate that regresses it cannot be promoted on a
     # confirmation family, however good that family looks.
     if not a.dev_base or not a.dev_cand:
         print("REFUSE: --dev-base and --dev-cand are required — the pinned dev suite is the "
               "regression floor; confirmation alone is not a promotion")
         return 1
+    # Reveal: the sealed answers must still hash to the commitments published before the arm ran.
+    if not man.get("answers_path") or sha_file(man["answers_path"]) != man.get("answers_sha"):
+        print("VOID: the sealed answers changed after the family was built")
+        return 1
+    sealed = load_json(man["answers_path"])
+    for tid, commit in (man.get("answer_commits") or {}).items():
+        if answers_commit(sealed.get(tid)) != commit:
+            print(f"VOID: sealed answer for {tid} does not match its frozen commitment")
+            return 1
     floor = subprocess.run([sys.executable, str(GATE), a.dev_base, a.dev_cand],
                            capture_output=True, text=True)
     floor_out = (floor.stdout + floor.stderr).strip()

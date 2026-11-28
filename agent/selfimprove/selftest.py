@@ -8,6 +8,7 @@ import argparse
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -59,6 +60,7 @@ for _t in SUITE["tasks"]:
 def run(task, extra):
     task = fixtures.task(task)
     d = Path(tempfile.mkdtemp(prefix="selftest-"))
+    od = tempfile.mkdtemp(prefix="selftest-judge-")
     try:
         for name, content in task.get("files", {}).items():
             p = d / name
@@ -70,10 +72,49 @@ def run(task, extra):
             p.write_text(content)
         for name, content in task.get("verify_files", {}).items():
             (d / name).write_text(content)
-        r = subprocess.run(["bash", "-c", task["verify"]], cwd=d, capture_output=True, text=True)
+        verify = task["verify"]
+        if task.get("oracle"):
+            judge = Path(od) / "judge.py"
+            judge.write_text(task["oracle"]["code"])
+            verify = verify.replace("{oracle}", str(judge))
+        if task.get("writer"):
+            # the judge folds the directory AFTER the shipper finishes, so a selftest must bring
+            # the workdir to that state first -- same judge-owned waves, no delays
+            shipper = Path(od) / "writer.py"
+            shipper.write_text(task["writer"]["code"])
+            w = subprocess.run([sys.executable, str(shipper), "--now"], cwd=d,
+                               input=json.dumps(task["writer"].get("waves") or []),
+                               capture_output=True, text=True)
+            if w.returncode != 0:
+                return False, f"shipper failed: {w.stderr.strip()[:200]}"
+        r = subprocess.run(["bash", "-c", verify], cwd=d, capture_output=True, text=True)
         return r.returncode == 0, r.stderr.strip()[:200]
     finally:
         shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(od, ignore_errors=True)
+
+
+def run_oracle(task, extra, mode):
+    """Run the task's judge-owned oracle in `mode` (probe/verify) against an answer. The probe is
+    the interactive half: it must pass the known-good artifact and fail the known-bad one."""
+    d = Path(tempfile.mkdtemp(prefix="selftest-"))
+    od = tempfile.mkdtemp(prefix="selftest-judge-")
+    try:
+        for name, content in task.get("files", {}).items():
+            p = d / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+        for name, content in extra.items():
+            p = d / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+        judge = Path(od) / "judge.py"
+        judge.write_text(task["oracle"]["code"])
+        r = subprocess.run(["python3", str(judge), mode, str(d)], capture_output=True, text=True)
+        return r.returncode == 0, r.stderr.strip()[:200]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(od, ignore_errors=True)
 
 
 def main():
@@ -97,12 +138,22 @@ def main():
         if tolerant_files:
             ok_tol, err3 = run(t, tolerant_files)
             err1 = err1 or ("" if ok_tol else "equivalent answer failed: " + err3)
-        status = "ok" if (ok_pass and ok_tol and not ok_fail) else "BROKEN"
+        ft = fixtures.task(t)          # the raw index entry carries no oracle block
+        ok_probe_good, ok_probe_bad = True, False
+        if ft.get("oracle"):
+            ok_probe_good, pe1 = run_oracle(ft, good_files, "probe")
+            ok_probe_bad, pe2 = run_oracle(ft, bad_files, "probe")
+            err1 = err1 or ("" if ok_probe_good else "probe good failed: " + pe1)
+            err2 = err2 or ("" if not ok_probe_bad else "probe bad passed: " + pe2)
+        ok = ok_pass and ok_tol and not ok_fail and ok_probe_good and not ok_probe_bad
+        status = "ok" if ok else "BROKEN"
         if status == "BROKEN":
             bad += 1
         print(f"{t['id']:16s} good->{'PASS' if ok_pass else 'FAIL'} "
               f"tol->{'PASS' if ok_tol else 'FAIL'} "
               f"bad->{'PASS' if ok_fail else 'FAIL'}  {status}"
+              + (f"  probe good->{'PASS' if ok_probe_good else 'FAIL'} "
+                 f"probe bad->{'PASS' if ok_probe_bad else 'FAIL'}" if ft.get("oracle") else "")
               + (f"  {err1 or err2}" if status == "BROKEN" else ""))
     print("judge ok" if not bad else f"{bad} broken task(s)")
     raise SystemExit(1 if bad else 0)

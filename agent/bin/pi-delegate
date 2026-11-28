@@ -6,14 +6,24 @@ rows to the same ledger). This CLI is for dispatches outside a pi session: cron,
 self-improve suite, or a shell where no TUI is running.
 
   pi-delegate plan  "<task>" [--cwd DIR] [--files N]     decide solo / delegate / parallel
-  pi-delegate run   --agent NAME --task "..." [--cwd DIR] [--model M] [--timeout S]
-                                                          dispatch one agent, fold its output
+  pi-delegate run   --agent NAME --task "..." [--cwd DIR] [--model M] [--timeout S] [--sandbox]
+                                                          dispatch one agent, fold its output;
+                                                          --sandbox keeps auth.json out of the wall
+                                                          and has the host proxy inject the key
   pi-delegate record --agent window:<name> --task "..." [--cwd DIR] [--cost X]
                                                           log a human-visible window (pi-term) as a dispatch
   pi-delegate verdict pass|fail [--sha SHA|--last] [--note "..."]
                                                           record the real outcome of a dispatch
   pi-delegate report [--min-n N]                          posteriors + proposals
   pi-delegate flow  [--days N] [--json]                  flow/economics metrics for the retro
+  pi-delegate backlog [--days N] [--json] [--quiet] [--file-task]
+                                                          report the unverified dispatches (no
+                                                          mutation); --file-task opens one agenda
+                                                          task while an actionable dispatch is open
+  pi-delegate reconcile [--task N] [--dry-run]            judge `window:text-N` rows from task N's
+                                                          outcome (done -> pass, dropped -> fail,
+                                                          superseded -> fail); leaves an open task's
+                                                          newest window unjudged
   pi-delegate partition --shard a=f1,f2 --shard b=f3      file-ownership gate before a fan-out
   pi-delegate panel --target PATH --risk "..."           disjoint-lens tester panel (2-4 testers)
   pi-delegate agents                                      list agent definitions
@@ -31,8 +41,10 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -50,10 +62,27 @@ BUCKETS = {
     "recon": r"\b(find|locate|where|search|grep|which files?|list all|inventory|recon|explore|scan|survey|trace|map (out|the))\b",
     "patch": r"\b(fix|implement|add|refactor|migrat|patch|rewrite|change|update|rename|make .* pass|bump)\b",
     "verify": r"\b(verify|check|confirm|audit|re-?run|reproduce|does .* (pass|work)|validate|review)\b",
-    # break-it requests: a tester lens, not a confirmation run (policy §1e)
-    "breaking": r"\b(fuzz|break|bugs?|edge cases?|adversarial|exploit|vulnerab|smoke out)\b",
+    # break-it requests: a tester lens, not a confirmation run (policy §1f). `falsify` and
+    # `prove X wrong` are the same lens in different words: the tester/verify cell of the ledger is
+    # 3/3 verified, and two of those three dispatches said "falsify" and matched no cue at all, so
+    # the decider said SOLO/verifier for work a tester had already done (v4, task #395).
+    # "bug" names this lens only as the object of a verb or with a preposition attached: as a bare
+    # category label ("into bug/docs/feature") it named the *bucket*, not the lens, and sent a
+    # 1,200-row triage to `tester` ahead of `bulker` (v4.3, task #501). `vulnerab` also needed its
+    # quantifier: with the old closing `\b` it matched the stem alone, so "vulnerability" — the only
+    # spelling that occurs in practice — matched nothing.
+    "breaking": r"\b(?:fuzz|break|edge cases?|adversarial|exploit|vulnerab\w*|smoke out|"
+                r"falsif\w*|disprove|prove \w+ (?:wrong|false)|cannot \w+ (?:happen|fire|double)|"
+                r"buggy|(?:find|hunt(?:ing)?|look(?:ing)? for|locate|reproduce|chase|catch|spot|"
+                r"file|report)\s+(?:the\s+|any\s+|all\s+|a\s+|some\s+)?bugs?\b|"
+                r"bugs?\s+(?:in|with|on)\b)\b",
     "research": r"\b(find papers?|arxiv|literature|state of the art|cite|survey|look up|docs for|upstream)\b",
-    "bulk": r"\b(each of|every (file|row|line|item)|batch|all \d+|n=|triage|classify|extract from each)\b",
+    "bulk": r"\b(each of|every (file|row|line|item)|batch|all \d+|n=|triage|classify|extract from each|"
+            # a comma-grouped count is a population, not a constant: "4,000 pull requests" is bulk
+            # while "port 8080" is not, so only the grouped form and a unit-bearing 4+ digit count
+            # count (#501).
+            r"\d{1,3}(?:,\d{3})+|\d{4,}\s+(?:rows?|items?|files?|lines?|issues?|tickets?|records?|"
+            r"entries|prs?))\b",
     "understand": r"\b(read|understand|summari[sz]e|explain|interpret|why|compare|review|audit)\b",
     # human-visible work: the one route the regex used to miss (Laya's `visible` probe is 88% on 24
     # cases; the cue is the cheap half and Laya is the advisory half)
@@ -64,6 +93,9 @@ BUCKETS = {
 # A window (pi-term) is a dispatch with a human in the loop: same ledger, same verdict, its own
 # denominators — its wall time and $ are not comparable to a subagent's (policy §6b).
 WINDOW_MODE = "window"
+# A window opened by `pi-text`'s resume route is named for the agenda task it serves, so the task's
+# outcome is the only evidence that can judge it (`pi-delegate reconcile`, task #484).
+TEXT_WINDOW = re.compile(r"^window:text-(\d+)$")
 
 
 # ordered by specificity: an execution cue beats a reading cue when both match
@@ -81,6 +113,20 @@ SOLO_CUES = r"\b(one file|single file|this function|this line|in this file|less 
 # to delegate it dispatched nothing. Counting is shell work, not reading work.
 SHELL_CUES = (r"\b(count|counts|how many|sum|total|average|join|grep|rg|ripgrep|which lines?|each line|"
               r"aggregate|find|locate|list all|which files?|compare (?:the )?(?:file )?sizes?)\b")
+
+
+def shell_first(cues: list[str], task: str):
+    """The shell-cue match when shell work really is the answer, else None.
+
+    One rg/awk/jq call beats a dispatch for countable or locatable text (5-7 s vs 47 s on this
+    host), but only when nothing else was asked for: `understand` is the measured exception, and so
+    is `breaking` — a break-it lens asks for failures to be *produced*, which no single grep does.
+    Without that second exception `Find bugs in the new parser` matched `find`, lost its tester lens
+    and went SOLO (#501).
+    """
+    if "understand" in cues or "breaking" in cues:
+        return None
+    return re.search(SHELL_CUES, task, re.I)
 
 # Definition of Ready (policy v3): a dispatch that cannot state these six fields is not ready.
 DOR = {
@@ -219,13 +265,15 @@ def cmd_agents(_args) -> int:
 def decide(task: str) -> tuple[str, list[str]]:
     """The regex decider, shared by `plan` and `route` so the two cannot drift."""
     cues = classify(task)
-    understand = "understand" in cues
-    shell_cue = re.search(SHELL_CUES, task, re.I)
+    shell_cue = shell_first(cues, task)
     file_tokens = set(re.findall(r"\b[\w/.-]+\.(?:py|ts|tsx|js|sh|rs|go|md|json|ya?ml|txt)\b", task))
-    narrow = len(file_tokens) <= 2 and "patch" in cues and not re.search(
+    # "one or two named artefacts" means at least one: a patch text that names no file is not
+    # known to be narrow, and treating 0 as narrow sent "break the change to X" (patch+breaking,
+    # no file) to SOLO behind the tester default it was promoted to (task #395).
+    narrow = 1 <= len(file_tokens) <= 2 and "patch" in cues and not re.search(
         r"\b(each|all|every|across|shards?|modules?|files?)\b", task, re.I)
     fits = [a for a, bs in AGENT_FIT.items() if bs & set(cues)]
-    if (shell_cue and not understand) or narrow:
+    if shell_cue or narrow:
         fits = []
     order = ["worker", "tester", "bulker", "verifier", "scout"]
     if "window" in cues:
@@ -243,16 +291,17 @@ def cmd_plan(args) -> int:
     print(f"buckets: {', '.join(cues)}")
 
     understand = "understand" in cues
-    shell_cue = re.search(SHELL_CUES, task, re.I)
+    shell_cue = shell_first(cues, task)
     file_tokens = re.findall(r"\b[\w/.-]+\.(?:py|ts|tsx|js|sh|rs|go|md|json|ya?ml|txt)\b", task)
     notes = []
 
-    # 1. shell-first: countable / locatable in one call, and no understanding asked for
-    if shell_cue and not understand:
+    # 1. shell-first: countable / locatable in one call, and neither understanding nor a break-it
+    #    lens asked for (see `shell_first`)
+    if shell_cue:
         notes.append(f"shell-first: '{shell_cue.group(0)}' is answerable with one rg/awk/jq call — "
                      "the shell beat delegation 5-7s vs 47s on this host (research/delegation.md)")
     # 2. one or two named artefacts, editing work: solo (a verifier/reader is a different case)
-    narrow = len(set(file_tokens)) <= 2 and "patch" in cues and not re.search(
+    narrow = 1 <= len(set(file_tokens)) <= 2 and "patch" in cues and not re.search(
         r"\b(each|all|every|across|shards?|modules?|files?)\b", task, re.I)
     if narrow:
         notes.append(f"solo cue: {len(set(file_tokens))} named artefact(s) to edit "
@@ -270,7 +319,7 @@ def cmd_plan(args) -> int:
                      "(policy §6b)")
 
     fits = [a for a, bs in AGENT_FIT.items() if bs & set(cues)]
-    if shell_cue and not understand:
+    if shell_cue:
         fits = []
     if narrow:
         fits = []
@@ -314,7 +363,7 @@ def cmd_plan(args) -> int:
         notes.append("verifier caveat: worth a dispatch when the claim is about to be reported or its "
                      "author is also its judge; a 1-second check you can run yourself is not")
     print(f"decision: {decision}")
-    print("reasons: delegation/policy.md (v3) — partition/DoR/WIP; cue-based until the ledger has "
+    print("reasons: delegation/policy.md (v4.3) — partition/DoR/WIP; cue-based until the ledger has "
           "≥3 verified samples per cell")
     return 0
 
@@ -335,6 +384,72 @@ def load_agent(name: str) -> dict:
     return {"name": name, "tools": fm.get("tools"), "model": fm.get("model"), "prompt": text.strip()}
 
 
+SANDBOX_PROVIDERS = {
+    # provider: (api host, port, base path reached through the gateway, env var Pi needs to send)
+    "openrouter": ("openrouter.ai", 443, "/api/v1", "OPENROUTER_API_KEY"),
+}
+
+
+def sandbox_credential() -> tuple[str, str, int, str, str, str, dict]:
+    """Resolve the provider, its API endpoint and the host-side key. The key is returned to the
+    caller (which runs the proxy), never written into the sandbox or its environment."""
+    settings = {}
+    sp = AGENT_DIR / "settings.json"
+    if sp.is_file():
+        try:
+            settings = json.loads(sp.read_text())
+        except (OSError, json.JSONDecodeError):
+            settings = {}
+    provider = settings.get("defaultProvider") or "openrouter"
+    if provider not in SANDBOX_PROVIDERS:
+        sys.exit(f"pi-delegate: --sandbox has no credential gateway for provider {provider!r} "
+                 f"(known: {', '.join(sorted(SANDBOX_PROVIDERS))})")
+    host, port, base, envvar = SANDBOX_PROVIDERS[provider]
+    try:
+        entry = json.loads((AGENT_DIR / "auth.json").read_text()).get(provider) or {}
+    except (OSError, json.JSONDecodeError):
+        entry = {}
+    key = entry.get("key")
+    if not key:
+        sys.exit(f"pi-delegate: --sandbox needs a static API key for {provider!r} in "
+                 f"{AGENT_DIR / 'auth.json'}; an OAuth entry cannot be injected by the proxy")
+    return provider, host, port, base, envvar, key, settings
+
+
+def sandbox_wrap(cmd: list[str], cwd: Path, provider: str, model: str | None,
+                 default_model: str | None, host: str, port: int, base: str, envvar: str,
+                 key: str, timeout: int, prompt: Path,
+                 upstream: str | None) -> tuple[list[str], dict[str, str]]:
+    """Build the pi-sandbox invocation: an agent dir with no auth.json, a baseUrl that points at
+    the in-sandbox relay, and a host-side token the proxy injects. Returns (argv, extra_env)."""
+    conf = prompt.parent
+    (conf / "settings.json").write_text(json.dumps(
+        {"defaultProvider": provider, "defaultModel": model or default_model}))
+    (conf / "models.json").write_text(json.dumps({"providers": {provider: {
+        "baseUrl": f"http://127.0.0.1:3128{base}"}}}))
+    pi = Path(shutil.which(PI) or PI).resolve()
+    install = pi.parent.parent / "install"
+    version = (install / "current-version").read_text().strip()
+    inner = ["/usr/bin/node",
+             str(install / "releases" / version / "node_modules" / ".bin" / "pi")] + cmd[1:]
+    up_host, up_port = host, port
+    if upstream:
+        h, _, p = upstream.rpartition(":")
+        if h and p.isdigit():
+            up_host, up_port = h, int(p)
+        else:
+            up_host, up_port = upstream, 443
+    endpoint = f"{up_host}:{up_port}"
+    argv = [str(Path(__file__).resolve().parent / "pi-sandbox"),
+            "--workdir", str(cwd), "--rw", str(cwd), "--net", "proxy",
+            "--upstream", endpoint, "--inject-auth", endpoint,
+            "--ro", str(install), "--rw", str(conf),
+            "--setenv", f"PI_CODING_AGENT_DIR={conf}",
+            "--setenv", f"{envvar}=pi-sandbox-injected",
+            "--timeout", str(timeout), "--"] + inner
+    return argv, {"PI_SANDBOX_INJECT_TOKEN": key}
+
+
 def cmd_run(args) -> int:
     agent = load_agent(args.agent)
     cwd = Path(args.cwd or ".").resolve()
@@ -343,14 +458,63 @@ def cmd_run(args) -> int:
         sys.exit("pi-delegate: refusing a Pi subagent on a local model (measured 397 s for a 2-token "
                  "reply: the harness prompt is 6.9k tokens at ~17 t/s prefill). Use `bin/local-gen` "
                  "for <20 items or `bin/local-batch` for bulk; pass --allow-local only to re-measure.")
+    sandbox_conf = None
+    if args.sandbox and (model or "").startswith("local/"):
+        sys.exit("pi-delegate: --sandbox cannot reach the host's local model server "
+                 "(127.0.0.1:9931); run local dispatches unsandboxed")
+    if args.sandbox:
+        provider, s_host, s_port, s_base, s_env, s_key, s_settings = sandbox_credential()
+        sandbox_conf = Path(tempfile.mkdtemp(prefix="pi-delegate-sandbox-"))
     cmd = [PI, "--mode", "json", "-p", "--no-session"]
     if model:
         cmd += ["--model", model]
     if agent["tools"]:
         cmd += ["--tools", agent["tools"]]
-    prompt_file = Path("/tmp") / f"pi-delegate-{os.getpid()}.md"
+    if sandbox_conf is not None:
+        prompt_file = sandbox_conf / "task.md"
+    else:
+        prompt_file = Path("/tmp") / f"pi-delegate-{os.getpid()}.md"
     prompt_file.write_text(agent["prompt"])
     cmd += ["--append-system-prompt", str(prompt_file), f"Task: {args.task}"]
+    sandbox_env = {}
+    sandbox_probe = None
+    if sandbox_conf is not None:
+        cmd, sandbox_env = sandbox_wrap(cmd, cwd, provider, model,
+                                        s_settings.get("defaultModel"), s_host, s_port, s_base,
+                                        s_env, s_key, args.timeout, prompt_file,
+                                        args.sandbox_upstream)
+        # The invariant, measured before every sandboxed dispatch: the host's auth.json is not
+        # mounted, the agent store starts without one, the injected token is not in the wall, and
+        # the API key Pi sees is the placeholder the gateway replaces. Each failed check names
+        # itself: a bare `test` says only rc=1, which cost a diagnosis when the cwd (the home
+        # directory) mounted the host agent store inside the wall.
+        probe = ("set -u\nfail=0\n"
+                 f'if [ -e {str(AGENT_DIR / "auth.json")!r} ]; then\n'
+                 '  echo "check 1: the host auth.json is inside the wall"\n'
+                 '  echo "         (the mounted --cwd contains the agent store; run from a project dir)"\n'
+                 '  fail=1\nfi\n'
+                 'if [ -e "$PI_CODING_AGENT_DIR/auth.json" ]; then\n'
+                 '  echo "check 2: the sandbox agent dir starts with an auth.json"\n'
+                 '  fail=1\nfi\n'
+                 f'if [ "${{{s_env}:-}}" != pi-sandbox-injected ]; then\n'
+                 f'  echo "check 3: {s_env} is not the proxy placeholder"\n'
+                 '  fail=1\nfi\n'
+                 "if env | grep -q '^PI_SANDBOX_INJECT_TOKEN='; then\n"
+                 '  echo "check 4: the host-side inject token is inside the wall"\n'
+                 '  fail=1\nfi\n'
+                 'if [ "$fail" -eq 0 ]; then echo probe-held; fi\nexit "$fail"\n')
+        i = cmd.index("--")
+        probe_env = {k: v for k, v in os.environ.items() if not k.startswith("PI_")}
+        probe_env.update(sandbox_env)
+        try:
+            pr = subprocess.run(cmd[:i + 1] + ["sh", "-c", probe], cwd=cwd, capture_output=True,
+                                text=True, timeout=60, stdin=subprocess.DEVNULL, env=probe_env)
+        except subprocess.TimeoutExpired:
+            sys.exit("pi-delegate: sandbox credential probe timed out; refusing to dispatch")
+        if pr.returncode != 0 or "probe-held" not in pr.stdout:
+            sys.exit("pi-delegate: refusing to dispatch: the sandbox credential probe failed "
+                     f"(rc={pr.returncode}) {(pr.stdout + pr.stderr).strip()[-400:]}")
+        sandbox_probe = "held"
     # Never inherit a parent session's model/thinking: a dispatched agent must resolve its own
     # model (CADMAS-CTX 2604.17950 — the capability posterior is per model+context, so a child that
     # silently changes model makes the ledger lie).
@@ -359,7 +523,11 @@ def cmd_run(args) -> int:
     keep = {"PI_AGENT_DIR", "PI_CLAIM_OWNER"}
     env = {k: v for k, v in os.environ.items() if not k.startswith("PI_") or k in keep}
     env.setdefault("PI_CLAIM_OWNER", os.environ.get("PI_SESSION_ID", ""))
+    if sandbox_conf is not None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PI_")}
+        env.update(sandbox_env)
     t0 = time.time()
+    sandbox_auth_left = 0
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=args.timeout,
                            stdin=subprocess.DEVNULL, env=env)
@@ -367,7 +535,15 @@ def cmd_run(args) -> int:
     except subprocess.TimeoutExpired as e:
         rc, out, err = 124, (e.stdout or ""), "timeout"
     finally:
-        prompt_file.unlink(missing_ok=True)
+        if sandbox_conf is not None:
+            auth_left = sandbox_conf / "auth.json"
+            try:
+                sandbox_auth_left = auth_left.stat().st_size if auth_left.exists() else 0
+            except OSError:
+                sandbox_auth_left = 0
+            shutil.rmtree(sandbox_conf, ignore_errors=True)
+        else:
+            prompt_file.unlink(missing_ok=True)
     wall_ms = int((time.time() - t0) * 1000)
 
     # parse the json event stream: last assistant text + usage
@@ -398,9 +574,21 @@ def cmd_run(args) -> int:
                 stop_reason = msg.get("stopReason") or stop_reason
     final = "\n".join(t for t in text if t).strip()
     status = "completed" if rc == 0 and stop_reason != "error" else "failed"
+    if sandbox_conf is not None:
+        # Pi may materialise an empty auth.json inside its writable agent dir on first credential
+        # read. An empty JSON object is not a credential; anything larger means key material
+        # crossed the wall and the dispatch is not a success.
+        if sandbox_auth_left > 2:
+            status = "failed"
+            print(f"pi-delegate: SANDBOX LEAK: the sandbox agent dir wrote "
+                  f"{sandbox_auth_left} bytes to auth.json; refusing the result", file=sys.stderr)
+        row_auth = sandbox_auth_left
+    else:
+        row_auth = None
     row = {"ts": now(), "mode": "cli", "agent": args.agent, "agent_source": "user",
            "model": model_seen or model, "status": status, "stop_reason": stop_reason,
-           "cwd": str(cwd), "bucket": classify(args.task),
+           "cwd": str(cwd), "bucket": classify(args.task), "sandbox": bool(args.sandbox),
+           "sandbox_probe": sandbox_probe, "sandbox_auth_bytes": row_auth,
            "task": " ".join(args.task.split())[:200], "task_sha": task_sha(args.task),
            **{k: usage[k] for k in ("input", "output", "cacheRead", "cacheWrite", "contextTokens", "turns", "cost")},
            "wall_ms": wall_ms}
@@ -479,22 +667,229 @@ def cmd_expire(args) -> int:
     verdicts = {r.get("task_sha") for r in rows if r.get("type") == "verdict"}
     cutoff = time.time() - args.days * 86400
     out = []
+    # `--sha` makes expiry what the docstring always said it was: one manual decision on one row.
+    # Task #483 had 6 rows whose output no longer exists anywhere and no age-based bulk run could
+    # name them without also erasing rows that still had evidence (#396).
+    only = set(args.sha or [])
     for r in rows:
         if r.get("type") == "verdict" or not r.get("agent"):
             continue
         if r.get("task_sha") in verdicts:
             continue
+        if only and r.get("task_sha") not in only:
+            continue
+        try:
+            ts = datetime.fromisoformat(r["ts"].replace("Z", "+00:00")).timestamp()
+        except Exception:
+            if not only:                  # a named row is expired on the caller's decision, not by age
+                continue
+            ts = 0.0
+        if only or ts < cutoff:
+            out.append({"ts": now(), "type": "verdict", "task_sha": r["task_sha"],
+                        "verdict": "expired", "by": "guard" if not only else "manual",
+                        "note": args.note or f"unverifiable after {args.days}d without a verdict"})
+    if not out:
+        print(f"expired 0 dispatch(es) older than {args.days}d")
+        return 0
+    if only and len(out) < len(only):
+        gone = sorted(only - {o["task_sha"] for o in out})
+        print(f"pi-delegate: already has a verdict: {', '.join(gone)}", file=sys.stderr)
+    if not args.force:
+        # Task #396: one bulk run marked 35 rows expired and the evidence those rows carried was
+        # gone. Expiring is a judgement that the row can no longer be judged, so it is a manual
+        # decision with a flag — the weekly `delegation-backlog` row reports instead.
+        print(f"would expire {len(out)} dispatch(es) older than {args.days}d — "
+              f"run `pi-delegate backlog --days {args.days}` to see them, or add --force to erase")
+        return 3
+    append(out)
+    if only:
+        print(f"expired {len(out)} dispatch(es) named by --sha")
+    else:
+        print(f"expired {len(out)} dispatch(es) older than {args.days}d")
+    return 0
+
+
+def cmd_backlog(args) -> int:
+    """Report the dispatches nobody judged — without closing them.
+
+    Task #396: `expire` closes a hole by erasing the evidence (one bulk run on 2026-11-20 marked 35
+    rows expired), and no agenda row ever ran it. The honest default is to *report* the backlog
+    weekly and open one task while it is non-empty; only a real verdict closes a row.
+
+    Task #484: a window row is not a dispatch waiting for a parent's check. A text window
+    (`window:text-N`) is judged by task #N's outcome (`pi-delegate reconcile`), a manual window by
+    the window protocol (§6b); counting either as an actionable backlog filed a task no session
+    could honestly close. They are reported separately and never open the task by themselves.
+    """
+    rows = read_ledger()
+    verdicts = {r.get("task_sha") for r in rows if r.get("type") == "verdict"}
+    cutoff = time.time() - args.days * 86400
+    open_rows: list[tuple[float, dict]] = []
+    for r in rows:
+        if r.get("type") or not r.get("agent") or r.get("task_sha") in verdicts:
+            continue
         try:
             ts = datetime.fromisoformat(r["ts"].replace("Z", "+00:00")).timestamp()
         except Exception:
             continue
-        if ts < cutoff:
-            out.append({"ts": now(), "type": "verdict", "task_sha": r["task_sha"],
-                        "verdict": "expired", "by": "guard",
-                        "note": f"unverifiable after {args.days}d without a verdict"})
-    if out:
-        append(out)
-    print(f"expired {len(out)} dispatch(es) older than {args.days}d")
+        if ts >= cutoff:
+            open_rows.append((ts, r))
+    open_rows.sort(key=lambda x: x[0])
+    win_rows = [(ts, r) for ts, r in open_rows if r.get("mode") == WINDOW_MODE]
+    disp_rows = [(ts, r) for ts, r in open_rows if r.get("mode") != WINDOW_MODE]
+    n = len(disp_rows)          # actionable: a parent can still check a dispatch's output
+    oldest = round((time.time() - disp_rows[0][0]) / 86400, 1) if disp_rows else 0.0
+    result = {
+        "window_days": args.days,
+        "unverified": n,
+        "dispatches": len(disp_rows),
+        "windows": len(win_rows),
+        "oldest_days": oldest,
+        "rows": [{"sha": r.get("task_sha"), "agent": r.get("agent"),
+                  "age_days": round((time.time() - ts) / 86400, 1),
+                  "task": (r.get("task") or "")[:120]}
+                 for ts, r in open_rows],
+    }
+    if args.json:
+        print(json.dumps(result, indent=1))
+    elif n == 0 and not win_rows:
+        print(f"delegation backlog: 0 unverified in {args.days}d — every dispatch has a verdict")
+    else:
+        print(f"delegation backlog: {n} unverified dispatch(es) in {args.days}d"
+              + (f", oldest {oldest}d" if disp_rows else ""))
+        if win_rows:
+            print(f"  {len(win_rows)} window(s) are outside this count: a text window "
+                  f"(`window:text-N`) is judged by task #N's outcome (`pi-delegate reconcile`), "
+                  f"a manual window by the window protocol (§6b)")
+        if not args.quiet:
+            for ts, r in disp_rows:
+                age = round((time.time() - ts) / 86400, 1)
+                print(f"  {age:>5.1f}d  {r.get('task_sha')}  {(r.get('agent') or ''):<20} "
+                      f"{(r.get('task') or '')[:120]}")
+            print("close each dispatch with `pi-delegate verdict pass|fail --sha SHA`; `expire` is a "
+                  "manual decision that erases the evidence, so it is never a row")
+    if args.file_task and n > 0:
+        return _file_backlog_task(n, len(win_rows), oldest, args)
+    return 0
+
+
+def agenda_status(ids: set[int]) -> dict[int, str] | None:
+    """Task id -> status in one read-only query; None when the store cannot be read."""
+    if not ids:
+        return {}
+    db = AGENT_DIR / "agenda" / "agenda.db"
+    if not db.exists():
+        return {}
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+        try:
+            q = ",".join("?" * len(ids))
+            rows = con.execute(f"select id, status from tasks where id in ({q})",
+                               sorted(ids)).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return {r[0]: r[1] for r in rows}
+
+
+def cmd_reconcile(args) -> int:
+    """Judge the windows a text task opened from that task's own outcome (task #484).
+
+    A text window carries no output of its own: `window:text-N` is the resume route's window for
+    agenda task #N, and the task's fate is the evidence. Measured 2026-11-28: 58 of the 65 window
+    rows were `window:text-<id>` (39 of them one stuck task), and only the retry guard judged them,
+    so the newest window per task stayed unverified until the backlog was swept by hand.
+
+    The rule is the one #483 applied by hand: a later window for the same task proves the earlier
+    one did not close it -> fail; the newest window -> pass when the task is done, fail when it was
+    dropped, and left alone while the task is still open (the one case not yet decidable).
+    """
+    rows = read_ledger()
+    verdicts = {r.get("task_sha") for r in rows if r.get("type") == "verdict"}
+    groups: dict[int, list[dict]] = {}
+    for r in rows:
+        if r.get("type") or r.get("mode") != WINDOW_MODE or r.get("task_sha") in verdicts:
+            continue
+        m = TEXT_WINDOW.match(str(r.get("agent") or ""))
+        if not m:
+            continue
+        tid = int(m.group(1))
+        if args.task is not None and tid != args.task:
+            continue
+        groups.setdefault(tid, []).append(r)
+    if not groups:
+        print("no unjudged text windows")
+        return 0
+    status = agenda_status(set(groups))
+    if status is None:
+        print("agenda unreadable: text window verdicts not written", file=sys.stderr)
+        return 1
+    out = []
+    for tid, rs in sorted(groups.items()):
+        rs.sort(key=lambda r: str(r.get("ts") or ""))
+        st = status.get(tid)
+        for i, r in enumerate(rs):
+            if i < len(rs) - 1:
+                verdict = "fail"
+                why = f"superseded by a newer window for #{tid} while it was still open"
+            elif st == "done":
+                verdict = "pass"
+                why = f"text task #{tid} was closed after this window delivered"
+            elif st == "dropped":
+                verdict = "fail"
+                why = f"text task #{tid} was dropped before this window delivered"
+            else:
+                continue          # still open, or gone from the store: not yet decidable
+            out.append({"ts": now(), "type": "verdict", "task_sha": r.get("task_sha"),
+                        "verdict": verdict, "by": "guard", "note": why})
+    if not out:
+        print(f"{sum(len(v) for v in groups.values())} text window(s) await their task; none judged")
+        return 0
+    if args.dry_run:
+        print(f"would judge {len(out)} text window(s): "
+              + ", ".join(f"{o['verdict']} {o['task_sha']}" for o in out))
+        return 0
+    append(out)
+    p = sum(1 for o in out if o["verdict"] == "pass")
+    print(f"judged {len(out)} text window(s): {p} pass, {len(out) - p} fail")
+    return 0
+
+
+def _file_backlog_task(n: int, wins: int, oldest: float, args) -> int:
+    """One open task per backlog — not one per weekly run (the file_failure pattern)."""
+    db = AGENT_DIR / "agenda" / "agenda.db"
+    open_id = None
+    if db.exists():
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+            row = con.execute(
+                "select id from tasks where status in ('open','doing') and ref='delegation-backlog'"
+                " order by id desc limit 1").fetchone()
+            con.close()
+            open_id = row[0] if row else None
+        except sqlite3.Error:
+            open_id = None
+    if open_id:
+        print(f"backlog task already open: #{open_id} — not filing a duplicate")
+        return 0
+    agenda = os.environ.get("PI_AGENDA") or str(AGENT_DIR / "bin" / "pi-agenda")
+    notes = (f"{n} unverified dispatch(es) in {args.days}d ({wins} window(s) outside this count, "
+             f"oldest {oldest}d). List: pi-delegate backlog --days {args.days}. Close each with "
+             f"`pi-delegate verdict pass|fail --sha SHA`; expire only as a manual decision.")
+    try:
+        r = subprocess.run([agenda, "add-task", "Close the delegation verdict backlog",
+                            "--source", "delegation", "--priority", "2",
+                            "--ref", "delegation-backlog", "--notes", notes],
+                           capture_output=True, text=True, timeout=60)
+    except Exception as exc:
+        print(f"could not file the backlog task: {exc}", file=sys.stderr)
+        return 1
+    if r.returncode != 0:
+        print(f"could not file the backlog task: {(r.stderr or r.stdout).strip()[:200]}",
+              file=sys.stderr)
+        return 1
+    print(r.stdout.strip())
     return 0
 
 
@@ -531,9 +926,55 @@ def cmd_ledger(args) -> int:
     return 0
 
 
+def report_agreement(rows: list[dict]) -> int:
+    """Cue-table consistency: for every dispatch that got a `pass` verdict, does the decider run
+    on that task text pick the agent that actually did it?
+
+    This is the measurable link between §1's cue table and the ledger. It is a *consistency* metric,
+    not a capability one: a high rate says the table and the practice agree, not that the agent was
+    the right choice. Task #395 (2026-11-24) needed exactly this to see that `falsify` requests —
+    which a tester had verified 3/3 — matched no cue at all and were routed to SOLO/verifier.
+    """
+    verdicts = {r.get("task_sha"): r for r in rows if r.get("type") == "verdict"}
+    cells: dict[tuple[str, tuple[str, ...]], dict] = {}
+    for d in rows:
+        if not d.get("agent") or d.get("type") or not (d.get("task") or ""):
+            continue
+        v = verdicts.get(d.get("task_sha"))
+        if not v or v.get("verdict") != "pass":
+            continue
+        route, cues = decide(d["task"])
+        pick = route.split(":", 1)[1] if route.startswith("DELEGATE:") else route
+        key = (d["agent"], tuple(d.get("bucket") or cues))
+        c = cells.setdefault(key, {"n": 0, "agree": 0, "picks": {}})
+        c["n"] += 1
+        c["picks"][pick] = c["picks"].get(pick, 0) + 1
+        if pick == d["agent"]:
+            c["agree"] += 1
+    if not cells:
+        print("no verified dispatch carries task text — the agreement metric needs both")
+        return 0
+    print(f"{'agent':<9} {'buckets':<40} {'n':>3} {'agree':>5}  picks")
+    tn = ta = 0
+    kn = ka = 0          # cue-routed agents only: the decider cannot name debator/redteam/window
+    for (agent, buckets), c in sorted(cells.items()):
+        picks = ", ".join(f"{k}:{v}" for k, v in sorted(c["picks"].items()))
+        print(f"{agent:<9} {','.join(buckets):<40} {c['n']:>3} {c['agree']:>5}  {picks}")
+        tn += c["n"]
+        ta += c["agree"]
+        if agent in AGENT_FIT:
+            kn += c["n"]
+            ka += c["agree"]
+    print(f"\ncue-table agreement: {ka}/{kn} verified dispatches to cue-routed agents "
+          f"({ka / kn:.0%}) — descriptive, the ledger posterior decides KEEP/DROP")
+    return 0
+
+
 def cmd_report(args) -> int:
     rows = read_ledger()
     stats = posteriors(rows)
+    if getattr(args, "agreement", False):
+        return report_agreement(rows)
     if not stats:
         print("ledger empty — no delegations yet")
         return 0
@@ -984,8 +1425,9 @@ def cmd_flow(args) -> int:
     if verified and stats["cost_per_verified_pass"] is not None and n >= 5:
         proposals.append("record this number in the PDSA Study step; compare next window on the same window length")
     if wins and wunv:
-        proposals.append(f"{wunv} window(s) unverified: close each with `pi-delegate verdict pass|fail --sha` "
-                         f"or the one-window-per-item pattern cannot be judged")
+        proposals.append(f"{wunv} window(s) unverified: text windows reconcile from their task "
+                         f"(`pi-delegate reconcile`); manual windows are judged by the window "
+                         f"protocol (§6b)")
     if proposals:
         print("proposals:")
         for p in proposals:
@@ -1217,6 +1659,11 @@ def main() -> int:
     p.add_argument("--allow-local", action="store_true",
                    help="permit a Pi subagent on a local/* model (measured 397 s for 2 tokens)")
     p.add_argument("--timeout", type=int, default=900)
+    p.add_argument("--sandbox", action="store_true",
+                   help="run the worker in pi-sandbox: the API key is injected by the host proxy, "
+                        "so no auth.json exists inside the wall")
+    p.add_argument("--sandbox-upstream", default=None, metavar="HOST[:PORT]",
+                   help="override the gateway's API host (a private gateway or a local test origin)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_run)
 
@@ -1240,7 +1687,28 @@ def main() -> int:
 
     p = sub.add_parser("expire")
     p.add_argument("--days", type=int, default=7)
+    p.add_argument("--force", action="store_true",
+                   help="actually write the expired verdicts; without it this is a dry run")
+    p.add_argument("--sha", action="append", default=[],
+                   help="expire exactly this dispatch (repeatable), whatever its age: the manual "
+                        "decision one row at a time")
+    p.add_argument("--note", help="why the row can no longer be judged; stored on the verdict")
     p.set_defaults(func=cmd_expire)
+
+    p = sub.add_parser("backlog")
+    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--quiet", action="store_true", help="one summary line, no row list")
+    p.add_argument("--file-task", action="store_true",
+                   help="open one agenda task while an actionable dispatch is unverified"
+                        " (deduped by ref=delegation-backlog)")
+    p.set_defaults(func=cmd_backlog)
+
+    p = sub.add_parser("reconcile")
+    p.add_argument("--task", type=int, help="only windows opened for this agenda task id")
+    p.add_argument("--dry-run", action="store_true",
+                   help="print the verdicts that would be written")
+    p.set_defaults(func=cmd_reconcile)
 
     p = sub.add_parser("ledger")
     p.add_argument("--restore", action="store_true")
@@ -1250,6 +1718,9 @@ def main() -> int:
 
     p = sub.add_parser("report")
     p.add_argument("--min-n", type=int, default=2)
+    p.add_argument("--agreement", action="store_true",
+                   help="per verified cell: does today's cue decider pick the agent that did the "
+                        "work? the cue table's consistency metric (policy §1f)")
     p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("flow")

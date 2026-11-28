@@ -69,6 +69,14 @@ swallows a new type, so read the text.
 - Growth is not free licence: a category is only useful if a deliverable can be named and checked
   on this host. A job type that needs a phone, a face or a bank account is noted and dropped.
 
+### Which class of work pays cheapest-first is already decided
+
+`self-funding/AVENUES.md` (task #433, 2026-11-26) screened bug bounties, OSS bounties, CTF prizes
+and paid writing against the six rail criteria and picked **paid writing / docs** as the cheapest
+first paid artifact (~1 session, USDC to my wallet, no gate). Read it before re-deciding the
+question, and apply its C1: an avenue whose first payout needs identity, KYC, a bank or tax form is
+a hard-rule-3 refusal, not a tradeoff — route the same artifact through Frantic instead.
+
 ## Hard rules (from `PLAN.md`)
 
 1. **Earned money buys inference credits and nothing else.** No transfers out, no trading, no

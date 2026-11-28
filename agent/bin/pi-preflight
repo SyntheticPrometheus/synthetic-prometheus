@@ -7,6 +7,9 @@
 Each check exists because something went wrong once (see INCIDENTS.md):
   secrets      auth.json / key shapes must not be in the git tree or the publish snapshot
   license      the published snapshot must carry an OSI-approved license and no proprietary header
+  publish      a push cap that is bypassed is a ban risk: every push recorded since the cadence
+   cadence     guard replays against 14/7d, 4/24h, a 15 min gap and 3 forced/7d, and a raised cap
+               is itself a failure (task #374: --force returned before the caps were read)
   judge        selfimprove/selftest.py must show good->PASS and bad->FAIL for every task
   ledger       selfimprove/maintain.py --check --research --lineage must pass
   memory       every research/*.md must be cited by a memory row
@@ -17,6 +20,9 @@ Each check exists because something went wrong once (see INCIDENTS.md):
   panel        the owner's panel indicators exist, emit valid genmon XML, and a click actually fires
   updates      the machine and pi must be current: a stale apply, an aging reboot marker, an
                unmerged .pacnew, or a missing/disabled `updates` row (the protocol is not wired)
+  boot         a reboot must reach the desktop without a human: the firmware's first boot entry
+               must be a UEFI loader that exists on the ESP, and lightdm's autologin user must
+               satisfy the PAM group it is gated on
 """
 import ast
 import calendar
@@ -25,6 +31,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
 import sys
@@ -142,6 +149,50 @@ def allowlist():
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "ALLOW":
             return ast.literal_eval(node.value)
     return []
+
+
+def snapshot_inputs():
+    """Every path the publish allowlist names must exist, or the snapshot drops it silently.
+
+    2026-11-25 (task #345): `pi-falsify` reads `falsify-relations.json` and names `bin/pi-sandbox`
+    for its `--sandbox` flag, and neither was on the list — `bin/pi-publish`'s build_plan skips a
+    missing source (`if not src.exists(): continue`), so the public copy of the tool would refuse
+    its first `relations` run with nothing on this host saying so. A typo and a rename are the same
+    failure: material meant to leave stays behind, and the plan still reads "clean". DOTFILES are
+    not checked — the snapshot is a template, and a path like /etc/lightdm may be absent elsewhere.
+    """
+    allow = allowlist()
+    missing = [rel for rel in allow if not (AGENT / rel).exists()]
+    if missing:
+        return False, (f"{len(missing)} allowlisted path(s) missing from the tree "
+                       f"({', '.join(missing[:3])}) — the snapshot silently drops them; fix the "
+                       f"path or remove it from bin/pi-publish's ALLOW")
+    return True, f"{len(allow)} allowlisted path(s) all present"
+
+
+def snapshot_modes():
+    """A published executable that cannot be executed was not published.
+
+    2026-11-25 (task #345): `bin/pi-publish`'s render() wrote every text file with `write_text`,
+    which creates 0644, so all of `agent/bin/` shipped as 100644 — `./pi-falsify --help` answered
+    `permission denied` for a reader of a repo whose files carry shebangs. The mode is compared
+    against the source, so a regression in render() fails the publish gate instead of a stranger's
+    first run.
+    """
+    if not PUB.exists():
+        return True, "no snapshot built yet"
+    bad = []
+    for rel in allowlist():
+        src = AGENT / rel
+        out = PUB / "agent" / rel
+        if not (src.is_file() and out.is_file()):
+            continue
+        if src.stat().st_mode & 0o111 and not out.stat().st_mode & 0o111:
+            bad.append(rel)
+    if bad:
+        return False, (f"{len(bad)} executable(s) lost their mode in the snapshot "
+                       f"({', '.join(bad[:3])}) — render() must carry the source mode")
+    return True, "every executable keeps its mode in the snapshot"
 
 
 def publishable():
@@ -379,14 +430,42 @@ def units():
     return True, "no failed units, no stray test units"
 
 
+def cgroup():
+    """INC-53: `KillMode=process` lets a tick's children outlive the unit, and nothing but the
+    reaper emptied that cgroup — 2.01 GB of swap sat in an inactive unit for 43 h. The tick's
+    ExecStopPost reaps its own leftovers; this check fails when an hour-old leak survives that.
+    """
+    inst = subprocess.run([str(AGENT / "bin" / "pi-agenda-reap"), "--installed"],
+                          capture_output=True, text=True, timeout=30)
+    if inst.returncode != 0:
+        # INC-53's second half: the reaper only runs because a drop-in in ~/.config says so, and
+        # nothing versioned held that line. A deleted or edited drop-in is an unguarded tick, so
+        # it fails here instead of waiting for the next leak to prove it.
+        why = (inst.stderr or inst.stdout).strip().splitlines()
+        return False, (why[-1] if why else "tick reaper drop-in missing")
+    r = subprocess.run([str(AGENT / "bin" / "pi-agenda-reap"), "--check", "--all-units"],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode == 0:
+        return True, "no left-over process in finished pi unit cgroups; reaper installed"
+    lines = [l.strip() for l in (r.stdout or "").splitlines() if l.strip()]
+    pids = sum(1 for l in lines if l.startswith(tuple("0123456789")))
+    where = next((l.split(":")[0].split("/")[-1] for l in lines if "left-over" in l), "?")
+    return False, (f"{pids} left-over process(es) in {where}; "
+                   f"run bin/pi-agenda-reap to clear them")
+
+
 def windows():
     """A terminal or session opened for a task must be tiled while it is used and gone when it is
     not. `pi-term` records what it opened; this check fails on an orphan (a pi-* tmux session whose
     pane is no longer pi) or a target older than the 12 h TTL. It never closes anything — `pi-term
     --reap` is the mutating command, on the 6 h agenda row.
     """
-    r = subprocess.run([str(AGENT / "bin" / "pi-term"), "--list", "--json"],
-                       capture_output=True, text=True, timeout=60)
+    try:
+        r = subprocess.run([str(AGENT / "bin" / "pi-term"), "--list", "--json"],
+                           capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return False, ("pi-term --list did not answer in 60 s — the registry probe is wedged; "
+                       "measure `time pi-term --list` before trusting any window claim")
     if r.returncode != 0:
         return False, (r.stderr.strip().splitlines() or ["pi-term --list failed"])[-1]
     d = json.loads(r.stdout or "{}")
@@ -397,6 +476,14 @@ def windows():
         return False, f"{d['orphans']} orphan pi-term target(s) — run `pi-term --reap`"
     if stale:
         return False, f"{len(stale)} pi-term target(s) older than TTL — run `pi-term --reap`"
+    # A WM that does not answer EWMH requests cannot be measured, and every check below reads a WM
+    # property. Skipping is the honest answer: a timeout used to be spent once per client window,
+    # so this gate read as a hang (task #345, 2026-11-24). Unknown windows are not zero windows.
+    if d.get("wm") not in (None, "answers"):
+        unknown = sum(1 for x in rows if x.get("state") == "unknown")
+        return True, (f"WM does not answer EWMH on {os.environ.get('DISPLAY') or 'no display'}: "
+                      f"window checks skipped ({unknown} target(s) unknown, 0 orphans"
+                      f"{', 1 WM' if wm_singleton() is None else ''})")
     wm = wm_singleton()
     if wm:
         return False, wm
@@ -406,7 +493,10 @@ def windows():
     storm = notification_storm()
     if storm:
         return False, storm
-    return True, f"{len(open_rows)} open pi-term target(s), 0 orphans, one WM, {notifications()} notification window(s)"
+    unknown = sum(1 for x in rows if x.get("state") == "unknown")
+    tail = f", {unknown} target(s) unknown (WM did not answer per window)" if unknown else ""
+    return True, (f"{len(open_rows)} open pi-term target(s), 0 orphans, one WM, "
+                  f"{notifications()} notification window(s){tail}")
 
 
 def notifications() -> int:
@@ -454,8 +544,11 @@ def pergola_offscreen() -> str | None:
         return None
     if r.returncode != 0 or not r.stdout.strip():
         return None
-    work = subprocess.run(["xprop", "-root", "_NET_WORKAREA"], capture_output=True, text=True,
-                          timeout=10).stdout
+    try:
+        work = subprocess.run(["xprop", "-root", "_NET_WORKAREA"], capture_output=True,
+                              text=True, timeout=10).stdout
+    except (subprocess.SubprocessError, OSError):
+        return None  # a wedged WM is not a displaced window (task #345)
     nums = re.findall(r"-?\d+", work.split("=")[-1]) if "=" in work else []
     if len(nums) < 4:
         return None
@@ -729,6 +822,26 @@ def web():
     return True, "selftest green (parsers, extractor, cache, limiter, robots, MCP)"
 
 
+def sandbox():
+    """Code execution must be behind a wall, and the wall must be attacked on every run.
+
+    2026-11-22: the code-execution path (falsify's mutant suites, any `pi-sandbox` caller) ran with
+    the agent's whole home, /proc and network namespace. A denylist fails 69-98% of the time
+    (arxiv:2607.05743), so the guard is not "we sandbox it", it is the escape battery: 16 attempts
+    (ssh key, auth.json, pass store, /etc and /usr writes, mount, host pid 1, direct egress, direct
+    DNS, unlisted host through the proxy) plus the positive controls that keep the battery honest.
+    """
+    exe = AGENT / "bin" / "pi-sandbox"
+    if not exe.exists():
+        return False, "bin/pi-sandbox missing"
+    r = subprocess.run([str(exe), "selftest"], capture_output=True, text=True, timeout=180)
+    tail = (r.stdout or "").strip().splitlines()[-1:] or ["no output"]
+    if r.returncode != 0:
+        bad = [l for l in (r.stdout or "").splitlines() if l.startswith("FAIL")]
+        return False, "; ".join(x[:80] for x in bad[:3]) or tail[0]
+    return True, tail[0].replace("pi-sandbox selftest: ", "escape battery ")
+
+
 def text_channel():
     """The owner's text channel must be alive: a silent poller is a message the owner thinks was read.
 
@@ -801,6 +914,86 @@ def control():
     return r.returncode == 0, "; ".join(bad)[:220] or "ok"
 
 
+def control_consumer():
+    """A decision token must have a real consumer, and the consumer must not skip it.
+
+    2026-11-21 (#132) measured that `pi-control propose/act` — id, TTL, one application, a logged
+    drop — was exercised by nothing but its own test: control/journal.jsonl held one record, why
+    "test". OPAL shipped the bug the token exists for (three edits "never applied (answer reached
+    the host too late)", retried blind) and this host had the guard with no wiring. Task #372 wired
+    the two session consumers that pick a plan once and apply it minutes later: `dispatch --due`
+    and `dispatch --tasks`. This is the check that keeps them wired:
+      * both dispatchers still mint and apply a token around their session (source pin);
+      * no session in the window ran planless (an apply and a drop are both fine — a drop is the TTL
+        working, and it is the only way this is proven to fire);
+      * if sessions ran, the journal holds decisions to match them.
+    Silent when nothing ran (an empty week is not a skipped token), and a failure names a count.
+    """
+    ctl = AGENT / "bin" / "pi-control"
+    text = AGENT / "bin" / "pi-text"
+    if not ctl.exists():
+        return False, "bin/pi-control missing"
+    if not text.exists():
+        return False, "bin/pi-text missing"
+    src = text.read_text(errors="ignore")
+    missing = [n for n in ("due_propose(", "task_propose(", "due_act(") if n not in src]
+    if missing:
+        return False, ("bin/pi-text no longer mints/applies a decision token around a session "
+                       f"({', '.join(missing)} gone) — the controller has no consumer")
+    days = 7
+    # A session that started before the dispatcher's own last edit cannot be blamed on it: the
+    # window starts at the later of 7 days ago and the file's mtime, so the moment the wiring lands
+    # the check is green and the first session that skips the token is what turns it red.
+    cutoff = max(time.time() - days * 86400, text.stat().st_mtime)
+
+    def ts(row) -> float:
+        try:
+            return calendar.timegm(time.strptime(str(row.get("ts"))[:19], "%Y-%m-%dT%H:%M:%S"))
+        except (ValueError, TypeError):
+            return 0.0
+
+    def rows(path):
+        out = []
+        try:
+            for line in path.read_text(errors="ignore").splitlines():
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    out.append(r)
+        except OSError:
+            pass
+        return out
+
+    # rows() already survives a missing ledger (`except OSError: pass`) — the `.exists()` probe on
+    # the read is how the code says so out loud (it is also what pi-percolate's extractor reads).
+    # The constants carry the marker because they are the only line that spells the path: without
+    # it both ledgers looked like *required* resources and the dispatch log's blast radius grew
+    # 0.036 -> 0.056 as readers were added (task #388, 2026-11-24).
+    dpath = AGENT / "text" / "dispatch.jsonl"    # percolate: optional — rows() catches OSError
+    jpath = AGENT / "control" / "journal.jsonl"  # percolate: optional — rows() catches OSError
+    led = [r for r in rows(dpath) if ts(r) >= cutoff] if dpath.exists() else []
+    planless = [r for r in led if r.get("route") in ("due-planless", "task-planless")]
+    started = [r for r in led if r.get("route") in ("due", "task")]
+    dec = ([r for r in rows(jpath)
+            if str(r.get("key", "")).startswith(("due-", "task-")) and ts(r) >= cutoff]
+           if jpath.exists() else [])
+    applied = [r for r in dec if r.get("kind") == "apply"]
+    dropped = [r for r in dec if r.get("kind") == "drop"]
+    if planless:
+        return False, (f"{len(planless)} session(s) in {days}d ran with no decision token "
+                       f"({', '.join(sorted({r.get('route') for r in planless}))}) — the consumer "
+                       "skipped the controller")
+    if started and not applied and not dropped:
+        return False, (f"{len(started)} session(s) in {days}d and 0 decisions in "
+                       "control/journal.jsonl — the token was not minted")
+    if not led:
+        return True, "no session dispatched since the dispatcher last changed; wiring present"
+    return True, (f"{len(started)} session(s), {len(applied)} applied, {len(dropped)} dropped as "
+                  f"late, in {days}d")
+
+
 def audit_pack():
     """The audit's own evidence pack must still answer, and must still catch its boundary cases.
 
@@ -858,6 +1051,76 @@ def probe_due():
     return False, "; ".join(l[:100] for l in out if l.startswith("DUE")) or "pi-probe due failed"
 
 
+def pdsa_unmeasured():
+    """An open PDSA cycle with no study is a hypothesis nobody measured, and it does not age out.
+
+    2026-11-26: task #400 found twelve open cycles whose `study` column was empty — up to 11 days
+    old — each one a Plan whose next step was never taken. Nothing read the column, so the only
+    thing that ever closed them was the owner noticing. Two rules make the class impossible to
+    leave silently: a cycle opened after the baseline date and still unmeasured is a FAIL (the
+    ratchet cannot grow), and any unmeasured open cycle older than 21 days is a FAIL (the legacy
+    set is grandfathered by id in `agenda/pdsa-baseline.json`, not by age forever). The check
+    names ids, so the fix is a study or a close, never a prose promise.
+    """
+    import sqlite3
+    db = Path(os.environ.get("PI_PDSA_DB") or AGENT / "memory" / "memory.db")
+    base_file = Path(os.environ.get("PI_PDSA_BASELINE") or AGENT / "agenda" / "pdsa-baseline.json")
+    if not db.exists():
+        return False, f"no memory db at {db}"
+    try:
+        base = json.loads(base_file.read_text())
+    except (OSError, ValueError):
+        return False, f"no baseline at {base_file} (run: bin/pi-preflight pdsa --write-baseline)"
+    grandfathered = set(base.get("ids") or [])
+    limit_days = int(base.get("max_age_days") or 21)
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        rows = con.execute(
+            "select id, coalesce(study,''), coalesce(plan,''), coalesce(created,0) from pdsa "
+            "where coalesce(status,'open')='open'").fetchall()
+        con.close()
+    except sqlite3.Error as e:
+        return False, f"pdsa table unreadable: {e}"
+    now = time.time()
+    grown, stale = [], []
+    for cid, study, plan, created in rows:
+        if study.strip():
+            continue
+        title = " ".join(plan.split())[:48] or "(no plan text)"
+        if cid not in grandfathered:
+            grown.append(f"#{cid} {title}")
+        age = (now - float(created or 0)) / 86400.0
+        if age > limit_days:
+            stale.append(f"#{cid} {age:.0f}d {title}")
+    if grown or stale:
+        bad = []
+        if grown:
+            bad.append(f"{len(grown)} unmeasured opened after baseline: " + "; ".join(grown[:4]))
+        if stale:
+            bad.append(f"{len(stale)} unmeasured older than {limit_days}d: " + "; ".join(stale[:4]))
+        return False, " | ".join(bad)[:400]
+    return True, (f"{len(grandfathered)} grandfathered unmeasured cycle(s) named in "
+                  f"{base_file.name}, none new, none older than {limit_days}d")
+
+
+def write_pdsa_baseline():
+    """Ratchet today's unmeasured open cycles into `agenda/pdsa-baseline.json` by id."""
+    import sqlite3
+    db = Path(os.environ.get("PI_PDSA_DB") or AGENT / "memory" / "memory.db")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    ids = [r[0] for r in con.execute(
+        "select id from pdsa where coalesce(status,'open')='open' "
+        "and length(trim(coalesce(study,''))) = 0 order by id").fetchall()]
+    con.close()
+    out = AGENT / "agenda" / "pdsa-baseline.json"
+    out.write_text(json.dumps({
+        "written": time.strftime("%Y-%m-%d", time.gmtime()),
+        "why": "open PDSA cycles with no study, grandfathered so the set may shrink but never grow",
+        "max_age_days": 21,
+        "ids": ids}, indent=2) + "\n")
+    return ids
+
+
 def updates():
     """An update protocol that is not wired is prose.
 
@@ -896,6 +1159,90 @@ def updates():
     return True, f"{when}, `updates` row every {row[1]}, no attention"
 
 
+def agenda_rows():
+    """Every enabled row must name a consumer, or it is scheduled work nobody runs.
+
+    Measured 2026-11-27 (INC-70): eight enabled rows held a bare shell command or a `session:`
+    prefix. `pi-agenda tick` runs only `exec:` rows and `pi-text dispatch --due` opens sessions only
+    for exactly `session`, so those rows matched neither: six were 14 h to 9 d overdue at once while
+    every tick printed a success line, and the agenda indicator showed a backlog that could never
+    shrink. The rule lives in `pi-agenda lint` so the write path (`add-obligation`, `restore`)
+    normalizes it and this check is the second, independent reader of the same fact.
+    """
+    tool = AGENT / "bin" / "pi-agenda"
+    if not tool.exists():
+        return False, "bin/pi-agenda missing"
+    r = subprocess.run([str(tool), "lint", "--json"], capture_output=True, text=True, timeout=60)
+    try:
+        bad = json.loads(r.stdout or "{}").get("unrunnable") or []
+    except ValueError:
+        return False, "pi-agenda lint --json is unparseable"
+    if bad:
+        return False, (f"{len(bad)} enabled row(s) no consumer runs (tick takes `exec:`, due-dispatch "
+                       f"`session`): " + "; ".join(f"{b['id']}" for b in bad[:6]))
+    return True, "every enabled row names a consumer"
+
+
+def stale_links():
+    """An open task whose link is already merged or closed is work nobody is doing.
+
+    2026-11-22: task #242 asked for a review of pergola PR #2 (+137/-12, 13 files) and sat open for
+    2.5 days after the PR was merged (a3d5bce, 2026-11-19 01:53Z) in another session — the review
+    happened, the bookkeeping did not, and a session was opened to re-review a merged diff. The
+    agenda is a list of what is open, so a closed link must not stay silently open in it.
+
+    Fail-closed on the *fact* only: if `gh` cannot answer (no token, offline, rate limit) the task
+    is skipped, because an unreachable GitHub is not evidence that the work is done.
+    """
+    db = AGENT / "agenda" / "agenda.db"
+    if not db.exists():
+        return True, "no agenda db"
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+        rows = con.execute(
+            "select id, title, ref from tasks where status='open' and ref is not null "
+            "and (ref like '%github.com/%/pull/%' or ref like '%github.com/%/issues/%')"
+        ).fetchall()
+        con.close()
+    except sqlite3.Error as e:
+        return False, f"cannot read the agenda: {e}"
+    if not rows:
+        return True, "no open task links a GitHub PR or issue"
+    token = ""
+    try:
+        token = subprocess.run(["pass", "show", "github/token"], capture_output=True, text=True,
+                               timeout=20).stdout.strip()
+    except Exception:
+        token = ""
+    if not token:
+        return True, f"{len(rows)} linked task(s), no github token to check them"
+    env = {**os.environ, "GH_TOKEN": token}
+    closed, unasked = [], 0
+    for tid, title, ref in rows[:20]:
+        m = re.search(r"github\.com/([^/]+)/([^/]+)/(pull|issues)/(\d+)", ref or "")
+        if not m:
+            continue
+        owner, repo, kind, num = m.groups()
+        cmd = (["gh", "pr", "view", num, "-R", f"{owner}/{repo}", "--json", "state,mergedAt"]
+               if kind == "pull" else
+               ["gh", "issue", "view", num, "-R", f"{owner}/{repo}", "--json", "state"])
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=env)
+            state = json.loads(r.stdout).get("state", "") if r.returncode == 0 else ""
+        except Exception:
+            state = ""
+        if state in ("MERGED", "CLOSED"):
+            closed.append(f"task #{tid} ({kind} {owner}/{repo}#{num} is {state.lower()}): "
+                          f"{title[:60]}")
+        elif not state:
+            unasked += 1
+    if closed:
+        return False, (f"{len(closed)} open task(s) point at work already finished — "
+                       f"`pi-agenda done N` once it is verified: " + "; ".join(closed[:3]))
+    return True, (f"{len(rows)} linked task(s) still open on GitHub"
+                  + (f", {unasked} unchecked" if unasked else ""))
+
+
 def tools():
     """A tool is only a capability if it is pinned and deterministic.
 
@@ -907,7 +1254,23 @@ def tools():
     tool = AGENT / "bin" / "pi-tool"
     if not tool.exists():
         return False, "bin/pi-tool missing"
-    r = subprocess.run([str(tool), "check", "--quiet"], capture_output=True, text=True, timeout=600)
+    # The budget is measured, not a constant (task #423). 2026-11-23: this call had timeout=600
+    # while the suite had grown to 542 s of test time (every pin runs twice) and the whole
+    # preflight took 718 s — the guard timed out inside a passing gate and systemd logged it as a
+    # crash, twice. pi-tool records each full run and hands out twice that plus overhead, so the
+    # budget grows with the suite instead of failing on it.
+    budget = 600
+    try:
+        b = subprocess.run([str(tool), "budget"], capture_output=True, text=True, timeout=30)
+        budget = int((b.stdout or "").strip() or 600)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        budget = 600
+    try:
+        r = subprocess.run([str(tool), "check", "--quiet"], capture_output=True, text=True,
+                           timeout=budget)
+    except subprocess.TimeoutExpired:
+        return False, (f"pi-tool check exceeded its {budget}s budget (last measured suite "
+                       "in events/tool-check.json) — trim the slowest pins, don't raise the number")
     if r.returncode != 0:
         bad = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("FAIL")]
         return False, "; ".join(l[:90] for l in bad[:3]) or "pi-tool check failed"
@@ -926,7 +1289,8 @@ def tools():
     if p.returncode != 0:
         bad = [x for x in (p.stdout + p.stderr).splitlines() if x.startswith("FAIL")]
         return False, "; ".join(bad[:3])[:200] or "pin ratchet failed"
-    return True, f"{n} pinned tool(s) green, no polling loop, pin ratchet holds"
+    return True, (f"{n} pinned tool(s) green, no polling loop, pin ratchet holds"
+                  + (f" (suite budget {budget}s)" if budget != 600 else ""))
 
 
 def map_index():
@@ -948,6 +1312,78 @@ def map_index():
     return True, (out[-1] if out else "map fresh")
 
 
+def publish_cadence():
+    """Every push recorded since the cadence guard was installed must obey the caps it enforces.
+
+    2026-11-21 (task #374): `--force` returned before the caps were even read, so 22 pushes were
+    recorded in 7 d against a cap of 14 (8 in 24 h against 4, duplicates 4 minutes apart on
+    11-20). Force now only skips the batching thresholds and the posting window. This check does
+    not trust plan(): it replays publish/state.json from `cadence_guard_since` and fails if any
+    push recorded after that point violated the burst cap, the weekly cap or the gap floor, so a
+    future edit that lets a forced push through is caught by the state it produced. The caps
+    themselves are ratcheted: raising one above the measured cadence is a failure, not a knob.
+    """
+    try:
+        s = json.loads((AGENT / "publish" / "state.json").read_text())
+    except (OSError, ValueError):
+        return True, "no publish state (nothing has been pushed yet)"
+    CEIL = {"max_pushes_per_7d": 14, "max_pushes_per_24h": 4, "max_forces_per_7d": 3}
+    caps = {k: s.get(k, v) for k, v in CEIL.items()}
+    caps["min_gap_h"] = s.get("min_gap_h", 0.25)
+    bad = []
+    for k, ceiling in CEIL.items():
+        try:
+            v = float(caps[k])
+        except (TypeError, ValueError):
+            bad.append(f"{k} is not a number ({caps[k]!r})")
+            continue
+        if v > ceiling:
+            bad.append(f"{k}={v:g} is above the measured cadence of {ceiling}")
+    try:
+        gap_floor = float(caps["min_gap_h"])
+    except (TypeError, ValueError):
+        gap_floor = 0.25
+        bad.append(f"min_gap_h is not a number ({caps['min_gap_h']!r})")
+    if gap_floor < 0.25:
+        bad.append(f"min_gap_h={gap_floor:g} is below the measured 15 min floor")
+    now = time.time()
+    hist = sorted(float(t) for t in s.get("history", []) if isinstance(t, (int, float)))
+    forced = [float(t) for t in s.get("forced", []) if isinstance(t, (int, float))]
+    since = float(s.get("cadence_guard_since") or 0)
+    n7 = sum(1 for t in hist if now - t < 7 * 86400)
+    n24 = sum(1 for t in hist if now - t < 86400)
+    nf = sum(1 for t in forced if now - t < 7 * 86400)
+    if not since:
+        return False, ("publish/state.json has no cadence_guard_since: the caps are not being "
+                       "enforced against counted pushes — run bin/pi-publish --status once "
+                       "after updating it (task #374)")
+    for i, t in enumerate(hist):
+        if t < since:
+            continue  # recorded before the guard existed: history, not a violation of the guard
+        prev = hist[:i]
+        d = [p for p in prev if t - p < 86400]
+        w = [p for p in prev if t - p < 7 * 86400]
+        if len(d) >= caps["max_pushes_per_24h"]:
+            bad.append(f"recorded push #{len(d)+1} in 24h (cap {caps['max_pushes_per_24h']:g})")
+        if len(w) >= caps["max_pushes_per_7d"]:
+            bad.append(f"recorded push #{len(w)+1} in 7d (cap {caps['max_pushes_per_7d']:g})")
+        if w and (t - max(w)) / 3600 < gap_floor:
+            bad.append(f"a recorded push came {(t-max(w))/3600:.2f}h after the previous one "
+                       f"(floor {gap_floor:g}h)")
+    if nf > caps["max_forces_per_7d"]:
+        bad.append(f"{nf} forced pushes in 7d (cap {caps['max_forces_per_7d']:g})")
+    # seen, not only deduplicated
+    bad = list(dict.fromkeys(bad))
+    if bad:
+        return False, "; ".join(bad[:3])
+    over = (n7 > caps["max_pushes_per_7d"] or n24 > caps["max_pushes_per_24h"])
+    return True, (f"{n7}/{caps['max_pushes_per_7d']:g} in 7d, {n24}/{caps['max_pushes_per_24h']:g} "
+                  f"in 24h, {nf}/{caps['max_forces_per_7d']:g} forced; every push recorded since "
+                  f"the guard obeys the caps"
+                  + (" — state is over cap from before the guard: pushes are refused until the "
+                     "window rolls" if over else ""))
+
+
 def publish():
     """A publish whose gate outgrew its unit's timeout fails as a `timeout`, not as a verdict.
 
@@ -956,7 +1392,19 @@ def publish():
     TimeoutStartSec=300. Two runs were SIGTERMed mid-check and systemd reported `timeout` —
     indistinguishable from a hang, and nothing compared the two numbers. The timeout must stay
     above 1.5x the last timed full run; until a timed run exists, say so rather than guess.
+
+    2026-11-23 (task #423): the rule was right but its input was one number from a run that had
+    itself timed out, so the unit had to be re-raised after every slow week. The required timeout
+    is now built from the parts that were measured: the pin suite's own budget (which pi-tool
+    derives from its last full check) plus 5 min for the other checks, and never less than 1.5x
+    the last full run.
     """
+    need = 0
+    try:
+        b = json.loads((AGENT / "events" / "tool-check.json").read_text())
+        need = int(b["budget_s"]) + 300
+    except (OSError, ValueError, KeyError, TypeError):
+        need = 0
     unit = HOME / ".config/systemd/user/pi-publish.service"
     if not unit.exists():
         return True, "no pi-publish.service (publish not scheduled)"
@@ -980,24 +1428,26 @@ def publish():
                 rows.append(r)
     except Exception:
         rows = []
-    if not rows:
+    if not rows and not need:
         return True, f"TimeoutStartSec={effective}s; no timed run recorded yet"
-    newest = max(r["ts"] for r in rows)
-    total = sum(r["ms"] for r in rows if r["ts"] == newest) / 1000
-    if effective >= 1.5 * total:
-        return True, f"TimeoutStartSec={effective}s vs last full run {total:.0f}s"
-    return False, (f"TimeoutStartSec={effective}s but the last full preflight took {total:.0f}s — the "
-                   "publish job dies as a 'timeout' mid-check; raise the unit's TimeoutStartSec")
+    newest = max(r["ts"] for r in rows) if rows else None
+    total = (sum(r["ms"] for r in rows if r["ts"] == newest) / 1000) if rows else 0
+    need = max(need, int(1.5 * total) + 1)
+    if effective >= need:
+        return True, (f"TimeoutStartSec={effective}s vs need {need}s "
+                      f"(suite budget + 300, last full run {total:.0f}s)")
+    return False, (f"TimeoutStartSec={effective}s but this gate needs {need}s — the publish job dies "
+                   f"as a 'timeout' mid-check; raise the unit to >= {need}s")
 
 
-def loaded_timeout():
-    """The timeout systemd actually holds for pi-publish.service, in seconds; None if unreadable.
+def loaded_timeout(unit="pi-publish.service"):
+    """The timeout systemd actually holds for `unit`, in seconds; None if unreadable.
 
-    Managed by pi-preflight's `publish` check, and stubbed in tests/pi-publish.sh via PI_SYSTEMCTL
-    so the pin never needs a real unit load.
+    Managed by pi-preflight's `publish` and `review budget` checks, and stubbed in the pins via
+    PI_SYSTEMCTL so a test never needs a real unit load.
     """
     try:
-        r = subprocess.run([SYSTEMCTL, "--user", "show", "pi-publish.service", "--value",
+        r = subprocess.run([SYSTEMCTL, "--user", "show", unit, "--value",
                             "-p", "TimeoutStartUSec"], capture_output=True, text=True, timeout=10)
     except Exception:
         return None
@@ -1007,6 +1457,65 @@ def loaded_timeout():
         return None
     n = float(mm.group(1))
     return int(n * {"us": 1e-6, "ms": 1e-3, "s": 1, "min": 60, "h": 3600, "d": 86400}[mm.group(2) or "s"])
+
+
+def review_budget():
+    """The reviewer that shells out to this suite must have a budget above the suite's real runtime.
+
+    2026-11-22 (INC-44): `pi-review.service` exited 1 every week on the `guards` signal. The signal
+    was not wrong — `bin/pi-review` gave `pi-preflight --quiet` the `sh()` default 120 s, while this
+    suite had grown to a measured 460 s (`tools` alone runs every `tests/*.sh` twice). Same class as
+    the publish timeout (INC-43): a job's budget compared against nothing, so the caller reports its
+    own starvation as the child's failure. Both numbers are read from the files and from systemd,
+    and both must stay above 1.5x the last timed full run in `events/preflight.jsonl`.
+    """
+    src = (AGENT / "bin" / "pi-review").read_text(errors="ignore")
+    m = re.search(r"(?m)^PREFLIGHT_TIMEOUT = (\d+)$", src)
+    if not m:
+        return False, "bin/pi-review has no PREFLIGHT_TIMEOUT constant to compare against this suite"
+    child = int(m.group(1))
+    unit = HOME / ".config/systemd/user/pi-review.service"
+    if not unit.exists():
+        return True, f"PREFLIGHT_TIMEOUT={child}s; no pi-review.service (review not scheduled)"
+    um = re.search(r"(?m)^TimeoutStartSec=(\d+)$", unit.read_text(errors="ignore"))
+    if not um:
+        return False, f"{unit.name} has no explicit TimeoutStartSec"
+    budget = int(um.group(1))
+    loaded = loaded_timeout("pi-review.service")
+    if loaded is not None and loaded < budget:
+        return False, (f"{unit.name} says TimeoutStartSec={budget}s but systemd loaded {loaded}s — run "
+                       "`systemctl --user daemon-reload`; the review dies as a 'timeout' at the old value")
+    effective = min(budget, loaded) if loaded else budget
+    total = last_full_run_seconds()
+    if total is None:
+        return True, (f"PREFLIGHT_TIMEOUT={child}s, unit {effective}s; "
+                      "no timed preflight run recorded yet")
+    if child < 1.5 * total:
+        return False, (f"bin/pi-review allows preflight {child}s but the last full suite took {total:.0f}s "
+                       "— the guards signal fails as a 'timeout' before it reads any check; raise "
+                       "PREFLIGHT_TIMEOUT")
+    if effective < 1.5 * total:
+        return False, (f"pi-review.service TimeoutStartSec={effective}s but the last full preflight took "
+                       f"{total:.0f}s — the weekly review is SIGTERMed mid-check; raise the unit's "
+                       "TimeoutStartSec")
+    return True, (f"PREFLIGHT_TIMEOUT={child}s, unit {effective}s vs last full preflight {total:.0f}s")
+
+
+def last_full_run_seconds():
+    """Runtime of the newest complete preflight run (all its rows share one ts), in seconds.
+
+    None when no timed run is recorded — say so rather than invent a budget.
+    """
+    try:
+        rows = [json.loads(l) for l in
+                (AGENT / "events" / "preflight.jsonl").read_text(errors="ignore").splitlines()[-6000:]]
+    except Exception:
+        return None
+    rows = [r for r in rows if "ms" in r and "ts" in r]
+    if not rows:
+        return None
+    newest = max(r["ts"] for r in rows)
+    return sum(r["ms"] for r in rows if r["ts"] == newest) / 1000
 
 
 def github_hooks():
@@ -1162,6 +1671,20 @@ def intent():
                        "--gate intent/baseline.json --write-baseline intent/baseline.json")
     if not arms.get("policy"):
         return False, "baseline has no 'policy' arm"
+    # A calibration that says "usable" while its own ECE is null is a gate nobody can check: the
+    # library's ECE split excludes every bucket under 2000 rows, and fit.py wrote null for a run
+    # whose threshold had never been measured (2026-11-25, task #391). Cheap to read, no model.
+    fit = d / "laya-fit.json"
+    if fit.exists():
+        try:
+            f = json.loads(fit.read_text())
+        except ValueError as e:
+            return False, f"unparseable intent/laya-fit.json: {e}"
+        if f.get("usable") and (f.get("ece") or {}).get("after") is None:
+            return False, ("intent/laya-fit.json claims usable:true with no held-out ECE "
+                           f"(n={f.get('n')}, threshold {f.get('thresholds')}) — a threshold "
+                           "nobody measured cannot gate anything; keep usable:false or fit on "
+                           "enough rows for the library's ECE split")
     return True, (f"policy {sha} measured on {b.get('n')} held-out cases "
                   f"(acc {arms['policy'].get('acc')}, unwanted {arms['policy'].get('unwanted_action')})")
 
@@ -1252,8 +1775,11 @@ def delegation():
     expiring stale rows is honest, leaving them unverified forever is not.
     """
     pol = AGENT / "delegation" / "policy.md"
-    if not pol.exists() or "v3" not in pol.read_text()[:200]:
-        return False, "delegation/policy.md missing or not v3"
+    # The version marker is the doc's own header (`(v4, 2026-11-24)`); pinning the literal "v3" made
+    # this check fail on every run since v4 landed (2026-11-24) — a guard that never passes is a
+    # guard nobody reads.
+    if not pol.exists() or not re.search(r"\(v\d+", pol.read_text()[:200]):
+        return False, "delegation/policy.md missing or not versioned"
     r = subprocess.run([str(AGENT / "bin" / "pi-delegate"), "flow", "--days", "30", "--json"],
                        capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
@@ -1265,10 +1791,37 @@ def delegation():
     unv = d.get("unverified_stale") or 0
     share = unv / n
     detail = (f"{n} dispatches, yield {d.get('first_pass_yield')}, "
-              f"${d.get('cost_per_verified_pass')}/pass, {unv} stale-unverified ({share:.0%})")
+              f"${d.get('cost_per_verified_pass')}/pass, {unv} stale-unverified ({share:.0%}), "
+              f"{d.get('unverified') or 0} unverified")
     if share > 0.3:
-        return False, detail + " — close with `pi-delegate verdict` or `expire`"
-    return True, detail
+        return False, detail + " — close with `pi-delegate verdict`; `expire` needs --force"
+    # The guard for #396: the backlog is reported by a row that runs, not by a bulk expire someone
+    # remembered. One bulk run on 2026-11-20 erased 35 rows and no row ever reported the next 23.
+    try:
+        con = sqlite3.connect(f"file:{AGENT / 'agenda' / 'agenda.db'}?mode=ro", uri=True, timeout=10)
+        row = con.execute("select enabled, command from obligations where id='delegation-backlog'").fetchone()
+        con.close()
+    except sqlite3.Error as exc:
+        return False, f"agenda unreadable: {exc}"
+    if not row:
+        return False, detail + " — no `delegation-backlog` agenda row: unverified rows are never reported"
+    if not row[0]:
+        return False, detail + " — the `delegation-backlog` agenda row is disabled"
+    if "backlog" not in (row[1] or ""):
+        return False, detail + f" — the row does not run the backlog report ({row[1]})"
+    # The guard for #501: the cue table is measured against frozen held-out labels on every publish,
+    # not only when someone remembers to run the eval. A cue edit that drops below the recorded
+    # floor (delegation/agent-choice-baseline.json) is a regression, and raising the floor is a
+    # decision made by hand, never by the script that was measured.
+    ev = subprocess.run([sys.executable, str(AGENT / "delegation" / "agent-choice-eval.py"),
+                         "--gate"], capture_output=True, text=True, timeout=120)
+    line = next((l for l in reversed(ev.stdout.splitlines()) if l.startswith("gate:")), "")
+    m = re.search(r"(\d+/\d+ vs floor \d+/\d+)", line)
+    short = m.group(1) if m else (line or ev.stderr.strip()[-120:])
+    if ev.returncode != 0:
+        misses = next((l for l in ev.stdout.splitlines() if l.startswith("misses:")), "")
+        return False, detail + f" — cue-table gate FAIL ({short}) {misses}"
+    return True, detail + f" — cue-table {short}"
 
 
 def history():
@@ -1316,52 +1869,269 @@ def research_runs():
     return False, f"incomplete run: {line}"
 
 
+EFI_GLOBAL_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+
+
+def efivar(name):
+    """Read an EFI variable's data without efibootmgr (root-only) or a subprocess.
+
+    efivars are 0444, so the boot path is checkable from an unprivileged session — which is the
+    only kind the agent has.
+    """
+    try:
+        return (Path("/sys/firmware/efi/efivars") / f"{name}-{EFI_GLOBAL_GUID}").read_bytes()[4:]
+    except Exception:
+        return None
+
+
+def boot_login():
+    """A reboot must land in a session nobody has to touch.
+
+    Measured 2026-11-23 (owner report, two failures in one path): the firmware's BootOrder led
+    with three EFI entries for partitions that no longer existed (Manjaro, opensuse, debian —
+    their GPT partition GUIDs are not on this disk), then fell through to the legacy/CSM path of
+    a GPT disk, which prints `Invalid Partition Table!` and hangs there — so every reboot needed
+    F12 -> `UEFI: Hard Drive`, and nobody was around when one happened. Second, lightdm had
+    `autologin-user=host` in /etc/lightdm/lightdm.conf.d/50-autologin.conf and PAM still
+    denied it, because `pam_succeed_if.so user ingroup autologin` met no such group. Both were
+    invisible: this suite checked nothing about the boot path or the greeter.
+    """
+    bad, good = [], []
+    if not Path("/sys/firmware/efi").is_dir():
+        bad.append("not booted in UEFI mode")
+    else:
+        order = efivar("BootOrder")
+        if not order or len(order) < 2:
+            bad.append("BootOrder unreadable — the firmware picks the boot path")
+        else:
+            ids = [order[i] | (order[i + 1] << 8) for i in range(0, len(order) - 1, 2)]
+            first = ids[0]
+            raw = efivar(f"Boot{first:04X}")
+            # efivarfs data = attributes(4); the load option then holds 4 bytes of attributes and a
+            # 2-byte device-path length before the UTF-16 description (measured against Boot0002/3/8).
+            txt = raw[6:].decode("utf-16-le", "ignore") if raw else ""
+            m = re.search(r"(\\EFI\\[^\x00]*?\.efi)", txt, re.I)
+            label = txt.split("\x00")[0].strip() or f"Boot{first:04X}"
+            if not m:
+                bad.append(f"first boot entry {label} is not a UEFI loader — the firmware hits "
+                           "the legacy/CSM path (Invalid Partition Table! on a GPT disk)")
+            else:
+                rel = m.group(1).replace("\\", "/").lstrip("/")
+                esp = next((r for r in ("/efi", "/boot", "/boot/efi")
+                            if (Path(r) / rel).is_file()), None)
+                if not esp:
+                    bad.append(f"first boot entry {label} loads {m.group(1)}, which is not on the ESP")
+                else:
+                    good.append(f"boot {label} -> {esp}/{rel}")
+        if not any((Path(r) / "EFI/BOOT/BOOTX64.EFI").is_file()
+                   for r in ("/efi", "/boot", "/boot/efi")):
+            good.append("no \\EFI\\BOOT\\BOOTX64.EFI fallback")
+    # autologin: the greeter's config names a user and PAM gates it on group membership, so both
+    # halves are checked — a config without the group is a password prompt (2026-11-23).
+    import grp
+    import pwd
+    user = None
+    for p in [Path("/etc/lightdm/lightdm.conf")] + sorted(Path("/etc/lightdm/lightdm.conf.d").glob("*.conf")):
+        try:
+            for line in p.read_text().splitlines():
+                line = line.split("#")[0].strip()
+                if line.startswith("autologin-user="):
+                    user = line.split("=", 1)[1].strip()
+        except Exception:
+            continue
+    if not user:
+        bad.append("no lightdm autologin-user — the greeter waits for a password")
+    else:
+        try:
+            g = grp.getgrnam("autologin")
+            try:
+                pw = pwd.getpwnam(user)
+            except KeyError:
+                pw = None
+            if user not in g.gr_mem and (pw is None or pw.pw_gid != g.gr_gid):
+                bad.append(f"{user} is not in group autologin — pam_succeed_if denies autologin")
+            else:
+                good.append(f"autologin {user}")
+        except KeyError:
+            bad.append("no `autologin` group, so pam_succeed_if denies lightdm autologin")
+    # The other half of a reboot: something has to run on the far side and say so. Both the
+    # reporter and this boot's ledger entry are checked, because a boot protocol that silently
+    # stopped is the same failure INC-63 was — just one boot later (INC-64).
+    want = Path.home() / ".config/systemd/user/default.target.wants/pi-boot.service"
+    if not want.exists():
+        bad.append("pi-boot.service is not enabled — no boot would be reported or reconciled")
+    else:
+        good.append("boot reporter enabled")
+    try:
+        uptime_s = float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError):
+        uptime_s = 0.0
+    if uptime_s > 900:
+        bid = ""
+        try:
+            bid = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        except OSError:
+            pass
+        ledger = AGENT / "events" / "boot.jsonl"
+        seen = False
+        try:
+            seen = any(json.loads(l).get("boot_id") == bid
+                       for l in ledger.read_text().splitlines() if l.strip())
+        except (OSError, ValueError):
+            seen = False
+        if not seen:
+            bad.append("this boot has no pi-boot ledger entry — the boot report never ran")
+        else:
+            good.append("boot reported")
+    # INC-83: on 2026-11-26 13:10:45 this host stopped mid-line and stayed dark for 21 h. Three
+    # things made a single wedge into a lost day, and nothing checked any of them: no runtime
+    # watchdog was armed (a wedged kernel cannot reboot itself), pstore held nothing, and the
+    # root disk ran with SATA DIPM on a 5400 rpm drive — the documented laptop wedge mode where
+    # a slept link never completes the write journald is waiting on.
+    try:
+        raw = subprocess.run([SYSTEMCTL, "show", "-p", "RuntimeWatchdogUSec"],
+                             capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raw = ""
+    armed = raw.split("=", 1)[1] if "=" in raw else ""
+    if armed in ("", "0"):
+        bad.append("RuntimeWatchdogUSec=0 — a wedged kernel never reboots itself (INC-83)")
+    else:
+        good.append(f"runtime watchdog {armed}")
+    try:
+        spinning = Path("/sys/block/sda/queue/rotational").read_text().strip() == "1"
+    except OSError:
+        spinning = False
+    if spinning:
+        dipm = [p for p in sorted(Path("/sys/class/scsi_host").glob("host*/link_power_management_policy"))
+                if "dipm" in p.read_text().strip()]
+        if dipm:
+            bad.append(f"SATA DIPM is on for the spinning root disk ({dipm[0].parent.name}) — the "
+                       "2026-11-26 wedge mode (udev rule 60-hdd-lpm-apm)")
+        else:
+            good.append("root disk SATA link at full power")
+    if not (AGENT / "bin" / "pi-ring").is_file() or not (
+            HOME / ".config/systemd/user/timers.target.wants/pi-ring.timer").exists():
+        bad.append("pi-ring is not sampling — the next freeze would leave no thermal/PSI record")
+    if (AGENT / "forensics" / "UNSEEN").exists():
+        bad.append("this host stopped uncleanly and the evidence is unread — `pi-boot forensics`")
+    if bad:
+        return False, "; ".join(bad)
+    return True, "; ".join(good)
+
+
+HELP = """pi-preflight — checks that must pass before publish or a trusted loop run.
+
+  pi-preflight            run every check, exit 1 on any failure
+  pi-preflight CHECK...   run only the named checks (e.g. `boot`, `updates`), exit 2 on a
+                          name it does not know; the capability reports are skipped with it
+  pi-preflight --quiet    only print failures
+  pi-preflight --history  per-check run/fail counts from events/preflight.jsonl
+
+A run prints one line per check; a killed run prints nothing and writes no ledger row, so exit
+124 with no FAIL line is the caller's timeout, not a failed check.
+"""
+
+
+CHECKS = [
+    ("review", review_fresh),
+    ("review budget", review_budget),
+    ("commit-guard", commit_guard),
+    ("secrets", secrets),
+    ("license", license),
+    ("judge", judge),
+    ("ledger", ledger),
+    ("delegation", delegation),
+    ("windows", windows),
+    ("panel", panel),
+    ("swap", swap_snapshot_guard),
+    ("credentials", credentials),
+    ("chat-private", chat_private),
+    ("text-auth", text_auth),
+    ("snapshot", snapshot),
+    ("resources", resources),
+    ("graph", graph),
+    ("units", units),
+    ("cgroup", cgroup),
+    ("memory", memory_guard),
+    ("memory pins", memory_pins),
+    ("laya-vml", laya_vml),
+    ("research", research_runs),
+    ("frontmatter", frontmatter),
+    ("skills", skills),
+    ("repomap", repomap),
+    ("web", web),
+    ("decisions", decisions),
+    ("probe", probe_due),
+    ("pdsa", pdsa_unmeasured),
+    ("updates", updates),
+    ("agenda rows", agenda_rows),
+    ("snapshot inputs", snapshot_inputs),
+    ("snapshot modes", snapshot_modes),
+    ("publish", publish),
+    ("publish cadence", publish_cadence),
+    ("sandbox", sandbox),
+    ("tools", tools),
+    ("stale links", stale_links),
+    ("map", map_index),
+    ("identity", identity),
+    ("boot", boot_login),
+    ("completions", completions),
+    ("replay consumers", replay_consumers),
+    ("github hooks", github_hooks),
+    ("intent", intent),
+    ("claims", claims),
+    ("text", text_channel),
+    ("peer", peer_channel),
+    ("cost cap", cost_cap),
+    ("audit pack", audit_pack),
+    ("control", control),
+    ("control consumer", control_consumer),
+]
+
+
 def main():
     quiet = "--quiet" in sys.argv
+    # A cold reader asks `--help` first. Before this, that ran the whole ~500 s suite with no
+    # output, so their own `timeout` killed it at rc 124 — the same silence as a hang, and the
+    # history/ledger was unreachable from the one command they were most likely to try.
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print(HELP, end="")
+        return 0
     if "--history" in sys.argv:
         return history()
-    check("review", review_fresh)
-    check("commit-guard", commit_guard)
-    check("secrets", secrets)
-    check("license", license)
-    check("judge", judge)
-    check("ledger", ledger)
-    check("delegation", delegation)
-    check("windows", windows)
-    check("panel", panel)
-    check("swap", swap_snapshot_guard)
-    check("credentials", credentials)
-    check("chat-private", chat_private)
-    check("text-auth", text_auth)
-    check("snapshot", snapshot)
-    check("resources", resources)
-    check("graph", graph)
-    check("units", units)
-    check("memory", memory_guard)
-    check("memory pins", memory_pins)
-    check("laya-vml", laya_vml)
-    check("research", research_runs)
-    check("frontmatter", frontmatter)
-    check("skills", skills)
-    check("repomap", repomap)
-    check("web", web)
-    check("decisions", decisions)
-    check("probe", probe_due)
-    check("updates", updates)
-    check("publish", publish)
-    check("tools", tools)
-    check("map", map_index)
-    check("identity", identity)
-    check("completions", completions)
-    check("replay consumers", replay_consumers)
-    check("github hooks", github_hooks)
-    check("intent", intent)
-    check("claims", claims)
-    check("text", text_channel)
-    check("peer", peer_channel)
-    check("cost cap", cost_cap)
-    check("audit pack", audit_pack)
-    check("control", control)
+    # `pi-preflight pdsa --write-baseline` ratchets today's unmeasured open cycles by id; it is a
+    # write, so it never runs as part of the suite.
+    if "--write-baseline" in sys.argv:
+        ids = write_pdsa_baseline()
+        print(f"wrote agenda/pdsa-baseline.json: {len(ids)} unmeasured open cycle(s) "
+              f"grandfathered ({', '.join('#' + str(i) for i in ids) or 'none'})")
+        return 0
+    # A named check runs only itself. `pi-preflight boot` used to run the entire suite and ignore
+    # the word, so a caller's own `timeout 120` killed it at rc 124 with no FAIL line — the same
+    # signature as a hang, measured 2026-11-23 while verifying INC-63 on the far side of the reboot
+    # it guards. A selector is also a fast path: the capability reports cost ~5 min on their own.
+    want = None
+    names = [n for n, _ in CHECKS]
+    for arg in sys.argv[1:]:
+        if arg.startswith("-"):
+            continue
+        hits = [n for n in names if arg == n or arg in n.split()]
+        if not hits:
+            print(f"unknown check {arg!r}\nknown: " + ", ".join(names))
+            return 2
+        want = (want or []) + hits
+    if want is not None:
+        for name, fn in CHECKS:
+            if name in want:
+                check(name, fn)
+        record()
+        failed = [r for r in results if not r[1]]
+        for name, ok, detail, _ms in results:
+            print(f"{'ok  ' if ok else 'FAIL'} {name:10s} {detail}")
+        return 1 if failed else 0
+    for name, fn in CHECKS:
+        check(name, fn)
     # non-fatal: mail transport is a capability, not a publish gate — but silent expiry is how the
     # Google login wall hurt the first time, so say it out loud every run
     try:

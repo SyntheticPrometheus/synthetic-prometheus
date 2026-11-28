@@ -1,0 +1,222 @@
+[
+ {
+  "file": "journal.bin",
+  "codec": "zstd-3",
+  "bytes": 385001,
+  "csize": 139141,
+  "ratio": 2.77,
+  "cMBs": 39.4,
+  "dMBs": 94.9,
+  "c_ms": 10,
+  "d_ms": 4
+ },
+ {
+  "file": "journal.bin",
+  "codec": "zstd-19",
+  "bytes": 385001,
+  "csize": 124009,
+  "ratio": 3.1,
+  "cMBs": 1.7,
+  "dMBs": 137.1,
+  "c_ms": 221,
+  "d_ms": 3
+ },
+ {
+  "file": "journal.bin",
+  "codec": "lz4-1",
+  "bytes": 385001,
+  "csize": 216646,
+  "ratio": 1.78,
+  "cMBs": 149.6,
+  "dMBs": 207.2,
+  "c_ms": 3,
+  "d_ms": 2
+ },
+ {
+  "file": "journal.bin",
+  "codec": "lz4-12",
+  "bytes": 385001,
+  "csize": 162330,
+  "ratio": 2.37,
+  "cMBs": 17.0,
+  "dMBs": 161.1,
+  "c_ms": 23,
+  "d_ms": 2
+ },
+ {
+  "file": "journal.bin",
+  "codec": "lz4-12-BD",
+  "bytes": 385001,
+  "csize": 162330,
+  "ratio": 2.37,
+  "cMBs": 11.4,
+  "dMBs": 148.1,
+  "c_ms": 34,
+  "d_ms": 3
+ },
+ {
+  "file": "memory.db",
+  "codec": "zstd-3",
+  "bytes": 3375104,
+  "csize": 1437112,
+  "ratio": 2.35,
+  "cMBs": 59.4,
+  "dMBs": 228.8,
+  "c_ms": 57,
+  "d_ms": 15
+ },
+ {
+  "file": "memory.db",
+  "codec": "zstd-19",
+  "bytes": 3375104,
+  "csize": 1291900,
+  "ratio": 2.61,
+  "cMBs": 2.6,
+  "dMBs": 197.7,
+  "c_ms": 1289,
+  "d_ms": 17
+ },
+ {
+  "file": "memory.db",
+  "codec": "lz4-1",
+  "bytes": 3375104,
+  "csize": 2002765,
+  "ratio": 1.69,
+  "cMBs": 233.5,
+  "dMBs": 409.5,
+  "c_ms": 14,
+  "d_ms": 8
+ },
+ {
+  "file": "memory.db",
+  "codec": "lz4-12",
+  "bytes": 3375104,
+  "csize": 1733461,
+  "ratio": 1.95,
+  "cMBs": 11.3,
+  "dMBs": 406.7,
+  "c_ms": 298,
+  "d_ms": 8
+ },
+ {
+  "file": "memory.db",
+  "codec": "lz4-12-BD",
+  "bytes": 3375104,
+  "csize": 1733461,
+  "ratio": 1.95,
+  "cMBs": 11.1,
+  "dMBs": 380.0,
+  "c_ms": 304,
+  "d_ms": 9
+ },
+ {
+  "file": "research.bin",
+  "codec": "zstd-3",
+  "bytes": 12948586,
+  "csize": 2047026,
+  "ratio": 6.33,
+  "cMBs": 110.1,
+  "dMBs": 410.5,
+  "c_ms": 118,
+  "d_ms": 32
+ },
+ {
+  "file": "research.bin",
+  "codec": "zstd-19",
+  "bytes": 12948586,
+  "csize": 1307334,
+  "ratio": 9.9,
+  "cMBs": 1.6,
+  "dMBs": 399.5,
+  "c_ms": 8035,
+  "d_ms": 32
+ },
+ {
+  "file": "research.bin",
+  "codec": "lz4-1",
+  "bytes": 12948586,
+  "csize": 3831851,
+  "ratio": 3.38,
+  "cMBs": 437.1,
+  "dMBs": 546.2,
+  "c_ms": 30,
+  "d_ms": 24
+ },
+ {
+  "file": "research.bin",
+  "codec": "lz4-12",
+  "bytes": 12948586,
+  "csize": 2756635,
+  "ratio": 4.7,
+  "cMBs": 18.9,
+  "dMBs": 558.8,
+  "c_ms": 684,
+  "d_ms": 23
+ },
+ {
+  "file": "research.bin",
+  "codec": "lz4-12-BD",
+  "bytes": 12948586,
+  "csize": 2747457,
+  "ratio": 4.71,
+  "cMBs": 18.7,
+  "dMBs": 679.1,
+  "c_ms": 693,
+  "d_ms": 19
+ },
+ {
+  "file": "sessions64.bin",
+  "codec": "zstd-3",
+  "bytes": 67108864,
+  "csize": 18709619,
+  "ratio": 3.59,
+  "cMBs": 138.4,
+  "dMBs": 674.7,
+  "c_ms": 485,
+  "d_ms": 99
+ },
+ {
+  "file": "sessions64.bin",
+  "codec": "zstd-19",
+  "bytes": 67108864,
+  "csize": 15793779,
+  "ratio": 4.25,
+  "cMBs": 1.5,
+  "dMBs": 265.4,
+  "c_ms": 45136,
+  "d_ms": 253
+ },
+ {
+  "file": "sessions64.bin",
+  "codec": "lz4-1",
+  "bytes": 67108864,
+  "csize": 31450184,
+  "ratio": 2.13,
+  "cMBs": 576.4,
+  "dMBs": 997.0,
+  "c_ms": 116,
+  "d_ms": 67
+ },
+ {
+  "file": "sessions64.bin",
+  "codec": "lz4-12",
+  "bytes": 67108864,
+  "csize": 26211867,
+  "ratio": 2.56,
+  "cMBs": 31.9,
+  "dMBs": 1111.4,
+  "c_ms": 2106,
+  "d_ms": 60
+ },
+ {
+  "file": "sessions64.bin",
+  "codec": "lz4-12-BD",
+  "bytes": 67108864,
+  "csize": 26157117,
+  "ratio": 2.57,
+  "cMBs": 31.0,
+  "dMBs": 832.2,
+  "c_ms": 2168,
+  "d_ms": 81
+ }
+]

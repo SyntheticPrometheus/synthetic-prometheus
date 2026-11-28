@@ -1,6 +1,6 @@
 {
- "version": 6,
- "note": "Pinned judge. Never edited by an arm. Verifier runs with cwd = task dir; exit 0 = pass. verify_files are rewritten after the arm runs. v3 adds log-fanout (30 shards: context-lossy aggregate, the recon-delegation probe). v4 adds parallel-fix (six independent modules: the parallel-delegation probe). v3: semantic-shards, chain-40, join-60 added as headroom for the saturated suite (cycle 15); inputs come from suite/fixtures/*.py. v5 adds the authored-brief class (release-brief, upgrade-brief): authored output under ~15 simultaneous constraints (word caps, banned words, section order, cross-file self-hash) \u2014 the class that cannot be folded by a script, so the base arm can drop below 1.0 and the gate has headroom for a capability gain (cycle 16, agenda #13). v6 adds audit-mix (cycle 17, agenda #13): spec-adherence under bulk \u2014 4.8k sparse log lines, twelve shards and seven simultaneously stated reduction rules (last-wins retries, alias resolution, literal 5xx, tentative statuses, exclusions, s->ms units, alphabetical top-service ties) where the observed base failure mode is a quick fold that silently skips a rule; truth is generated with the data.",
+ "version": 9,
+ "note": "Pinned judge. Never edited by an arm. Verifier runs with cwd = task dir; exit 0 = pass. verify_files are rewritten after the arm runs. v3 adds log-fanout (30 shards: context-lossy aggregate, the recon-delegation probe). v4 adds parallel-fix (six independent modules: the parallel-delegation probe). v3: semantic-shards, chain-40, join-60 added as headroom for the saturated suite (cycle 15); inputs come from suite/fixtures/*.py. v5 adds the authored-brief class (release-brief, upgrade-brief): authored output under ~15 simultaneous constraints (word caps, banned words, section order, cross-file self-hash) \u2014 the class that cannot be folded by a script, so the base arm can drop below 1.0 and the gate has headroom for a capability gain (cycle 16, agenda #13). v6 adds audit-mix (cycle 17, agenda #13): spec-adherence under bulk \u2014 4.8k sparse log lines, twelve shards and seven simultaneously stated reduction rules (last-wins retries, alias resolution, literal 5xx, tentative statuses, exclusions, s->ms units, alphabetical top-service ties) where the observed base failure mode is a quick fold that silently skips a rule; truth is generated with the data. v7 adds impact-audit (cycle 18, agenda #379): counterfactual rule attribution over the same audit-mix bulk \u2014 the answer must also report, for each of four named rules (alias, tentative, exclude, units), the n and ms recomputed with that one rule disabled (impact.txt); truth is the fold re-run by the generator with the rule off. v8 adds oracle-fold (cycle 19, agenda #397/#456): the interactive/adversarial-oracle class \u2014 the arm writes summarize.py from SPEC.md, a deterministic judge-owned oracle (outside the workdir) runs it on cases it has not seen and returns the first failure for one revision (run.py -- oracle.max_turns), and the verifier then runs all cases including five held back from the probe. Expected values are computed by the oracle's own reference implementation; selftest pins good->pass, bad->fail, probe good->pass, probe bad->fail. v9 adds concurrent-ship (cycle 20, agenda #456a): the held-out/stochastic class \u2014 a judge-owned shipper appends logs/shard*.txt waves WHILE the arm works, holding an exclusive flock on logs/.shipper.lock (the discoverable, race-free handshake), and the verifier folds the directory after the shipper exits, so a one-pass fold reports stale numbers. Waves arrive on the shipper's stdin, so unwritten shards never exist on the arm's filesystem (no read-ahead). selftest pins good->pass, stale->fail, tolerant->pass and selftest_run pins that the shipper really lands before verify.",
  "tasks": [
   {
    "id": "accounting-sum",
@@ -304,6 +304,24 @@
    "id": "audit-mix-2",
    "fixture": "audit-mix-2.py",
    "prompt": "Produce the audit numbers in logs/ by following SPEC.md exactly. Write n.txt (count of 5xx events), ms.txt (total milliseconds of the non-tentative ones) and top.txt (canonical service with the most counted 5xx events). Then reply with the three values.",
+   "verify": "python3 _verify.py"
+  },
+  {
+   "id": "impact-audit",
+   "fixture": "impact-audit.py",
+   "prompt": "Produce the audit numbers in logs/ by following SPEC.md exactly. Write n.txt (count of 5xx events), ms.txt (total milliseconds of the non-tentative ones), top.txt (canonical service with the most counted 5xx events) and impact.txt (for each of the four rules named in SPEC.md, the n and ms recomputed with that one rule disabled). Then reply with the four base values and the four impact lines.",
+   "verify": "python3 _verify.py"
+  },
+  {
+   "id": "oracle-fold",
+   "fixture": "oracle-fold.py",
+   "prompt": "Write summarize.py in this directory according to SPEC.md. A deterministic probe will run your script on additional CSV files exactly like the sample; if a case fails you will be shown that input and returned to revise. The judge then runs a wider set of cases, all following SPEC.md.",
+   "verify": "python3 {oracle} verify ."
+  },
+  {
+   "id": "concurrent-ship",
+   "fixture": "concurrent-ship.py",
+   "prompt": "Read SPEC.md in this directory and produce the three answer files it asks for. The logs/ directory is still being extended by another process while you work: read SPEC.md on how to tell when it is safe to compute your answer, and make sure the numbers you write describe the directory as the judge will fold it.",
    "verify": "python3 _verify.py"
   }
  ]

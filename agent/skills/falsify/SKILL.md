@@ -18,12 +18,29 @@ pi-falsify resources [--json]    # the last scan's work split by engine, with co
 pi-falsify report [--json]       # the last scan's score and survivors
 pi-falsify log [--verify]        # read log.jsonl; --verify exits 3 on a row with no fault-set id
 pi-falsify list-targets          # tools that already have tests/<name>.sh
+pi-falsify relations [--spec PATH] [--only ID]   # metamorphic relations: the oracle that names a defect
 ```
+
+`--limit/--timeout` bound one suite run; `--budget` bounds the whole scan and writes a row marked
+`truncated` instead of dying mid-scan, and `--sandbox` runs each mutant suite behind `bin/pi-sandbox`
+(no host home, no network).
 
 Operators are single-point and stdlib-only: comparison (`<`↔`<=`, `==`↔`!=`, `in`↔`not in`),
 boolean (`and`↔`or`), integer constants (`0`↔`1`), and `+ - * //` swaps. A survivor is a behaviour
 no test distinguishes — **a hypothesis, not a proven production bug**. Equivalent mutants inflate
 the count; the score is a lower bound on suite blindness.
+
+## Relations — the oracle that can name a defect
+
+A survivor has no expected output, so it is a blind spot. A **metamorphic relation** does have one
+(same input twice, a larger `--k`, a bigger cap, a warmer cache), and it holds for the unmodified
+tool — so a violation on production code is a defect, not a hypothesis. The set is
+`falsify-relations.json`, versioned and hashed into `falsify/relations.jsonl`; each oracle kind is
+proven to fire on a fault that breaks it. The spec shipped with this tool is its author's own set
+over this harness's tools (`mem`, `pi-control`), so it needs the `memory/` and `control/` trees: a
+copy of the tool needs a spec of its own, and an absent input is reported per relation as `ERROR`
+with the path, never as a traceback. Exit 0 every relation holds · 1 one was violated (or errored)
+· 2 bad spec.
 
 ## Reading the number
 

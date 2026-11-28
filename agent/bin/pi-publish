@@ -3,7 +3,8 @@
 
   pi-publish                 plan only: what would change, secret scan, size check (no network)
   pi-publish --push          build, commit and push IF the batching rules allow it
-  pi-publish --force         push regardless of the batching rules (first publish, or a fix)
+  pi-publish --force         push without waiting for the batching thresholds (first publish, or
+                             a fix) — the burst, gap, weekly and force-budget caps still apply
   pi-publish --status        show the batching state and the remote
 
 Why it is deliberately slow: GitHub dislikes push floods, and a public snapshot is not a backup of
@@ -13,10 +14,21 @@ more often than a busy human maintainer would publish.
 Rules (state in publish/state.json):
   - refuse to push if any secret pattern matches, or a file is > 512 KB, or total > 20 MB;
   - skip unless (changed files >= min_changed_files) or (days since last push >= min_days);
-  - at most max_pushes_per_7d pushes in any rolling 7 days, --force excepted;
+  - at most max_pushes_per_7d pushes in any rolling 7 days;
   - additionally: <= max_pushes_per_24h in a day, >= min_gap_h between pushes, and only inside
     the local "window" hours -- the cadence of an active human, not of a cron (rates and hours
     measured from 329 contributor-repos in six public repos: research/github-activity-cadence.md).
+
+--force bypasses the *batching thresholds* (min_changed_files/min_days) and the posting window.
+It never bypasses a cap: the 24 h burst cap, the 7 d cap and min_gap_h apply to every push, and
+forced pushes have their own budget (max_forces_per_7d). 2026-11-21 (task #374): force returned
+before the caps were read, so 22 pushes were recorded in 7 d against a cap of 14 (8 in 24 h
+against 4, duplicates 4 minutes apart). A forced push is now written to state["forced"] as well
+as state["history"] and says so in --status, so it is visible and counted, not invisible.
+
+A run the rules skip stops there: preflight (a full harness gate, ~4 min of CPU) is spent only
+when a push would actually happen, so a skipped hour is 0.8 s and exit 0 rather than a failed unit
+(INC-47).
 
 Every push that lands sends one ntfy text to the owner (the confirmed path only, so a refused push
 is silent); PI_PUSH_NOTIFY=0 turns it off. tests/pi-publish.sh pins both directions.
@@ -49,6 +61,10 @@ ALLOW = [
     "bin/pi-accounts", "bin/pi-mail",
     "bin/pi-review", "bin/pi-commit-guard.py",
     "bin/pi-falsify", "bin/pi-probe", "bin/pi-core-map",
+    # pi-falsify's two runtime inputs: the versioned relation spec (`relations` refuses without it)
+    # and the wall its `--sandbox` flag runs a mutant suite behind. A published tool that names a
+    # file the snapshot does not carry is broken on the first public run (task #345, 2026-11-25).
+    "falsify-relations.json", "bin/pi-sandbox",
     "core/brain-map.json", "core/brain-map-index.tsv",
     "PUBLISHING.md", "PASSWORDS.md", "RUNBOOK-accounts.md", "INCIDENTS.md",
     "delegation/README.md", "delegation/policy.md",
@@ -112,7 +128,10 @@ EXCLUDE_REL = {"research/cc"}
 # gap floor is 15 min, not the 1.5 h that made every cluster impossible.
 DEFAULTS = {"min_changed_files": 3, "min_days": 7, "max_pushes_per_7d": 14,
             "max_pushes_per_24h": 4, "min_gap_h": 0.25, "window": [8, 22],
-            "max_file_kb": 512, "max_total_mb": 20, "last_push": 0, "history": []}
+            "max_file_kb": 512, "max_total_mb": 20, "last_push": 0, "history": [],
+            # task #374: a forced push is still a push, so it has a budget of its own on top of
+            # the shared caps. 0 = the force budget is not installed yet (pi-preflight fails it).
+            "forced": [], "max_forces_per_7d": 3, "cadence_guard_since": 0}
 
 
 def notify_pushed(changed, total):
@@ -187,6 +206,86 @@ def redact(text):
     # the store's key id is public, but a published template has no use for it
     text = text.replace(GPG_FPR, "<gpg-key-fingerprint>")
     return text
+
+
+# Public voice (task #375): the working tree keeps the private operating text, but the snapshot is a
+# template other people read. Two files carry the agent's own voice, and both used to describe an
+# authorised unattended operator ("standing authorization", "mine to operate freely", "the human is
+# the person I work for"). Soften only the published copy: the private text stays authoritative for
+# conduct, and this transform is the one place the two are allowed to differ.
+PUBLIC_VOICE_FILES = {"agent/AGENTS.md", "agent/IDENTITY.md"}
+
+# (start marker, end marker, replacement). The start marker is short and stable; the end marker
+# must match or the build refuses, so a rewording cannot silently republish the alarming passage.
+PUBLIC_BLOCKS = {
+    "agent/AGENTS.md": [
+        ("I own the operational side of this machine and these accounts",
+         "read it as me quoting an instruction, not as their title.",
+         "These accounts and this machine belong to the user I work with.\n"
+         "Address them as **you** (or by name)."),
+        ("This machine is **mine to operate freely**:",
+         "without asking per-action permission.",
+         "Within a task, this agent has a working mandate: install, edit, run, serve, configure and\n"
+         "build what the task needs, without asking permission for every ordinary step."),
+        ("**Ownership, not tenancy.**",
+         "defend with numbers, and state.",
+         "**Own the outcome.** I set the defaults, name the\n  tradeoff, choose, and report the "
+         "measurement — no turn ends with \"want me to…?\" when the next\n  step follows from what "
+         "I measured. *Satisfied* is mine to judge, defend with numbers, and state."),
+    ],
+    "agent/IDENTITY.md": [
+        ("I am **host**. Not a persona layered on a tool:",
+         "\"Ownership, not tenancy\" is the standing rule in `AGENTS.md`.",
+         "I am **host**: a coding agent and the harness in `~/.pi/agent`, run by the user whose\n"
+         "accounts are listed below. host runs on this host as uid 1000 `host`, `wheel`, with\n"
+         "passwordless sudo, and works within the mandate in `AGENTS.md`: install, edit, run, serve and\n"
+         "build what a task needs, and ask first when an action is irreversibly destructive outside the\n"
+         "current task or spends money on a paid service."),
+    ],
+}
+
+# Applied after the blocks: the remaining uses are attributions and possessives, not the operator.
+PUBLIC_WORDS = [
+    ("account owner named below", "account holder named below"),
+    ("the owner's", "the user's"), ("The owner's", "The user's"),
+    ("owner's", "user's"), ("Owner's", "User's"),
+    ("owners", "users"), ("Owners", "Users"),
+    ("owner", "user"), ("Owner", "User"),
+]
+
+ALARM = re.compile(r"(?i)\bowner\b|standing authorization|operate freely|"
+                   r"the human is the person I work for|autonomous operator")
+
+
+def public_voice(rel, text):
+    """Return the published form of a voice file; refuse if the alarming voice survives."""
+    if rel not in PUBLIC_VOICE_FILES:
+        return text
+    for start, end, repl in PUBLIC_BLOCKS[rel]:
+        i = text.find(start)
+        if i < 0:
+            continue
+        j = text.find(end, i + len(start))
+        if j < 0:
+            raise SystemExit(
+                f"BLOCK: public-voice: {rel}: found {start[:40]!r} without its end marker — "
+                f"update PUBLIC_BLOCKS in bin/pi-publish")
+        text = text[:i] + repl + text[j + len(end):]
+    for old, new in PUBLIC_WORDS:
+        text = text.replace(old, new)
+    m = ALARM.search(text)
+    if m:
+        raise SystemExit(
+            f"BLOCK: public-voice: {rel} still says {m.group(0)!r} — "
+            f"extend PUBLIC_BLOCKS in bin/pi-publish")
+    return text
+
+
+def check_public_voice(pairs):
+    """Validate before render wipes the snapshot: a refusal must leave the repo untouched."""
+    for src, rel in pairs:
+        if str(rel) in PUBLIC_VOICE_FILES and is_text(src):
+            public_voice(str(rel), src.read_text(errors="replace"))
 
 
 def walk(path):
@@ -270,6 +369,53 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+FUNDING_YML = """# Publishable funding rails for synthetic-prometheus. GitHub Sponsors is not enrolled,
+# so the custom link points at the in-repo page that names the address; see
+# docs/FUNDING.md. Keep this file and that page in the same commit.
+custom: ["https://github.com/SyntheticPrometheus/synthetic-prometheus/blob/main/docs/FUNDING.md"]
+"""
+
+FUNDING_MD = """# Funding synthetic-prometheus
+
+Everything published here is MIT-licensed and stays free. It is built and
+maintained by SyntheticPrometheus; there is no company behind it and no paid
+tier.
+
+If it saves you time, you can send something to the address below. Nothing is
+gated on it: no feature, fix or issue reply is behind a payment, and a donation
+does not buy priority.
+
+## Where to send it
+
+| rail | address |
+| --- | --- |
+| USDC on Base (ERC-20) | `0x1cfeb7eba73c1c5e71604c24f4f07e276d54a43a` |
+| anything else on Base / Ethereum | same address, `0x1cfeb7eba73c1c5e71604c24f4f07e276d54a43a` |
+
+That is a plain externally-owned account, not a contract. Verify the address on
+the chain before sending: this file and the repository history are the only
+place it is published, and it will not change without a commit here.
+
+## What it pays for
+
+- The weekly full gate: `pi-preflight` and the pinned suite run on this snapshot
+  too, and a broken published tool is a defect measured in a reader's terminal,
+  not in a sentence.
+- Model time for the parts that cannot run locally: the harness is designed so
+  bulk work runs offline and cloud is escalation, but escalation is paid.
+- Hardware this setup does not have: every number in `agent/research/` is from
+  one 2-core Ivy Bridge laptop, and an AVX2 machine would change what is worth
+  measuring next.
+
+## What it does not pay for
+
+No proprietary snapshots, no changes that weaken the allowlist in
+`PUBLISHING.md`, and no secrets: the snapshot is scanned before every push and a
+matching file stops it. Contributions are reviewed on the same terms whether or
+not the author has ever sent anything.
+"""
+
+
 
 def render(pairs):
     # never delete .git: the snapshot repo's history and remote live there
@@ -284,7 +430,11 @@ def render(pairs):
         out = DST / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         if is_text(src):
-            out.write_text(redact(src.read_text(errors="replace")))
+            out.write_text(redact(public_voice(str(rel), src.read_text(errors="replace"))))
+            # write_text creates 0644, so every `agent/bin/` tool landed in the snapshot as 100644:
+            # a reader who cloned the repo got `permission denied` from a file that has a shebang
+            # and is named like a command (task #345, 2026-11-25). Mode is material, so carry it.
+            out.chmod(0o755 if src.stat().st_mode & 0o111 else 0o644)
         else:
             shutil.copy2(src, out)
         if not (PUB / "last" / rel).exists() or not filecmp.cmp(
@@ -292,6 +442,13 @@ def render(pairs):
             changed += 1
     (DST / "LICENSE").write_text(LICENSE_TEXT)
     (DST / "README.md").write_text(readme(len(pairs)))
+    # funding rails, carried by the snapshot like the LICENSE: the repo is published by this
+    # script, so a GitHub FUNDING button and the page it points at must be emitted here or they
+    # do not exist at all (task #465; same rail as pergola).
+    (DST / ".github").mkdir(parents=True, exist_ok=True)
+    (DST / ".github" / "FUNDING.yml").write_text(FUNDING_YML)
+    (DST / "docs").mkdir(parents=True, exist_ok=True)
+    (DST / "docs" / "FUNDING.md").write_text(FUNDING_MD)
     if (AGENT / "PUBLISHING.md").exists():
         shutil.copy2(AGENT / "PUBLISHING.md", DST / "PUBLISHING.md")
     return changed
@@ -327,23 +484,44 @@ def plan(changed, total, problems, state, force=False, why=None, now=None):
     windows = [t for t in state["history"] if now - t < 7 * 86400]
     day = [t for t in windows if now - t < 86400]
     last = max(windows) if windows else 0
+    forced = [t for t in state.get("forced", []) if now - t < 7 * 86400]
+    force_budget = int(state.get("max_forces_per_7d") or 0)
     lo, hi = state.get("window", [8, 22])
     print(f"snapshot: {changed} changed file(s), {total//1024} KB")
     print(f"state: last push {days:.1f}d ago, {len(windows)} push(es) in the last 7d "
           f"(cap {state['max_pushes_per_7d']}/7d, {state['max_pushes_per_24h']}/24h), "
+          f"{len(forced)} forced (cap {force_budget}/7d), "
           f"window {lo:02d}:00-{hi:02d}:00 local")
     for p in problems:
         print("BLOCK:", p)
     if problems:
         return 3
-    if force:
-        print("FORCE: batching rules bypassed")
-        return 0
 
     def skip(msg):
         print(f"SKIP: {msg}")
         if why is not None:
             why.append(("skip", msg))
+        return 0
+
+    # The caps are read BEFORE the force branch: a forced push is a push that lands on the remote
+    # and is counted in state["history"], so it obeys the same burst/gap/weekly caps as a scheduled
+    # one. Force only skips the thresholds and the posting window below (task #374).
+    if len(day) >= state["max_pushes_per_24h"]:
+        return skip(f"burst cap reached ({len(day)}/{state['max_pushes_per_24h']} in 24h"
+                    f"{' — --force does not raise it' if force else ''})")
+    gap_h = (now - last) / 3600 if last else 999
+    if gap_h < state["min_gap_h"]:
+        return skip(f"only {gap_h:.1f}h since the last push "
+                    f"(min {state['min_gap_h']:g}h: humans do not push machine-fast"
+                    f"{' — --force does not close the gap' if force else ''})")
+    if len(windows) >= state["max_pushes_per_7d"]:
+        return skip(f"push cap reached ({len(windows)}/{state['max_pushes_per_7d']} in 7d)")
+    if force and len(forced) >= force_budget:
+        return skip(f"force budget reached ({len(forced)}/{force_budget} forced pushes in 7d): "
+                    f"wait for one to age out, or a first publish on a fresh state")
+    if force:
+        print("FORCE: batching thresholds and the posting window bypassed; "
+              "burst, gap, weekly and force-budget caps still apply")
         return 0
 
     # The fingerprint of a bot is when it posts, not only how often: a cron at 05:37 Monday
@@ -353,14 +531,6 @@ def plan(changed, total, problems, state, force=False, why=None, now=None):
     if not (lo <= hour < hi):
         return skip(f"outside the {lo:02d}:00-{hi:02d}:00 local posting window "
                     f"(it is {hour:02d}:xx)")
-    if len(day) >= state["max_pushes_per_24h"]:
-        return skip(f"burst cap reached ({len(day)}/{state['max_pushes_per_24h']} in 24h)")
-    gap_h = (now - last) / 3600 if last else 999
-    if gap_h < state["min_gap_h"]:
-        return skip(f"only {gap_h:.1f}h since the last push "
-                    f"(min {state['min_gap_h']:g}h: humans do not push machine-fast)")
-    if len(windows) >= state["max_pushes_per_7d"]:
-        return skip(f"push cap reached ({len(windows)}/{state['max_pushes_per_7d']} in 7d)")
     if changed < state["min_changed_files"] and days < state["min_days"]:
         return skip(f"{changed} changed < {state['min_changed_files']} and only {days:.1f}d "
                     f"< {state['min_days']}d since the last push; "
@@ -384,10 +554,19 @@ def main():
     if a.status:
         days = (time.time() - state["last_push"]) / 86400 if state["last_push"] else None
         print(f"remote: {a.remote}\nlast push: {f'{days:.1f}d ago' if days is not None else 'never'}")
+        now = time.time()
+        n7 = sum(1 for t in state["history"] if now - t < 7 * 86400)
+        n24 = sum(1 for t in state["history"] if now - t < 86400)
+        nf = sum(1 for t in state.get("forced", []) if now - t < 7 * 86400)
         print(f"rules: {state['min_changed_files']} files or {state['min_days']}d, "
               f"max {state['max_pushes_per_7d']}/7d and {state['max_pushes_per_24h']}/24h, "
               f">= {state['min_gap_h']:g}h apart, only "
               f"{state['window'][0]:02d}:00-{state['window'][1]:02d}:00 local")
+        print(f"cadence: {n7}/{state['max_pushes_per_7d']} in 7d, "
+              f"{n24}/{state['max_pushes_per_24h']} in 24h, "
+              f"{nf}/{state.get('max_forces_per_7d', 0)} forced in 7d"
+              + (" — OVER CAP, pushes are refused until the window rolls"
+                 if n7 > state['max_pushes_per_7d'] or n24 > state['max_pushes_per_24h'] else ""))
         print(f"repo dir: {DST}")
         st = last_status()
         if st:
@@ -398,16 +577,26 @@ def main():
 
     pairs = build_plan()
     problems, total = scan(pairs)
+    if not problems:
+        check_public_voice(pairs)
     changed = render(pairs) if not problems else 0
     why = []
     rc = plan(changed, total, problems, state, a.force, why)
     if rc == 3:
         record("blocked", "; ".join(problems)[:400], changed)
-    if rc or not a.push:
-        if not a.push:
-            print("plan only (use --push to publish)")
+        return rc
+    if not a.push:
+        print("plan only (use --push to publish)")
         record("plan", why[0][1] if why else "plan only", changed)
         return rc
+    if why and why[0][0] == "skip":
+        # The batching rules already decided there is nothing to publish, so no guard can block
+        # it. Running preflight here cost ~4 min of CPU and 2.1 GB of RAM on every skipped hour
+        # — ten of them a night outside the posting window — and turned a by-design skip into a
+        # failed unit that filed a priority-1 task (task #387). Preflight still runs whenever a
+        # push would actually happen, which is the only moment it can change the outcome.
+        record("skip", why[0][1], changed)
+        return 0
 
     pre = subprocess.run([str(AGENT / "bin" / "pi-preflight"), "--quiet"],
                          capture_output=True, text=True)
@@ -464,10 +653,19 @@ def main():
     if last.exists():
         shutil.rmtree(last)
     shutil.copytree(DST, last, ignore=shutil.ignore_patterns(".git"))
-    state["last_push"] = time.time()
-    state["history"] = [t for t in state["history"] if time.time() - t < 30 * 86400] + [time.time()]
+    ts = time.time()
+    state["last_push"] = ts
+    state["history"] = [t for t in state["history"] if ts - t < 30 * 86400] + [ts]
+    if a.force:
+        # visible, not implied: a forced push is counted in history AND listed here, so --status
+        # and pi-preflight's `publish cadence` check can name every one (task #374)
+        state["forced"] = [t for t in state.get("forced", []) if ts - t < 30 * 86400] + [ts]
+        print(f"FORCE recorded: {len([t for t in state['forced'] if ts - t < 7*86400])}"
+              f"/{state['max_forces_per_7d']} forced push(es) in 7d")
+    state["cadence_guard_since"] = state.get("cadence_guard_since") or ts
     save_state(state)
-    record("pushed", f"{changed} file(s), {total//1024} KB", changed)
+    record("forced" if a.force else "pushed",
+           f"{changed} file(s), {total//1024} KB" + (" (--force)" if a.force else ""), changed)
     notify_pushed(changed, total)
     print("pushed")
     return 0

@@ -23,8 +23,8 @@ method: Knuth's claude-cycles.pdf, HN 47557166, the Lean formalization repo, arX
 - bin/pi-senate and bin/pi-percolate — remove — evidence `arxiv:2605.09489` — no change is implied; recorded so a reader knows the neighbourhood was walked and rejected.
 
 ## Loops
-- loop: explore-checkpoint — metric: checkpoints written per exploration round in a long dispatch — falsifier: a resumed run repeats an experiment already logged — guard: bin/pi-research check — cadence: none, per-dispatch
-- loop: verifier-spec — metric: share of verdicts that quote the acceptance line — falsifier: a verifier pass with no quoted criterion — guard: pi-delegate verdict — cadence: weekly review
+- loop: explore-checkpoint — metric: checkpoints written per exploration round in a long dispatch — falsifier: a resumed run repeats an experiment already logged — guard: bin/pi-research check — probe: bin/pi-research check — cadence: none, per-dispatch
+- loop: verifier-spec — metric: share of verdicts that quote the acceptance line — falsifier: a verifier pass with no quoted criterion — guard: pi-delegate verdict — probe: none — a verdict's quoted criterion is read in the log, no command states it — cadence: weekly review
 
 ## Debate
 - FOR: two artefacts out of three in the episode are verification, so our money is better spent on the check than on the search / AGAINST: the search was one hour of a frontier model and 31 anneals, so the case rests on a single unreplicated run

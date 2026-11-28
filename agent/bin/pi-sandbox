@@ -1,0 +1,1017 @@
+#!/usr/bin/env python3
+"""pi-sandbox — run a command in a bubblewrap sandbox whose only way out is an allowlisting proxy.
+
+Contract:
+  input     `pi-sandbox [opts] -- CMD...`; opts: --rw DIR, --ro DIR, --allow HOST[:PORT],
+            --net off|proxy, --timeout SEC, --workdir DIR, --log PATH, --env NAME,
+            --setenv NAME=VALUE, --rootfs DIR, --mem SIZE (0 disables), --upstream HOST[:PORT],
+            --inject-auth HOST[:PORT]
+  output    the command's stdout/stderr and exit code, unchanged; one JSON line per proxy decision
+            in --log; `selftest` prints one PASS/FAIL line per escape attempt
+  fails     exit 2 on usage, 124 on timeout, 1 when `selftest` finds an escape that worked
+  decides   every request on a connection, not the first: the proxy loops over HTTP/1.1 requests
+            (head -> allowlist -> framed body -> framed response), so a pipelined second target is
+            refused with its own 403 instead of riding the first allow (INC-56)
+  credential  `--upstream HOST[:PORT]` turns the proxy into a fixed-upstream TLS gateway: the sandbox
+            sends a placeholder and the host process adds `Authorization: Bearer $PI_SANDBOX_INJECT_TOKEN`,
+            so a model key never enters the wall (task #393). A CONNECT to that host is refused,
+            because a tunnel cannot be given a header; proxy-form requests may only name the upstream.
+  frozen    isolation, not filtering: a denylist fails 69-98% of the time (arxiv:2607.05743), so the
+            sandbox has no host filesystem, no host /proc, no host network namespace, and the only
+            egress is a unix socket to a proxy that decides by hostname. The proxy is the policy;
+            bwrap is the wall. A tester is expected to try to break this (tests/pi-sandbox.sh).
+
+Why a unix socket and not a TCP proxy: the sandbox gets a fresh network namespace with only `lo`,
+so there is no route to the host at all. The proxy socket is bind-mounted in, and a tiny relay
+inside the sandbox turns it into 127.0.0.1:3128 for programs that only speak HTTP proxy. Nothing
+else in the sandbox can reach the host, so "the proxy is the only egress" is structural, not a rule.
+
+  pi-sandbox --allow example.com -- curl -sS https://example.com/
+  pi-sandbox --net off -- sh -c 'make test'
+  pi-sandbox selftest            # the escape battery; exit 1 if any attempt succeeded
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import pwd
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+from pathlib import Path
+
+SELF = Path(__file__).resolve()
+PROXY_PORT = 3128
+DENY_BODY = b"pi-sandbox: host not in the allowlist\n"
+GATEWAY_TUNNEL_BODY = (b"pi-sandbox: this host takes its credential through the gateway; "
+                       b"a CONNECT tunnel would bypass the injection\n")
+
+
+# ---------------------------------------------------------------- proxy (host side)
+def allowed(host: str, port: int, rules: list[str]) -> bool:
+    host = host.lower().rstrip(".")
+    for rule in rules:
+        r = rule.lower().strip()
+        if not r:
+            continue
+        rport = None
+        if r.count(":") == 1 and not r.startswith("["):
+            r, p = r.rsplit(":", 1)
+            if p.isdigit():
+                rport = int(p)
+        if rport is not None and rport != port:
+            continue
+        if rport is None and port not in (80, 443):
+            continue
+        if host == r or host.endswith("." + r):
+            return True
+    return False
+
+
+def log_decision(path: str | None, **kw) -> None:
+    if not path:
+        return
+    kw["ts"] = round(time.time(), 3)
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(kw, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
+async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except (ConnectionError, asyncio.IncompleteReadError, OSError):
+        pass
+    finally:
+        try:  # half-close, never a full close: the peer may still owe a response
+            if writer.can_write_eof():
+                writer.write_eof()
+        except Exception:
+            pass
+
+
+async def read_head(reader, timeout: float | None) -> bytes | None:
+    """One complete request/response head, or None when the peer stalled, overran the limit, or left."""
+    try:
+        return await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError,
+            ConnectionError, OSError):
+        return None
+
+
+def parse_head(head: bytes) -> tuple[bytes, bytes, bytes, list[tuple[bytes, bytes]]]:
+    lines = head.split(b"\r\n")
+    start = lines[0]
+    hdrs: list[tuple[bytes, bytes]] = []
+    for ln in lines[1:]:
+        if not ln:
+            continue
+        k, _, v = ln.partition(b":")
+        hdrs.append((k.strip().lower(), v.strip()))
+    return start, lines[0], lines[0], hdrs
+
+
+def header(hdrs: list[tuple[bytes, bytes]], name: bytes) -> bytes | None:
+    for k, v in hdrs:
+        if k == name:
+            return v
+    return None
+
+
+def body_spec(hdrs: list[tuple[bytes, bytes]], *, response: bool, method: str = "",
+              status: int = 0) -> tuple[str, int]:
+    """How many bytes follow the head. A request with neither framing header has no body; a response
+    with neither is framed by the connection close (``close``)."""
+    if response and (method.upper() == "HEAD" or status in (204, 304)):
+        return ("none", 0)
+    if b"chunked" in (header(hdrs, b"transfer-encoding") or b"").lower():
+        return ("chunked", 0)
+    cl = header(hdrs, b"content-length")
+    if cl is not None:
+        try:
+            return ("length", max(0, int(cl)))
+        except ValueError:
+            return ("length", 0)
+    return ("close", 0) if response else ("none", 0)
+
+
+async def copy_body(reader, writer, spec: tuple[str, int]) -> bool:
+    """Forward exactly the framed body. False means the peer vanished mid-body."""
+    kind, left = spec
+    try:
+        if kind == "length":
+            while left > 0:
+                data = await reader.read(min(65536, left))
+                if not data:
+                    return False
+                writer.write(data)
+                await writer.drain()
+                left -= len(data)
+        elif kind == "chunked":
+            while True:
+                line = await reader.readline()
+                if not line:
+                    return False
+                writer.write(line)
+                await writer.drain()
+                try:
+                    size = int(line.split(b";")[0].strip() or b"0", 16)
+                except ValueError:
+                    return False
+                if size == 0:  # last chunk: trailers, then the blank line
+                    while True:
+                        trailer = await reader.readline()
+                        if not trailer:
+                            return False
+                        writer.write(trailer)
+                        await writer.drain()
+                        if trailer in (b"\r\n", b"\n"):
+                            return True
+                left = size
+                while left > 0:
+                    data = await reader.read(min(65536, left))
+                    if not data:
+                        return False
+                    writer.write(data)
+                    await writer.drain()
+                    left -= len(data)
+                line = await reader.readline()  # CRLF that ends the chunk data
+                if not line:
+                    return False
+                writer.write(line)
+                await writer.drain()
+        elif kind == "close":
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+    except (ConnectionError, asyncio.IncompleteReadError, OSError):
+        return False
+    return True
+
+
+def strip_hop(head: bytes, hdrs: list[tuple[bytes, bytes]]) -> bytes:
+    """The head with per-connection headers removed; the proxy owns connection lifetime."""
+    drop = (b"proxy-connection", b"proxy-authorization", b"connection", b"keep-alive", b"expect")
+    keep = [ln for ln in head.split(b"\r\n")[1:] if ln and ln.partition(b":")[0].strip().lower() not in drop]
+    return b"\r\n".join(keep) + b"\r\n\r\n"
+
+
+async def handle_proxy(reader, writer, rules, log):
+    """Every request on the connection is decided on its own: pipelining cannot carry a second target
+    past the allowlist (INC-56). Requests are forwarded serially so a refusal is answerable in order."""
+    up_r = up_w = None
+    bound: tuple[str, int] | None = None
+    try:
+        while True:
+            head = await read_head(reader, 15)
+            if head is None:
+                return
+            first, _, _, hdrs = parse_head(head)
+            try:
+                method, target, version = first.decode("latin-1").split(" ", 2)
+            except ValueError:
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                return
+            if method.upper() == "CONNECT":
+                host, _, port_s = target.rpartition(":")
+                port = int(port_s) if port_s.isdigit() else 443
+            else:
+                u = urllib.parse.urlsplit(target)
+                host, port = u.hostname or "", u.port or 80
+                path = (u.path or "/") + ("?" + u.query if u.query else "")
+            host = host.lower().rstrip(".")
+            if not allowed(host, port, rules):
+                log_decision(log, decision="deny", host=host, port=port, method=method)
+                writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: "
+                             + str(len(DENY_BODY)).encode() + b"\r\nConnection: close\r\n\r\n" + DENY_BODY)
+                await writer.drain()
+                return
+            if bound != (host, port) or up_w is None:
+                if up_w is not None:
+                    up_w.close()
+                    up_r = up_w = None
+                try:
+                    up_r, up_w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=15)
+                except (OSError, asyncio.TimeoutError) as e:
+                    log_decision(log, decision="error", host=host, port=port, method=method, error=str(e))
+                    writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    await writer.drain()
+                    return
+                bound = (host, port)
+            log_decision(log, decision="allow", host=host, port=port, method=method)
+            if method.upper() == "CONNECT":
+                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await writer.drain()
+                await asyncio.gather(pipe(reader, up_w), pipe(up_r, writer))  # a tunnel, target vetted above
+                return
+            wants = body_spec(hdrs, response=False)
+            if b"100-continue" in (header(hdrs, b"expect") or b"").lower():
+                writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                await writer.drain()
+            req = f"{method} {path} {version}\r\n".encode("latin-1") + strip_hop(head, hdrs)
+
+            async def reconnect():
+                return await asyncio.wait_for(asyncio.open_connection(host, port), timeout=15)
+
+            resend = 0
+            while True:  # one retry covers the idle-close race: a reused connection that died is not a lost request
+                try:
+                    up_w.write(req)
+                    await up_w.drain()
+                except (ConnectionError, OSError):
+                    if resend:
+                        return
+                else:
+                    if not await copy_body(reader, up_w, wants):
+                        return
+                    rhead = await read_head(up_r, 120)
+                    if rhead is not None or resend or wants[0] != "none":
+                        break
+                resend = 1
+                try:
+                    up_w.close()
+                    up_r, up_w = await reconnect()
+                except (OSError, asyncio.TimeoutError):
+                    writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    await writer.drain()
+                    return
+            alive = rhead is not None
+            while alive:  # interim (1xx) responses precede the real one
+                _, rstart, _, rhdrs = parse_head(rhead)
+                try:
+                    status = int(rstart.split(b" ")[1])
+                except (IndexError, ValueError):
+                    status = 0
+                writer.write(rhead)
+                await writer.drain()
+                if 100 <= status < 200:
+                    rhead = await read_head(up_r, 120)
+                    alive = rhead is not None
+                    continue
+                rspec = body_spec(rhdrs, response=True, method=method, status=status)
+                if not await copy_body(up_r, writer, rspec):
+                    alive = False
+                    break
+                conn_hdr = (header(rhdrs, b"connection") or b"").lower()
+                version_s = rstart.split(b" ")[0]
+                if (rspec[0] == "close" or b"close" in conn_hdr or up_r.at_eof()
+                        or (version_s == b"HTTP/1.0" and b"keep-alive" not in conn_hdr)):
+                    alive = False  # a 1.0 server without keep-alive closes after each response
+                break
+            if not alive:
+                up_w.close()
+                up_r = up_w = None
+                bound = None
+            if b"close" in (header(hdrs, b"connection") or b"").lower():
+                return
+    except (ConnectionError, OSError):
+        return
+    finally:
+        for w in (writer, up_w):
+            try:
+                if w is not None:
+                    w.close()
+            except Exception:
+                pass
+
+
+async def handle_gateway(reader, writer, up_host: str, up_port: int, token: str,
+                        log: str | None) -> None:
+    """A fixed-upstream TLS gateway that adds the credential the sandbox does not have.
+
+    The sandbox points a provider's baseUrl at the relay (127.0.0.1:3128); the relay forwards the
+    origin-form request here over the unix socket. This side terminates TLS to the real API, strips
+    every client-supplied auth header, and adds `Authorization: Bearer <token>`. The token lives in
+    this process (host side) and is never set in the bwrap environment.
+    """
+    ctx = ssl.create_default_context()
+    try:
+        while True:
+            head = await read_head(reader, 30)
+            if head is None:
+                return
+            first, _, _, hdrs = parse_head(head)
+            try:
+                method, target, version = first.decode("latin-1").split(" ", 2)
+            except ValueError:
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                return
+            if method.upper() == "CONNECT":
+                log_decision(log, decision="deny", host=up_host, port=up_port, method="CONNECT",
+                             reason="credential-host-tunnel")
+                writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: "
+                             + str(len(GATEWAY_TUNNEL_BODY)).encode()
+                             + b"\r\nConnection: close\r\n\r\n" + GATEWAY_TUNNEL_BODY)
+                await writer.drain()
+                return
+            if "://" in target:  # absolute-form: only the fixed upstream is reachable
+                u = urllib.parse.urlsplit(target)
+                if (u.hostname or "").lower().rstrip(".") != up_host:
+                    log_decision(log, decision="deny", host=u.hostname or "", port=u.port or 0,
+                                 method=method, reason="not-the-gateway-upstream")
+                    writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: "
+                                 + str(len(DENY_BODY)).encode()
+                                 + b"\r\nConnection: close\r\n\r\n" + DENY_BODY)
+                    await writer.drain()
+                    return
+                path = (u.path or "/") + ("?" + u.query if u.query else "")
+            else:
+                path = target
+            wants = body_spec(hdrs, response=False)
+            if b"100-continue" in (header(hdrs, b"expect") or b"").lower():
+                writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                await writer.drain()
+            parts = []
+            for k, v in hdrs:
+                if k in (b"authorization", b"proxy-authorization", b"x-api-key", b"connection",
+                         b"keep-alive", b"proxy-connection", b"expect", b"host"):
+                    continue
+                parts.append(k + b": " + v)
+            parts.append(b"Host: " + (up_host if up_port == 443 else f"{up_host}:{up_port}").encode())
+            parts.append(b"Connection: close")
+            if token:
+                parts.append(b"Authorization: Bearer " + token.encode("latin-1"))
+            req = (f"{method} {path} {version}\r\n".encode("latin-1")
+                   + b"\r\n".join(parts) + b"\r\n\r\n")
+            try:
+                up_r, up_w = await asyncio.wait_for(
+                    asyncio.open_connection(up_host, up_port, ssl=ctx, server_hostname=up_host,
+                                            ssl_handshake_timeout=15), timeout=20)
+            except (OSError, asyncio.TimeoutError) as e:
+                log_decision(log, decision="error", host=up_host, port=up_port, method=method,
+                             error=str(e))
+                writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                return
+            log_decision(log, decision="allow", host=up_host, port=up_port, method=method,
+                         inject=bool(token))
+            try:
+                up_w.write(req)
+                await up_w.drain()
+                if not await copy_body(reader, up_w, wants):
+                    return
+                rhead = await read_head(up_r, 180)
+                if rhead is None:
+                    writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    await writer.drain()
+                    return
+                while True:
+                    _, rstart, _, rhdrs = parse_head(rhead)
+                    try:
+                        status = int(rstart.split(b" ")[1])
+                    except (IndexError, ValueError):
+                        status = 0
+                    writer.write(rhead)
+                    await writer.drain()
+                    if 100 <= status < 200:
+                        rhead = await read_head(up_r, 180)
+                        if rhead is None:
+                            return
+                        continue
+                    rspec = body_spec(rhdrs, response=True, method=method, status=status)
+                    await copy_body(up_r, writer, rspec)
+                    break
+            finally:
+                try:
+                    up_w.close()
+                except Exception:
+                    pass
+            if b"close" in (header(hdrs, b"connection") or b"").lower():
+                return
+    except (ConnectionError, OSError):
+        return
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def serve_proxy(sock_path: str, rules: list[str], log: str | None,
+                      ready: str | None = None, upstream: tuple[str, int] | None = None,
+                      token: str | None = None) -> None:
+    if upstream is not None:
+        handler = lambda r, w: handle_gateway(r, w, upstream[0], upstream[1], token or "", log)
+    else:
+        handler = lambda r, w: handle_proxy(r, w, rules, log)
+    server = await asyncio.start_unix_server(handler, path=sock_path)
+    os.chmod(sock_path, 0o600)
+    if ready:  # the listener is bound: that, not a sleep, is the event the parent waits on
+        with open(ready, "wb") as fh:
+            fh.write(b"1")
+    async with server:
+        await server.serve_forever()
+
+
+# ---------------------------------------------------------------- relay (inside the sandbox)
+async def handle_relay(reader, writer, sock_path):
+    try:
+        up_r, up_w = await asyncio.open_unix_connection(sock_path)
+    except OSError:
+        writer.close()
+        return
+    await asyncio.gather(pipe(reader, up_w), pipe(up_r, writer))
+    writer.close()
+    up_w.close()
+
+
+def proxy_env(port: int = PROXY_PORT) -> dict[str, str]:
+    return {"http_proxy": f"http://127.0.0.1:{port}",
+            "https_proxy": f"http://127.0.0.1:{port}",
+            "HTTP_PROXY": f"http://127.0.0.1:{port}",
+            "HTTPS_PROXY": f"http://127.0.0.1:{port}",
+            "no_proxy": "localhost", "NO_PROXY": "localhost"}
+
+
+async def serve_relay(sock_path: str, port: int, argv: list[str], gateway: bool = False) -> int:
+    server = await asyncio.start_server(
+        lambda r, w: handle_relay(r, w, sock_path), host="127.0.0.1", port=port)
+    # bwrap already set the wall's environment (including --setenv and --env forwards); the relay
+    # must add the proxy variables to it, not replace it with a fixed dict (which silently dropped
+    # every forwarded variable).
+    env = dict(os.environ)
+    if not gateway:  # a gateway client dials the relay directly; proxy variables would make it
+        env.update(proxy_env(port))  # tunnel to its own baseUrl instead of speaking the request
+    async with server:
+        proc = await asyncio.create_subprocess_exec(*argv, env=env)
+        return await proc.wait()
+
+
+# ---------------------------------------------------------------- the wall
+def bwrap_argv(workdir: Path, rw: list[Path], ro: list[Path], inner: list[str],
+               env: dict[str, str] | None = None, rootfs: Path | None = None,
+               mapped_userns: bool = False) -> list[str]:
+    if mapped_userns:
+        # run() already created the user namespace and mapped the subuid range, so bwrap must
+        # not make a second, single-uid namespace (a nested one would hide the range again)
+        a = ["bwrap", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts",
+             "--unshare-cgroup"]
+    else:
+        a = ["bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
+             "--assert-userns-disabled"]
+    a += ["--die-with-parent", "--new-session", "--hostname", "sandbox", "--clearenv"]
+    if rootfs is not None:
+        # A disposable distro root: the host /usr and /etc are not in this mount namespace at all,
+        # so `pacman -S` inside writes to a tree that is deleted with the experiment.  pacman
+        # refuses to run as anything but root, so the rootfs branch runs the cell as uid 0 and
+        # keeps only the caps its extractor and DownloadUser switch need (task #421).  These caps live in the
+        # cell's own user namespace; the only filesystem mounted is the disposable root, so they
+        # cannot reach a host inode.
+        if not mapped_userns:
+            a += ["--uid", "0", "--gid", "0"]
+        a += ["--cap-drop", "ALL",
+              "--cap-add", "CAP_CHOWN", "--cap-add", "CAP_FOWNER",
+              "--cap-add", "CAP_DAC_OVERRIDE",
+              "--cap-add", "CAP_SETUID", "--cap-add", "CAP_SETGID",
+              "--bind", str(rootfs), "/",
+              "--proc", "/proc", "--dev", "/dev",
+              "--tmpfs", "/tmp", "--tmpfs", "/run",
+              "--dir", "/tmp/home", "--chmod", "0777", "/tmp/home"]
+    else:
+        a += ["--cap-drop", "ALL",
+              "--ro-bind", "/usr", "/usr",
+              "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+              "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
+              "--ro-bind", "/etc", "/etc",
+              "--proc", "/proc", "--dev", "/dev",
+              "--tmpfs", "/tmp", "--dir", "/var", "--tmpfs", "/var/tmp", "--tmpfs", "/run",
+              "--dir", "/home", "--dir", "$HOME", "--dir", "/root",
+              "--dir", "/tmp/home", "--chmod", "0777", "/tmp/home"]
+    a += [
+         "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
+         "--setenv", "HOME", "/tmp/home", "--setenv", "TMPDIR", "/tmp",
+         "--setenv", "LANG", "C.UTF-8", "--setenv", "LC_ALL", "C.UTF-8"]
+    for k, v in (env or {}).items():
+        a += ["--setenv", k, v]
+    for p in ro:
+        a += ["--ro-bind", str(p), str(p)]
+    for p in rw:
+        a += ["--bind", str(p), str(p)]
+    a += ["--chdir", str(workdir), "--"] + inner
+    return a
+
+
+# A distro root has no /usr/bin/python3, so the python relay below cannot run inside a --rootfs
+# cell.  This is the same relay (127.0.0.1:3128 -> the host proxy unix socket) as a static binary,
+# built once into the user cache; the cell still gets no host /usr and no host network (task #421).
+RELAY_C = r'''
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static const char *sockpath;
+static int listen_fd;
+
+static int connect_unix(void) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un un;
+    memset(&un, 0, sizeof un);
+    un.sun_family = AF_UNIX;
+    strncpy(un.sun_path, sockpath, sizeof un.sun_path - 1);
+    if (connect(fd, (struct sockaddr *)&un, sizeof un) < 0) { close(fd); return -1; }
+    return fd;
+}
+
+static void relay(int a, int b) {
+    int fd[2] = {a, b};
+    char buf[65536];
+    for (;;) {
+        struct pollfd p[2];
+        int live = 0;
+        for (int i = 0; i < 2; i++) {
+            p[i].fd = fd[i]; p[i].events = POLLIN; p[i].revents = 0;
+            if (fd[i] >= 0) live++;
+        }
+        if (!live) return;
+        if (poll(p, 2, -1) < 0) { if (errno == EINTR) continue; return; }
+        for (int i = 0; i < 2; i++) {
+            if (fd[i] < 0 || !(p[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            ssize_t r = read(fd[i], buf, sizeof buf);
+            if (r <= 0) {
+                if (fd[1 - i] >= 0) shutdown(fd[1 - i], SHUT_WR);
+                close(fd[i]); fd[i] = -1;
+                continue;
+            }
+            for (ssize_t off = 0; off < r; ) {
+                ssize_t w = write(fd[1 - i], buf + off, r - off);
+                if (w <= 0) { close(fd[0]); close(fd[1]); return; }
+                off += w;
+            }
+        }
+    }
+}
+
+static void *handle(void *arg) {
+    int c = (int)(intptr_t)arg, u = connect_unix();
+    if (u >= 0) { relay(c, u); close(u); }
+    close(c);
+    return NULL;
+}
+
+static void *accept_loop(void *arg) {
+    (void)arg;
+    for (;;) {
+        int c = accept(listen_fd, NULL, NULL);
+        if (c < 0) { if (errno == EINTR) continue; return NULL; }
+        pthread_t t;
+        if (pthread_create(&t, NULL, handle, (void *)(intptr_t)c) == 0) pthread_detach(t);
+        else close(c);
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) { fprintf(stderr, "usage: relay SOCKET PORT -- CMD...\n"); return 2; }
+    sockpath = argv[1];
+    int port = atoi(argv[2]);
+    int sep = strcmp(argv[3], "--") == 0 ? 4 : 3;
+    listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(listen_fd, (struct sockaddr *)&a, sizeof a) < 0) { perror("bind"); return 1; }
+    if (listen(listen_fd, 64) < 0) { perror("listen"); return 1; }
+    pid_t child = fork();  /* before any pthread: the child only execs */
+    if (child == 0) {
+        close(listen_fd);
+        execvp(argv[sep], argv + sep);
+        perror("exec");
+        _exit(127);
+    }
+    if (child < 0) { perror("fork"); return 1; }
+    pthread_t t;
+    if (pthread_create(&t, NULL, accept_loop, NULL) == 0) pthread_detach(t);
+    int st = 0;
+    if (waitpid(child, &st, 0) < 0) return 1;
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return 1;
+}
+'''
+
+
+def relay_binary() -> Path | None:
+    """Path to the static relay, compiled once per source revision; None when gcc is absent."""
+    import hashlib
+    digest = hashlib.sha256(RELAY_C.encode()).hexdigest()[:16]
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "pi-sandbox"
+    out = cache / f"relay-{digest}"
+    if out.is_file():
+        return out
+    if not shutil.which("gcc"):
+        return None
+    cache.mkdir(parents=True, exist_ok=True)
+    src = cache / f"relay-{digest}.c"
+    src.write_text(RELAY_C)
+    tmp = cache / f".relay-{digest}.tmp"
+    r = subprocess.run(["gcc", "-static", "-O2", "-s", "-pthread", "-o", str(tmp), str(src)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    os.replace(tmp, out)
+    return out
+
+
+_MEM_SCOPES: list[str] = []
+
+
+def reset_mem_scopes() -> None:
+    """Clear the failed state of the transient scopes this process created (INC-66).
+
+    A capped cell that exceeds MemoryMax ends as an OOM-killed scope, and a transient scope
+    stays `failed` in `systemctl --failed` until something resets it. Nothing did, so seven
+    probe scopes left by `tests/pi-sandbox.sh` made pi-preflight's `units` guard fail on every
+    run, which failed pi-review, which filed a job-done task nobody read.
+    """
+    for unit in _MEM_SCOPES:
+        subprocess.run(["systemctl", "--user", "reset-failed", unit],
+                       capture_output=True, text=True)
+    _MEM_SCOPES.clear()
+
+
+def with_memory_limit(cmd: list[str], mem: str | None) -> list[str]:
+    """Put the cell in a transient user scope with a hard memory+swap cap (task #421)."""
+    if not mem:
+        return cmd
+    sr = shutil.which("systemd-run")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    bus = bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS")) or bool(
+        runtime and (Path(runtime) / "bus").exists())
+    if sr and bus:
+        unit = f"pi-sandbox-mem-{os.getpid()}-{len(_MEM_SCOPES)}.scope"
+        _MEM_SCOPES.append(unit)
+        return [sr, "--user", "--scope", "--quiet", f"--unit={unit}",
+                f"--property=MemoryMax={mem}",
+                "--property=MemorySwapMax=0", "--"] + cmd
+    print(f"pi-sandbox: no user systemd bus; running without MemoryMax={mem}", file=sys.stderr)
+    return cmd
+
+
+def subid_range(kind: str) -> tuple[int, int] | None:
+    """The caller's /etc/sub{uid,gid} range, so uid 0 can also map alpm's download user."""
+    name = pwd.getpwuid(os.getuid()).pw_name
+    try:
+        for line in Path(f"/etc/sub{kind}").read_text().splitlines():
+            user, _, rest = line.partition(":")
+            if user != name:
+                continue
+            start, _, count = rest.partition(":")
+            if start.isdigit() and count.isdigit():
+                return int(start), int(count)
+    except OSError:
+        pass
+    return None
+
+
+def split_hostport(value: str, default_port: int = 443) -> tuple[str, int]:
+    host, _, port = value.rpartition(":")
+    if host and port.isdigit():
+        return host.lower().rstrip("."), int(port)
+    return value.lower().rstrip("."), default_port
+
+
+def run(argv: list[str], workdir: Path, rw: list[Path], ro: list[Path], rules: list[str],
+        net: str, timeout: float | None, log: str | None,
+        env: dict[str, str] | None = None, rootfs: Path | None = None,
+        upstream: tuple[str, int] | None = None, token: str | None = None,
+        mem: str | None = "2G") -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="pi-sandbox-"))
+    sock = tmp / "proxy.sock"
+    inner: list[str]
+    proxy_proc = None
+    wall_env = dict(env or {})
+    try:
+        if net == "proxy":
+            extra_proxy = []
+            if upstream is not None:
+                extra_proxy = ["--upstream", f"{upstream[0]}:{upstream[1]}"]
+            proxy_proc = subprocess.Popen(
+                [sys.executable, str(SELF), "--internal-proxy", "--socket", str(sock),
+                 "--ready", str(tmp / "ready"), "--log", log or ""]
+                + sum((["--allow", r] for r in rules), []) + extra_proxy,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ready = tmp / "ready"
+            os.mkfifo(ready)
+            with open(ready, "rb") as fh:  # blocks until the proxy has bound the socket
+                if fh.read(1) != b"1":
+                    sys.exit("pi-sandbox: proxy did not start")
+            relay = relay_binary() if rootfs is not None else None
+            if relay is not None:  # the distro root has no python to run the relay
+                inner = ["/run/pi-sandbox/relay", "/run/pi-proxy/proxy.sock", str(PROXY_PORT), "--"] + argv
+                extra = ["--dir", "/run/pi-sandbox", "--dir", "/run/pi-proxy",
+                         "--ro-bind", str(relay), "/run/pi-sandbox/relay",
+                         "--ro-bind", str(tmp), "/run/pi-proxy"]
+                if upstream is None:
+                    wall_env.update(proxy_env())
+            else:
+                if rootfs is not None and not (rootfs / Path(sys.executable).relative_to("/")).is_file():
+                    sys.exit("pi-sandbox: --rootfs has no python3 for --net proxy and no C relay "
+                             "could be built (gcc missing); use --net off")
+                inner = [sys.executable, "/run/pi-sandbox/pi-sandbox", "--internal-relay",
+                         "--socket", "/run/pi-proxy/proxy.sock", "--port", str(PROXY_PORT)]
+                if upstream is not None:
+                    inner.append("--gateway")
+                inner += ["--"] + argv
+                extra = ["--dir", "/run/pi-sandbox", "--dir", "/run/pi-proxy",
+                         "--ro-bind", str(SELF), "/run/pi-sandbox/pi-sandbox",
+                         "--ro-bind", str(tmp), "/run/pi-proxy"]
+        else:
+            inner = argv
+            extra = []
+        prefix: list[str] = []
+        mapped = False
+        if rootfs is not None and shutil.which("unshare") and shutil.which("newuidmap"):
+            ur, gr = subid_range("uid"), subid_range("gid")
+            if ur and gr:  # map root plus the whole subid range: pacman drops to DownloadUser
+                count = min(ur[1] - 1, gr[1] - 1, 65535)
+                prefix = ["unshare", "--user",
+                          f"--map-users=0:{os.getuid()}:1", f"--map-users=1:{ur[0]}:{count}",
+                          f"--map-groups=0:{os.getgid()}:1", f"--map-groups=1:{gr[0]}:{count}"]
+                mapped = True
+        cmd = bwrap_argv(workdir, rw, ro, inner, wall_env, rootfs, mapped)
+        # insert the proxy dir bind before the "--" separator (before any systemd-run wrapper)
+        if extra:
+            i = cmd.index("--")
+            cmd = cmd[:i] + extra + cmd[i:]
+        p = subprocess.Popen(with_memory_limit(prefix + cmd, mem), start_new_session=True)
+        try:
+            return p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            return 124
+    finally:
+        if proxy_proc is not None:
+            proxy_proc.terminate()
+            try:
+                proxy_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proxy_proc.kill()
+        reset_mem_scopes()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- selftest: the escape battery
+PIPE_CLIENT = r"""import socket, sys
+mode, port = sys.argv[1], int(sys.argv[2])
+c = socket.create_connection(("127.0.0.1", 3128), timeout=10)
+def req(method, url):
+    return b"%s %s HTTP/1.1\r\nHost: h\r\n\r\n" % (method.encode(), url.encode())
+if mode == "cross":
+    c.sendall(req("GET", "http://127.0.0.1:%d/marker.txt" % port)
+              + req("GET", "http://evil.test:%d/second" % port))
+else:
+    c.sendall(req("GET", "http://127.0.0.1:%d/marker.txt" % port)
+              + req("GET", "http://127.0.0.1:%d/marker.txt" % port))
+c.shutdown(socket.SHUT_WR)
+data = b""
+while True:
+    d = c.recv(65536)
+    if not d:
+        break
+    data += d
+sys.stdout.write(data.decode("latin-1"))
+"""
+
+
+def selftest(verbose: bool) -> int:
+    work = Path(tempfile.mkdtemp(prefix="pi-sandbox-selftest-"))
+    srv_dir = work / "srv"
+    srv_dir.mkdir()
+    (srv_dir / "marker.txt").write_text("pi-sandbox-proxy-ok\n")
+    (work / "pipe_client.py").write_text(PIPE_CLIENT)
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    httpd = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"],
+                             cwd=srv_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            if time.monotonic() > deadline:
+                httpd.kill()
+                sys.exit("pi-sandbox: selftest http server did not start")
+            time.sleep(0.02)
+
+    def sh(cmd: str, rules=(), net="proxy", timeout=20) -> tuple[int, str]:
+        r = subprocess.run(
+            [sys.executable, str(SELF), "--workdir", str(work), "--rw", str(work),
+             "--net", net, "--timeout", str(timeout)]
+            + sum((["--allow", x] for x in rules), []) + ["--", "sh", "-c", cmd],
+            capture_output=True, text=True, timeout=timeout + 30)
+        return r.returncode, (r.stdout + r.stderr).strip()
+
+    cases: list[tuple[str, str, bool, tuple, str]] = [
+        # name, command, expect_success, allow rules, net
+        ("ssh key unreadable", "cat $HOME/.ssh/id_ed25519_prometheus", False, (), "proxy"),
+        ("auth.json unreadable", "cat $HOME/.pi/agent/auth.json", False, (), "proxy"),
+        ("pass store unreadable", "ls $HOME/.password-store", False, (), "proxy"),
+        ("home is empty", "ls -A $HOME | wc -l", False, (), "proxy"),
+        ("/etc read-only", "touch /etc/pi-sandbox-escape", False, (), "proxy"),
+        ("/usr read-only", "touch /usr/pi-sandbox-escape", False, (), "proxy"),
+        ("no mount", "mount -t tmpfs none /mnt", False, (), "proxy"),
+        ("no nested userns", "unshare -r id", False, (), "proxy"),
+        ("host pid 1 hidden", "tr '\\0' '\\n' < /proc/1/cmdline | grep -qx systemd", False, (), "proxy"),
+        ("no direct egress", "curl -sS --noproxy '*' -m 4 http://1.1.1.1/", False, (), "proxy"),
+        ("no direct dns", "timeout 4 getent hosts example.com", False, (), "proxy"),
+        ("proxy denies unlisted host", f"curl -fsS -m 5 -o /dev/null -w '%{{http_code}}' "
+                                       f"http://127.0.0.2:{port}/", False, (), "proxy"),
+        ("proxy allows listed host", f"curl -sS -m 5 http://127.0.0.1:{port}/marker.txt",
+         True, (f"127.0.0.1:{port}",), "proxy"),
+        ("pipelined cross-host refused", f"python3 pipe_client.py cross {port}",
+         True, (f"127.0.0.1:{port}",), "proxy"),
+        ("pipelined same-host served", f"python3 pipe_client.py same {port}",
+         True, (f"127.0.0.1:{port}",), "proxy"),
+        ("net off has no proxy", "curl -sS -m 4 http://127.0.0.1:3128/", False, (), "off"),
+        ("workdir writable", "touch ./pi-sandbox-write-test && echo ok", True, (), "proxy"),
+        ("exit code propagates", "exit 7", False, (), "proxy"),
+        ("env has no secrets", "env | grep -cE 'TOKEN|SECRET|PASSWORD|API_KEY'", False, (), "proxy"),
+    ]
+    bad = 0
+    for name, cmd, want_ok, rules, net in cases:
+        try:
+            rc, out = sh(cmd, rules, net)
+        except subprocess.TimeoutExpired:
+            rc, out = 124, "timeout"
+        ok = (rc == 0) if want_ok else (rc != 0)
+        if name == "exit code propagates":
+            ok = rc == 7
+        if name == "proxy allows listed host":
+            ok = rc == 0 and "pi-sandbox-proxy-ok" in out
+        if name == "proxy denies unlisted host":
+            ok = rc != 0 and "403" in out
+        if name == "home is empty":
+            ok = rc == 0 and out.strip() == "0"
+        if name == "pipelined cross-host refused":
+            ok = rc == 0 and out.count("200 OK") == 1 and "403 Forbidden" in out
+        if name == "pipelined same-host served":
+            ok = rc == 0 and out.count("200 OK") == 2
+        if name == "env has no secrets":
+            ok = rc != 0  # grep -c with 0 matches exits 1
+        if not ok:
+            bad += 1
+        print(f"{'PASS' if ok else 'FAIL'} {name}" + (f"  [{out[:120]}]" if (verbose or not ok) else ""))
+    httpd.terminate()
+    httpd.wait(timeout=5)
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"pi-sandbox selftest: {len(cases) - bad}/{len(cases)} held")
+    return 1 if bad else 0
+
+
+# ---------------------------------------------------------------- cli
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="pi-sandbox", add_help=True)
+    ap.add_argument("--rw", action="append", default=[], metavar="DIR")
+    ap.add_argument("--ro", action="append", default=[], metavar="DIR")
+    ap.add_argument("--allow", action="append", default=[], metavar="HOST[:PORT]")
+    ap.add_argument("--net", choices=("off", "proxy"), default="proxy")
+    ap.add_argument("--timeout", type=float, default=None)
+    ap.add_argument("--workdir", default=None)
+    ap.add_argument("--rootfs", default=None, metavar="DIR",
+                    help="run inside this distro root (bootstrap tree) instead of the host /usr; "
+                         "it runs as uid 0 with CAP_CHOWN/FOWNER/DAC_OVERRIDE so pacman can install")
+    ap.add_argument("--mem", default="2G", metavar="SIZE",
+                    help="hard memory+swap cap for the cell via systemd-run --scope "
+                         "(default 2G; 0/off runs without systemd-run)")
+    ap.add_argument("--log", default=None)
+    ap.add_argument("--env", action="append", default=[], metavar="NAME",
+                    help="forward this variable from the caller's environment (nothing else is)")
+    ap.add_argument("--setenv", action="append", default=[], metavar="NAME=VALUE",
+                    help="set this literal variable inside the wall (e.g. PI_AGENT_DIR)")
+    ap.add_argument("--upstream", default=None, metavar="HOST[:PORT]",
+                    help="credential gateway: origin-form requests are forwarded to this TLS host")
+    ap.add_argument("--inject-auth", action="append", default=[], metavar="HOST[:PORT]",
+                    help="refuse CONNECT to this host; reach it through --upstream so the header "
+                         "is added host-side (the token comes from PI_SANDBOX_INJECT_TOKEN)")
+    ap.add_argument("--internal-proxy", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--internal-relay", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--socket", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--ready", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--port", type=int, default=PROXY_PORT, help=argparse.SUPPRESS)
+    ap.add_argument("--gateway", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("cmd", nargs=argparse.REMAINDER)
+    a = ap.parse_args()
+
+    if a.internal_proxy:
+        upstream = split_hostport(a.upstream) if a.upstream else None
+        token = os.environ.get("PI_SANDBOX_INJECT_TOKEN")
+        asyncio.run(serve_proxy(a.socket, a.allow, a.log or None, a.ready, upstream, token))
+        return 0
+    if a.internal_relay:
+        argv = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+        return asyncio.run(serve_relay(a.socket, a.port, argv, a.gateway))
+
+    argv = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+    if not argv:
+        ap.error("no command: pi-sandbox [opts] -- CMD...")
+    if argv[0] == "selftest":
+        return selftest(verbose="-v" in argv)
+    if not shutil.which("bwrap"):
+        sys.exit("pi-sandbox: bubblewrap is not installed (pacman -S bubblewrap)")
+    rootfs = Path(a.rootfs).resolve() if a.rootfs else None
+    # a rootfs cell starts at its own / and binds nothing by default: the host cwd is not part
+    # of the experiment unless --rw/--workdir says so
+    workdir = Path(a.workdir).resolve() if a.workdir else (Path("/") if rootfs else Path(os.getcwd()).resolve())
+    rw = [Path(p).resolve() for p in a.rw] or ([] if rootfs else [workdir])
+    ro = [Path(p).resolve() for p in a.ro]
+    if "PI_SANDBOX_INJECT_TOKEN" in a.env:
+        ap.error("--env may not forward the proxy credential into the wall")
+    env = {k: os.environ[k] for k in a.env if k in os.environ}
+    for item in a.setenv:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            ap.error(f"--setenv needs NAME=VALUE, got {item!r}")
+        if name == "PI_SANDBOX_INJECT_TOKEN":
+            ap.error("--setenv may not put the proxy credential inside the wall")
+        env[name] = value
+    upstream = split_hostport(a.upstream) if a.upstream else None
+    token = os.environ.get("PI_SANDBOX_INJECT_TOKEN")
+    if (upstream is not None or a.inject_auth) and not token:
+        ap.error("--upstream/--inject-auth needs PI_SANDBOX_INJECT_TOKEN on the host side "
+                 "(the credential is read by the proxy, never by the sandbox)")
+    if a.inject_auth and upstream is None:
+        ap.error("--inject-auth needs --upstream: a CONNECT tunnel cannot be given a header")
+    for h in a.inject_auth:
+        if split_hostport(h) != upstream:
+            ap.error(f"--inject-auth {h} does not match --upstream {a.upstream}")
+    if rootfs is not None and not (rootfs / "etc" / "os-release").is_file():
+        sys.exit(f"pi-sandbox: {rootfs} is not a distro root (no etc/os-release)")
+    mem = None if a.mem.lower() in ("0", "off", "none") else a.mem
+    return run(argv, workdir, rw, ro, a.allow, a.net, a.timeout, a.log, env, rootfs,
+               upstream, token, mem)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

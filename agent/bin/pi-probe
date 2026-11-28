@@ -17,13 +17,22 @@ A probe that could not run (exit 126/127, timeout, signal) is an ERROR, never a 
   pi-probe add --claim TEXT [--name SLUG] (--falsifier CMD | --holds-if CMD)... [--review-by DATE]
   pi-probe run NAME... | --all [--timeout SEC] [--json]
   pi-probe list
+
+A **survived** run is the re-examination, so it moves review_by to run date + REVIEW_EVERY_DAYS
+(never backwards). A fired probe leaves the date alone — the claim is dead, not reviewed — and an
+error leaves it alone too, because nothing was examined.
   pi-probe show NAME
   pi-probe due                     exit 1 on a survived claim past its review-by
   pi-probe selftest
 
-Exit: 0 claim survived every probe · 1 a probe fired (claim falsified) · 2 usage/error
-Records live in $PI_FALSIFY_DIR (default ~/.pi/agent/falsify), one JSON file per claim, and every
-run appends to falsify/log.jsonl so "I ran the falsifier" is auditable.
+Exit, one code per case: 0 every claim survived · 1 a claim was falsified and every probe ran ·
+2 a probe or record errored and nothing fired · 3 both (falsified and incomplete). `due` keeps
+its own 1 = due. A batch with a fired probe and an error is 3, never 1: a caller that reads only
+the exit must not mistake an incomplete run for a complete falsification.
+Records live in $PI_FALSIFY_DIR/claims/ (default ~/.pi/agent/falsify/claims), one JSON file per
+claim; PI_FALSIFY_DIR also holds pi-falsify's own last-scan.json/findings, which are not claims.
+`--all` reads claims/ only, so a scan artifact can never become a probe. Every run appends to
+falsify/log.jsonl so "I ran the falsifier" is auditable.
 """
 from __future__ import annotations
 
@@ -39,8 +48,14 @@ from pathlib import Path
 
 AGENT = Path(os.environ.get("PI_AGENT_DIR") or Path.home() / ".pi" / "agent")
 BASE = Path(os.environ.get("PI_FALSIFY_DIR") or (AGENT / "falsify"))
+CLAIMS = BASE / "claims"
 LOG = BASE / "log.jsonl"
 TRIVIAL = {"", ":", "true", "false", "exit 0", "exit 1", "/bin/true", "/bin/false"}
+# How long a survived run buys before the claim is due again. Without a refresh a claim whose
+# review_by has passed stays DUE forever: the probe re-ran and survived, the record still carried
+# the old date, and `pi-preflight probe` failed every week with no path to green short of hand-
+# editing JSON (INC-89, 2026-11-28: the weekly review had been red on text-channel-alive alone).
+REVIEW_EVERY_DAYS = 7
 
 
 def slug(text: str) -> str:
@@ -49,18 +64,51 @@ def slug(text: str) -> str:
 
 
 def record_path(name: str) -> Path:
-    return BASE / f"{name}.json"
+    return CLAIMS / f"{name}.json"
+
+
+def claim_files() -> list[Path]:
+    """The registry is the claims/ directory, never every *.json under PI_FALSIFY_DIR."""
+    if not CLAIMS.exists():
+        return []
+    return sorted(p for p in CLAIMS.glob("*.json") if not p.name.startswith("."))
+
+
+def validate(rec, name: str) -> dict:
+    """A record that cannot be read completely is an error, not a probe to guess at.
+
+    The filename stem is the claim's identity: a record whose `name` field disagrees with its
+    path is a moved or hand-edited file, and running it would overwrite the record that field
+    names (the defect a field-as-marker cannot prevent).
+    """
+    if not isinstance(rec, dict):
+        raise ValueError("record is not a JSON object")
+    if rec.get("name") != name:
+        raise ValueError(f"name field {rec.get('name')!r} does not match filename {name!r}")
+    if not isinstance(rec.get("claim"), str) or not rec["claim"].strip():
+        raise ValueError("missing or empty claim")
+    falsifiers = rec.get("falsifiers")
+    if not isinstance(falsifiers, list) or not falsifiers:
+        raise ValueError("missing or empty falsifiers list")
+    for i, p in enumerate(falsifiers):
+        if not isinstance(p, dict):
+            raise ValueError(f"falsifiers[{i}] is not an object")
+        if p.get("mode") not in ("kills", "holds"):
+            raise ValueError(f"falsifiers[{i}].mode must be kills or holds")
+        if not isinstance(p.get("cmd"), str) or not p["cmd"].strip():
+            raise ValueError(f"falsifiers[{i}].cmd is missing")
+    return rec
 
 
 def load(name: str) -> dict:
     p = record_path(name)
     if not p.exists():
         raise KeyError(name)
-    return json.loads(p.read_text())
+    return validate(json.loads(p.read_text()), name)
 
 
 def save(rec: dict) -> None:
-    BASE.mkdir(parents=True, exist_ok=True)
+    CLAIMS.mkdir(parents=True, exist_ok=True)
     p = record_path(rec["name"])
     fd, tmp = tempfile.mkstemp(dir=BASE, prefix=".tmp-", suffix=".json")
     try:
@@ -151,23 +199,39 @@ def cmd_add(a) -> int:
     return 0
 
 
-def _run_one(rec: dict, timeout: float, as_json: bool) -> tuple[str, int]:
+def _advance_review(rec: dict, today: dt.date) -> str:
+    """Next review date after a survived run: run date + REVIEW_EVERY_DAYS, never shorter."""
+    nxt = today + dt.timedelta(days=REVIEW_EVERY_DAYS)
+    old = _date(rec["review_by"]) if rec.get("review_by") else None
+    if old and dt.date.fromisoformat(old) > nxt:
+        return old
+    return nxt.isoformat()
+
+
+def _run_one(rec: dict, timeout: float) -> tuple[str, dict]:
     runs = [probe(p["mode"], p["cmd"], timeout) for p in rec["falsifiers"]]
     v, rc = verdict(runs)
+    complete = not any(r["outcome"] == "error" for r in runs)
+    if v == "survived":
+        rec["review_by"] = _advance_review(rec, dt.date.today())
     rec["last"] = {"ts": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                   "verdict": v, "runs": runs}
+                   "cwd": os.getcwd(), "verdict": v, "complete": complete, "runs": runs}
     save(rec)
     BASE.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as fh:
-        fh.write(json.dumps({"ts": rec["last"]["ts"], "name": rec["name"], "verdict": v,
+        fh.write(json.dumps({"ts": rec["last"]["ts"], "name": rec["name"],
+                             "cwd": rec["last"]["cwd"], "verdict": v,
+                             "complete": complete,
                              "runs": [{"mode": r["mode"], "cmd": r["cmd"], "rc": r["rc"],
                                        "outcome": r["outcome"]} for r in runs]},
                             sort_keys=True) + "\n")
-    if as_json:
-        print(json.dumps({"name": rec["name"], "claim": rec["claim"], "verdict": v,
-                          "runs": runs}, indent=1, sort_keys=True))
-        return v, rc
-    print(f"claim      {rec['name']}: {rec['claim']}")
+    return v, {"name": rec["name"], "claim": rec["claim"], "verdict": v,
+               "complete": complete, "review_by": rec.get("review_by"), "runs": runs}
+
+
+def _print_one(p: dict) -> None:
+    runs = p["runs"]
+    print(f"claim      {p['name']}: {p['claim']}")
     for r in runs:
         label = "kills" if r["mode"] == "kills" else "holds"
         print(f"probe      [{label}] {r['cmd']}")
@@ -175,46 +239,65 @@ def _run_one(rec: dict, timeout: float, as_json: bool) -> tuple[str, int]:
         print(f"  outcome  {r['outcome']}" + (f"  ({r['detail']})" if r["detail"] else ""))
     fired = sum(1 for r in runs if r["outcome"] == "fired")
     bad = sum(1 for r in runs if r["outcome"] == "error")
-    print(f"VERDICT    {v} ({fired} fired, {len(runs) - fired - bad} survived, {bad} error)")
-    return v, rc
+    print(f"VERDICT    {p['verdict']} ({fired} fired, {len(runs) - fired - bad} survived, "
+          f"{bad} error)")
+    if bad:
+        print(f"COMPLETE   no ({bad} probe error{'s' if bad != 1 else ''})")
 
 
 def cmd_run(a) -> int:
     names = a.names
     if a.all:
-        names = sorted(p.stem for p in BASE.glob("*.json")) if BASE.exists() else []
+        names = [p.stem for p in claim_files()]
     if not names:
         print("usage: pi-probe run NAME... | --all", file=sys.stderr)
         return 2
     seen: set[str] = set()
-    bold, berr = [], []
+    order: list[str] = []
     for name in names:
-        if name in seen:
-            continue
-        seen.add(name)
+        if name not in seen:
+            seen.add(name)
+            order.append(name)
+    records: list[dict] = []
+    unreadable: list[str] = []
+    for name in order:
         try:
             rec = load(name)
         except (KeyError, ValueError) as e:
             print(f"error: no readable record {name} ({e})", file=sys.stderr)
-            berr.append(name)
+            unreadable.append(name)
             continue
-        v, _ = _run_one(rec, a.timeout, a.json)
-        if v == "falsified":
-            bold.append(name)
-        elif v == "error":
-            berr.append(name)
-    if len(seen) > 1 and not a.json:
-        print(f"TOTAL      {len(bold)} falsified, {len(berr)} error, "
-              f"{len(seen) - len(bold) - len(berr)} survived")
-    if bold:
+        _, payload = _run_one(rec, a.timeout)
+        records.append(payload)
+        if not a.json:
+            _print_one(payload)
+    clean_fired = [p for p in records if p["verdict"] == "falsified" and p["complete"]]
+    mixed = [p for p in records if p["verdict"] == "falsified" and not p["complete"]]
+    errored = [p for p in records if p["verdict"] == "error"]
+    survived = [p for p in records if p["verdict"] == "survived"]
+    error_names = sorted(set(unreadable) | {p["name"] for p in errored})
+    incomplete = sorted(set(unreadable) | {p["name"] for p in errored + mixed})
+    fired = clean_fired + mixed
+    if a.json:
+        print(json.dumps({"claims": records, "summary": {
+            "requested": len(order), "ran": len(records),
+            "survived": len(survived), "falsified": len(clean_fired),
+            "mixed": len(mixed), "error": len(error_names),
+            "errors": error_names, "incomplete": incomplete}}, indent=1, sort_keys=True))
+    elif len(order) > 1:
+        print(f"TOTAL      {len(clean_fired)} falsified, {len(mixed)} mixed (fired+error), "
+              f"{len(error_names)} error, {len(survived)} survived")
+    if fired and incomplete:
+        return 3
+    if fired:
         return 1
-    if berr:
+    if incomplete:
         return 2
     return 0
 
 
 def cmd_list(a) -> int:
-    rows = sorted(BASE.glob("*.json")) if BASE.exists() else []
+    rows = claim_files()
     if not rows:
         print("no claims recorded")
         return 0
@@ -243,7 +326,7 @@ def cmd_show(a) -> int:
 def cmd_due(a) -> int:
     today = dt.date.today()
     late = []
-    rows = sorted(BASE.glob("*.json")) if BASE.exists() else []
+    rows = claim_files()
     for p in rows:
         try:
             r = json.loads(p.read_text())

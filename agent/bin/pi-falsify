@@ -18,7 +18,7 @@ Injected defects are calibration, not a real bug: a survivor says "the suite is 
 a hypothesis to examine, never a claim that production code is wrong. `reproduce` re-runs one and
 prints the command that passes.
 
-  pi-falsify scan --target bin/pi-wait [--test tests/pi-wait.sh] [--order ORDER] [--limit N] [--timeout S] [--json]
+  pi-falsify scan --target bin/pi-wait [--test tests/pi-wait.sh] [--order ORDER] [--limit N] [--timeout S] [--budget S] [--json]
   pi-falsify reproduce FINDING [--timeout S]
   pi-falsify minimize FINDING [--timeout S] [--max-runs N] [--json]
   pi-falsify resources [--json]
@@ -26,9 +26,21 @@ prints the command that passes.
   pi-falsify log [--verify] [--json] [--file PATH]
   pi-falsify compare ROW_A ROW_B [--file PATH]
   pi-falsify migrate --file PATH [--write]
+  pi-falsify relations [--spec PATH] [--only ID] [--json] [--no-record]
+  pi-falsify bench {seal,detect,run,status,calibrate} [--case DIR] [--repeats N] [--json]
   pi-falsify prescan --readiness PATH
   pi-falsify list-targets
   pi-falsify selftest
+
+relations is the second oracle, and the one that can name a defect: an injected mutant has no
+expected output, so a survivor is a blind spot, not a bug. A metamorphic relation (same input twice,
+a larger --k, a bigger cap, a warmer cache) IS an expected output, and it holds for the unmutated
+tool — so a violation on production code is a defect, not a hypothesis (W2162036145). The set is
+frozen in falsify-relations.json (versioned), hashed into falsify/relations.jsonl, and each oracle kind is
+proven to fire on a fault that breaks it (tests/pi-falsify-relations.sh). Exit 0 all hold · 1 a
+relation was violated · 2 bad spec/oracle. A spec may only be narrowed by measurement, and the
+reason goes in its `why`: mem's byte-level no-write relation was replaced by content equality after
+measuring that a search does write memory.db (WAL + the recalls table).
 
 minimize shrinks a survivor to the smallest program that still passes the suite both with and
 without the change: statements the suite does not pin down are deleted, the mutated statement is
@@ -37,6 +49,11 @@ never deleted, and every accepted cut is re-run. It writes no witness it did not
 resources splits the work by engine (deterministic / laya / local / free_hosted / paid). Only the
 deterministic column is non-zero here by design: a survivor is arithmetic and shell execution, and
 paid escalation stays disabled unless a control explicitly permits it.
+
+`--timeout` bounds ONE suite run; `--budget` bounds the whole scan and stops before a run that
+cannot fit, writing a row marked `truncated` (a partial score, refused by `compare` and reported
+TRUNCATED by `log --verify`) instead of dying mid-scan with no record. A scheduled scan passes
+both, sized under its row's own timeout: 30 mutants at ~10 s per suite is 5 minutes, not 30.
 
 Exit: 0 the scan completed (survivors are the result) · 1 baseline suite red / target unreadable
       · 2 usage/error. A survivor is data, not a failure of this command.
@@ -88,6 +105,8 @@ from pathlib import Path
 AGENT = Path(os.environ.get("PI_AGENT_DIR") or Path.home() / ".pi" / "agent")
 BASE = Path(os.environ.get("PI_FALSIFY_DIR") or (AGENT / "falsify"))
 FINDINGS = BASE / "findings"
+RELATIONS_LOG = BASE / "relations.jsonl"
+BENCH = AGENT / "falsify-bench"
 
 CMP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt,
        ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.In: ast.NotIn, ast.NotIn: ast.In,
@@ -281,7 +300,20 @@ def apply_mutation(src: str, m: dict) -> str:
     return source_of(tree, src)
 
 
-def run(cmd: list[str], env: dict, timeout: float) -> tuple[int | None, str]:
+def sandbox_wrap(target: Path, tmp: Path) -> list[str]:
+    """The mutant suite is arbitrary code from the target's repo: run it with no host secrets and
+    no network (bin/pi-sandbox). Paths stay identical inside, so `BIN`/argv an existing suite builds
+    still resolve; only the wall is new. A suite that needs $HOME or the network is unsandboxable by
+    design — say so and run it bare rather than widen the sandbox."""
+    return [sys.executable, str(AGENT / "bin" / "pi-sandbox"), "--net", "off",
+            "--ro", str(AGENT), "--ro", str(target.parent), "--ro", str(tmp),
+            "--env", "BIN", "--env", "PYTHONDONTWRITEBYTECODE", "--env", "TZ", "--"]
+
+
+def run(cmd: list[str], env: dict, timeout: float,
+        wrap: list[str] | None = None) -> tuple[int | None, str]:
+    if wrap:
+        cmd = wrap + cmd
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
@@ -334,10 +366,12 @@ def scan(a) -> int:
         shutil.copy2(target, exe)
         os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR)
         env = test_env(tmp_bin)
-        rc, tail = run(["/bin/sh", str(test)], env, a.timeout)
+        wrap = sandbox_wrap(target, tmp) if a.sandbox else None
+        rc, tail = run(["/bin/sh", str(test)], env, a.timeout, wrap)
         if rc != 0:
             print(f"error: baseline suite is not green (rc={rc}): {tail}", file=sys.stderr)
             return 1
+        slowest = time.monotonic() - started  # a run costs at least what the baseline cost
 
         # The universe is every applicable site before the order/limit slice: it is
         # order-free evidence that two runs saw the same potential faults.
@@ -353,13 +387,49 @@ def scan(a) -> int:
         seq = order_sites(sites, a.order)
         if a.limit:
             seq = seq[:a.limit]
-        execution = [i for _, i in seq]
+        # A caller that supplies its own deadline (an agenda `exec:` row exports
+        # PI_AGENDA_ROW_TIMEOUT) must not be outlived: with no --budget, refuse a slice whose
+        # worst case cannot fit instead of dying at the deadline with no record (task #394).
+        # The baseline is the cheapest possible run, so this is a lower bound on the cost.
+        envelope = os.environ.get("PI_AGENDA_ROW_TIMEOUT", "")
+        try:
+            envelope_s = float(envelope) if envelope.strip() else 0.0
+        except ValueError:
+            envelope_s = 0.0
+        if envelope_s and not a.budget:
+            worst = slowest * (len(seq) + 1)
+            if worst > envelope_s:
+                print(f"error: {len(seq)} mutant(s) at ~{slowest:.1f}s per suite run is ~{worst:.0f}s "
+                      f"of worst case, over the caller's {envelope_s:g}s deadline; pass "
+                      f"--budget {int(envelope_s * 0.8)} and a --limit that fits, or raise the row timeout",
+                      file=sys.stderr)
+                return 2
+        planned = [i for _, i in seq]
+        execution: list[str] = []
         results, survivors, seen = [], [], {}
+        truncated = False
         for m, mid in seq:
+            # A scan with no whole-run budget is a scan that can outlive the caller: --timeout
+            # bounds ONE suite run, so --limit 30 at --timeout 30 is 30 minutes of worst case
+            # (measured 2026-11-23: 30 mutants x ~10 s killed the 300 s agenda row). Stop before
+            # a run that cannot fit, and say so, rather than die mid-scan with no record.
+            if a.budget and (time.monotonic() - started) + slowest > a.budget:
+                if not results:
+                    # A row with no executed mutant is not a scan with a low score, it is a
+                    # misconfiguration: refuse it instead of logging an empty fault set.
+                    print(f"error: --budget {a.budget:g}s cannot fit one suite run (a run costs "
+                          f"~{slowest:.1f}s here); raise it to at least "
+                          f"{slowest * 2 + 1:.0f}s or pass 0 for unbounded", file=sys.stderr)
+                    return 2
+                truncated = True
+                break
+            run_started = time.monotonic()
             mutated = apply_mutation(src, m)
             exe.write_text(mutated)
             os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR)
-            rc, tail = run(["/bin/sh", str(test)], env, a.timeout)
+            rc, tail = run(["/bin/sh", str(test)], env, a.timeout, wrap)
+            slowest = max(slowest, time.monotonic() - run_started)
+            execution.append(mid)
             if rc is None:
                 outcome = "killed"
             elif rc == 0:
@@ -400,6 +470,8 @@ def scan(a) -> int:
                    "operators": FAULTSET_VERSION, "mutant_ids": ids,
                    "faultset": faultset(target_sha, ids, test_sha=test_sha),
                    "order": a.order, "limit": a.limit,
+                   "truncated": truncated, "planned": len(planned),
+                   "budget_seconds": a.budget or None,
                    "source_order": source_order, "source_kinds": source_kinds,
                    "universe_id": faultset(target_sha, sorted(source_order),
                                             test_sha=test_sha),
@@ -422,6 +494,10 @@ def scan(a) -> int:
     print(f"target     {summary['target']}")
     print(f"suite      {summary['test']}  (baseline green)")
     print(f"mutants    {len(results)}  single-point, {len(survivors)} survived, {killed} killed")
+    if summary.get("truncated"):
+        print(f"budget     stopped after {len(results)} of {summary['planned']} mutant(s) "
+              f"at {a.budget:g}s — PARTIAL scan: a score over part of the fault set, "
+              f"and not comparable to a full row")
     print(f"SCORE      {score:.0%} mutation detection")
     r = summary["resources"]
     print(f"resource   deterministic {r['deterministic']['calls']} run(s), $0.00; "
@@ -654,6 +730,9 @@ def _log_row_status(r: dict) -> tuple[str, str]:
         return "FOREIGN", f"another producer ({r.get('name')})"
     if "mutation_score" not in r:
         return "FOREIGN", "not a scan row"
+    if r.get("truncated"):
+        return "TRUNCATED", (f"the scan stopped on its budget after {r.get('mutants')} of "
+                             f"{r.get('planned')} mutant(s); a partial fault set is not a trend")
     if not r.get("faultset"):
         return "INCOMPARABLE", "no fault-set id"
     ids = r.get("mutant_ids")
@@ -692,6 +771,9 @@ def _log_row_status(r: dict) -> tuple[str, str]:
         want = expected_execution(r)
         if want is None:
             return "CORRUPT", f"unknown order {r.get('order')!r}"
+        if r.get("truncated") and ex != want:
+            # A truncated row ran a PREFIX of its sequence: check the prefix, not the whole.
+            want = want[:len(ex)]
         if ex != want:
             return "CORRUPT", f"execution does not follow {r.get('order')} order"
     detail = r["faultset"]
@@ -731,6 +813,7 @@ def log(a) -> int:
                           "incomparable": statuses.count("INCOMPARABLE"),
                           "corrupt": statuses.count("CORRUPT"),
                           "ambiguous": statuses.count("AMBIGUOUS"),
+                          "truncated": statuses.count("TRUNCATED"),
                           "foreign": statuses.count("FOREIGN")}, indent=1, sort_keys=True))
     elif a.verify:
         for r in rows:
@@ -738,6 +821,7 @@ def log(a) -> int:
         print(f"{statuses.count('COMPARABLE')} comparable, {statuses.count('INCOMPARABLE')} "
               f"incomparable, {statuses.count('CORRUPT')} corrupt, "
               f"{statuses.count('AMBIGUOUS')} ambiguous, "
+              f"{statuses.count('TRUNCATED')} truncated, "
               f"{statuses.count('FOREIGN')} foreign")
     else:
         print("row  faultset        suite              score  killed/mutants  target -- test")
@@ -1256,6 +1340,495 @@ def migrate(a) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------------------------
+# relations — metamorphic oracles (W2162036145), the route from a survivor to a real defect
+#
+# A mutation score says "the suite is blind here". It cannot say "the program is wrong", because an
+# injected change has no expected output to compare against. Where no expected output exists, the
+# oracle is a RELATION between executions: run the same input twice, scale one parameter, change a
+# cache or a cap, and the two observations must stand in a stated relation. A violation of that
+# relation on the unmutated production tool is a defect, not a hypothesis — which is the loop the
+# mutation score was missing.
+RELATIONS_VERSION = "relations/1"
+RELATIONS_SPEC = AGENT / "falsify-relations.json"   # versioned, not in the ignored state dir
+
+
+def _rnorm(s: str) -> str:
+    """stdout normalised for comparison: trailing blanks and trailing empty lines are not signal."""
+    return "\n".join(line.rstrip() for line in s.replace("\r\n", "\n").split("\n")).rstrip("\n")
+
+
+def _rjson(s: str):
+    return json.loads(s)
+
+
+def _ids(s: str) -> list:
+    d = _rjson(s)
+    if isinstance(d, dict):
+        d = d.get("results") or d.get("items") or []
+    return [r.get("id") if isinstance(r, dict) else r for r in d]
+
+
+def _stats_core(s: str) -> list[str]:
+    # `recalls` counts the searches I just ran (so it moves by design) and `db:` repeats a path.
+    return [ln for ln in _rnorm(s).split("\n")
+            if not ln.startswith(("recalls", "db:"))]
+
+
+def _caps(s: str) -> dict:
+    return _rjson(s).get("caps") or {}
+
+
+def _cap_used(s: str) -> dict:
+    return {k: round(float(v.get("used", 0.0)), 6) for k, v in _caps(s).items()}
+
+
+def _cap_state(s: str) -> dict:
+    return {k: v.get("state") for k, v in _caps(s).items()}
+
+
+EXTRACTORS = {"raw": _rnorm, "mem_ids": _ids, "mem_stats_core": _stats_core,
+              "cap_used": _cap_used, "cap_state": _cap_state}
+
+
+def _fmt(v, n: int = 200) -> str:
+    s = v if isinstance(v, str) else json.dumps(v, sort_keys=True)
+    return s if len(s) <= n else s[:n] + "…"
+
+
+def _oracle(o: dict, outs: dict, before: dict, after: dict) -> tuple[bool, str]:
+    """Evaluate one declared relation. Returns (held, detail). Unknown kinds are an error, not a pass."""
+    kind = o.get("kind")
+    if kind in ("equal", "prefix"):
+        ex = EXTRACTORS.get(o.get("extract", "raw"))
+        if ex is None:
+            raise KeyError(f"unknown extractor {o.get('extract')!r}")
+        av, bv = ex(outs[o["a"]]), ex(outs[o["b"]])
+        if kind == "equal":
+            ok = av == bv
+            return ok, "" if ok else f"{o['a']} != {o['b']}: {_fmt(av)} vs {_fmt(bv)}"
+        ok = isinstance(av, list) and isinstance(bv, list) and av == bv[:len(av)]
+        return ok, "" if ok else f"{o['a']} is not a prefix of {o['b']}: {_fmt(av)} vs {_fmt(bv)}"
+    if kind == "cap_iff":
+        caps = _caps(outs[o["run"]])
+        bad = []
+        for name, row in caps.items():
+            used, cap, state = row.get("used"), row.get("cap"), row.get("state")
+            if used is None or cap is None:
+                bad.append(f"{name}: no used/cap ({_fmt(row, 120)})")
+                continue
+            want = "ok" if used <= cap else "over"
+            if state != want:
+                bad.append(f"{name}: used {used} vs cap {cap} says {want}, reported {state}")
+        return not bad, "; ".join(bad)
+    if kind == "state_subset":
+        a, b = _cap_state(outs[o["a"]]), _cap_state(outs[o["b"]])
+        moved = [n for n, st in a.items() if st == o.get("from", "ok") and b.get(n) != o.get("from", "ok")]
+        return not moved, "" if not moved else f"{moved} left {o.get('from', 'ok')} in {o['b']}"
+    if kind == "all_state":
+        st = _cap_state(outs[o["run"]])
+        names = o.get("names") or sorted(st)
+        bad = [f"{n}: {st.get(n)}" for n in names if st.get(n) != o["state"]]
+        return not bad, "" if not bad else f"expected {o['state']}: {', '.join(bad)}"
+    if kind == "no_change":
+        moved = sorted(p for p in before if before[p] != after.get(p))
+        return not moved, "" if not moved else f"written by a read-only run: {moved}"
+    raise KeyError(f"unknown oracle kind {kind!r}")
+
+
+def _expand(s: str, td: Path, copies: dict) -> str:
+    s = s.replace("{agent}", str(AGENT)).replace("{tmp}", str(td))
+    for name, dst in copies.items():
+        s = s.replace("{copy:" + name + "}", str(dst))
+    return s
+
+
+def _deep_merge(dst: dict, patch: dict) -> dict:
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _deep_merge(dst[k], v)
+        else:
+            dst[k] = v
+    return dst
+
+
+def run_relation(rel: dict, timeout: float) -> dict:
+    """Execute one relation in a disposable tree and evaluate its oracles."""
+    rid, fam = rel.get("id"), rel.get("family", "?")
+    with tempfile.TemporaryDirectory(prefix="pi-rel-") as tds:
+        td = Path(tds)
+        copies: dict[str, Path] = {}
+        for c in rel.get("copies", []):
+            dst = td / c["name"]
+            src = Path(os.path.expanduser(_expand(c["from"], td, {})))
+            if not src.is_dir():
+                # A relation carries its own inputs. The shipped spec is this harness's own set and
+                # needs its memory/ and control/ trees, so a copy of the tool without them must say
+                # that in one line per relation, not die in a copytree traceback (task #345,
+                # 2026-11-25: the public snapshot has no agent/control).
+                return {"id": rid, "family": fam, "target": rel.get("target", ""),
+                        "why": rel.get("why", ""), "verdict": "error",
+                        "detail": (f"copy {c['name']}: {src} is not on this host — a relation "
+                                   f"needs its own inputs; the spec shipped with this tool is its "
+                                   f"author's harness set (memory/ and control/ trees), so a copy "
+                                   f"of the tool needs a spec of its own"),
+                        "commands": {}}
+            shutil.copytree(src, dst)
+            pol = dst / "policy.json"
+            if ("policy_patch" in c or "cap_scale" in c) and pol.is_file():
+                d = json.loads(pol.read_text())
+                if "policy_patch" in c:
+                    _deep_merge(d, c["policy_patch"])
+                if "cap_scale" in c:
+                    d["caps"] = {k: v * c["cap_scale"] for k, v in (d.get("caps") or {}).items()}
+                pol.write_text(json.dumps(d, indent=1))
+            for name in c.get("delete", []):
+                (dst / name).unlink(missing_ok=True)
+            copies[c["name"]] = dst
+        watch = {}
+        for spec in rel.get("watch", []):
+            p = Path(_expand(spec, td, copies))
+            watch[str(p)] = p.read_bytes() if p.is_file() else b""
+        outs, cmds, err = {}, {}, None
+        for r in rel.get("runs", []):
+            argv = [_expand(x, td, copies) for x in r["argv"]]
+            cmds[r["name"]] = " ".join(argv)
+            env = {**os.environ}
+            for k, v in (r.get("env") or {}).items():
+                env[k] = _expand(v, td, copies)
+            try:
+                pr = subprocess.run(argv, capture_output=True, text=True, env=env,
+                                    timeout=r.get("timeout", timeout))
+            except (OSError, subprocess.TimeoutExpired) as e:
+                err = f"{r['name']}: {type(e).__name__}: {e}"
+                break
+            if pr.returncode not in (r.get("ok") or [0]):
+                err = (f"{r['name']} exited {pr.returncode} (unexpected): "
+                       f"{(pr.stderr or pr.stdout).strip().splitlines()[-1:] }")
+                break
+            outs[r["name"]] = pr.stdout
+        after = {p: Path(p).read_bytes() if Path(p).is_file() else b"" for p in watch}
+        verdict, detail = "error", err or "no runs"
+        if err is None:
+            verdict, details = "holds", []
+            for o in rel.get("oracles", []):
+                try:
+                    ok, why = _oracle(o, outs, watch, after)
+                except (KeyError, ValueError, TypeError) as e:
+                    verdict, detail = "error", f"oracle {o.get('kind')}: {type(e).__name__}: {e}"
+                    break
+                if not ok:
+                    verdict = "violated"
+                    details.append(f"[{o.get('kind')}] {why}")
+            else:
+                detail = "; ".join(details)
+        return {"id": rid, "family": fam, "target": rel.get("target", ""),
+                "why": rel.get("why", ""), "verdict": verdict, "detail": detail,
+                "commands": cmds}
+
+
+def relations(a) -> int:
+    spec_path = Path(os.path.expanduser(a.spec)) if a.spec else RELATIONS_SPEC
+    if not spec_path.is_file():
+        print(f"error: no relation spec at {spec_path}", file=sys.stderr)
+        return 2
+    raw = spec_path.read_bytes()
+    try:
+        spec = json.loads(raw)
+    except ValueError as e:
+        print(f"error: {spec_path} is not JSON: {e}", file=sys.stderr)
+        return 2
+    ver = spec.get("version")
+    if ver != RELATIONS_VERSION:
+        print(f"error: spec version {ver!r} != {RELATIONS_VERSION}", file=sys.stderr)
+        return 2
+    rels = spec.get("relations") or []
+    if a.only:
+        rels = [r for r in rels if r.get("id") == a.only]
+        if not rels:
+            print(f"error: no relation with id {a.only}", file=sys.stderr)
+            return 2
+    digest = hashlib.sha256(raw).hexdigest()[:16]
+    rows = [run_relation(r, a.timeout) for r in rels]
+    bad = [r for r in rows if r["verdict"] != "holds"]
+    if a.json:
+        print(json.dumps({"version": RELATIONS_VERSION, "spec": str(spec_path),
+                          "spec_sha256": digest, "rows": rows}, indent=1))
+    else:
+        for r in rows:
+            mark = {"holds": "ok  ", "violated": "VIOLATED", "error": "ERROR"}[r["verdict"]]
+            print(f"{mark} {r['id']:<28} {r['family']:<15} {r['target']}")
+            if r["verdict"] != "holds":
+                print(f"        {r['detail']}")
+                for name, cmd in r["commands"].items():
+                    print(f"        {name}: {cmd}")
+        held = len(rows) - len(bad)
+        print(f"\n{len(rows)} relation(s), {held} held, "
+              f"{sum(1 for r in rows if r['verdict'] == 'violated')} violated, "
+              f"{sum(1 for r in rows if r['verdict'] == 'error')} error  spec {digest}")
+    if not a.no_record:
+        RELATIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with RELATIONS_LOG.open("a") as fh:
+            fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                 "spec_sha256": digest, "version": RELATIONS_VERSION,
+                                 "rows": [{k: r[k] for k in ("id", "verdict", "detail")}
+                                          for r in rows]}) + "\n")
+    return 0 if all(r["verdict"] == "holds" for r in rows) else 1
+
+
+def _bench_digest(root: Path) -> str:
+    """Deterministic digest over a tree: sorted relative paths and their bytes."""
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*")):
+        if p.is_dir():
+            continue
+        h.update(p.relative_to(root).as_posix().encode() + b"\0")
+        h.update(hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def _git(*args: str) -> str:
+    try:
+        r = subprocess.run(["git", "-C", str(AGENT), *args], capture_output=True, text=True)
+        return r.stdout.strip()
+    except OSError:
+        return ""
+
+
+def bench_detect(a) -> int:
+    """The detector under test: one case directory -> a verdict. It reads only relations.json.
+
+    The case's label lives in the evaluator's truth table, never in the case, so a detector cannot
+    read the answer. Exit 0 always: a verdict is data, and an error is a verdict too.
+    """
+    if not a.case:
+        print("error: bench detect needs --case DIR", file=sys.stderr)
+        return 2
+    case = Path(a.case)
+    spec = case / "relations.json"
+    if not spec.is_file():
+        print(json.dumps({"case": case.name, "verdict": "error",
+                          "detail": f"no relations.json in {case}"}))
+        return 0
+    try:
+        doc = json.loads(spec.read_bytes())
+    except ValueError as e:
+        print(json.dumps({"case": case.name, "verdict": "error", "detail": f"bad JSON: {e}"}))
+        return 0
+    # Run in a disposable copy: a fault's relation may write into its own directory (that is how a
+    # read-only violation is observed), and the frozen case tree must not move when it is inspected.
+    prev = os.getcwd()
+    with tempfile.TemporaryDirectory(prefix="bench-det-") as td:
+        copy = Path(td) / case.name
+        shutil.copytree(case, copy)
+        try:
+            os.chdir(copy)
+            rows = [run_relation(r, a.timeout) for r in doc.get("relations") or []]
+        finally:
+            os.chdir(prev)
+    violated = [r for r in rows if r["verdict"] == "violated"]
+    errors = [r for r in rows if r["verdict"] == "error"]
+    verdict = "fault" if violated else ("error" if errors else "clean")
+    print(json.dumps({"case": case.name, "verdict": verdict,
+                      "violated": [r["id"] for r in violated],
+                      "errors": [r["id"] for r in errors],
+                      "detail": "; ".join(r["detail"] for r in violated + errors)[:600]}))
+    return 0
+
+
+SEALED_KEYS = ("evaluator_sha256", "cases_sha256", "truth_sha256")
+
+
+def bench_seal(a) -> int:
+    prereg = BENCH / "preregistration.json"
+    old: dict = {}
+    if prereg.exists():
+        if not a.force:
+            print(f"error: {prereg} already exists — a new seal invalidates the score it protects; "
+                  f"pass --force and say why in the commit", file=sys.stderr)
+            return 2
+        try:
+            old = json.loads(prereg.read_text())
+        except ValueError:
+            old = {}
+    evaluator = BENCH / "evaluator.py"
+    cases = BENCH / "cases"
+    truth = BENCH / "truth.json"
+    build = AGENT / "bin" / "pi-falsify"
+    for p in (evaluator, cases, truth, build):
+        if not p.exists():
+            print(f"error: missing {p}", file=sys.stderr)
+            return 2
+    rec = {
+        "version": "bench/1",
+        "sealed": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "evaluator_sha256": hashlib.sha256(evaluator.read_bytes()).hexdigest(),
+        "cases_sha256": _bench_digest(cases),
+        "truth_sha256": hashlib.sha256(truth.read_bytes()).hexdigest(),
+        "build_path": str(build),
+        "build_sha256": hashlib.sha256(build.read_bytes()).hexdigest(),
+        "git_head": _git("rev-parse", "HEAD"),
+        "git_dirty": bool(_git("status", "--porcelain")),
+        "pass_mark": {"detected": 27, "faults": 30, "false_positives": 5, "controls": 100},
+        "repeats": a.repeats or 3,
+        "protocol": "falsify-bench/README.md",
+    }
+    # The evaluator and the cases freeze at the first seal; only the build under test may move.
+    # Without this, the session that tunes the forge can teach the set to pass and re-seal, which is
+    # exactly the measurement the benchmark exists to prevent. A changed set is a NEW benchmark in a
+    # new directory, never a re-seal of this one.
+    moved = [k for k in SEALED_KEYS if old.get(k) and old[k] != rec[k]]
+    if moved:
+        for k in moved:
+            print(f"error: {k} moved since the seal ({str(old[k])[:16]} -> {rec[k][:16]})",
+                  file=sys.stderr)
+        print("error: the evaluator, the cases and the truth table are frozen at the first seal — "
+              "a changed set is a new benchmark under a new directory (bench/2), not a re-seal; "
+              "only the build may move", file=sys.stderr)
+        return 2
+    if old:
+        rec["reseals"] = old.get("reseals", []) + [{
+            k: old.get(k) for k in ("sealed", "evaluator_sha256", "cases_sha256",
+                                    "build_sha256", "git_head", "git_dirty")}]
+    prereg.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+    print(f"sealed {prereg}" + (f" (reseal {len(rec['reseals'])})" if old else ""))
+    print(f"  evaluator {rec['evaluator_sha256'][:16]}  cases {rec['cases_sha256'][:16]}  "
+          f"build {rec['build_sha256'][:16]}")
+    print(f"  git {rec['git_head'][:12]}{' (dirty)' if rec['git_dirty'] else ''}  "
+          f"repeats {rec['repeats']}  pass >=27/30 and <=5/100")
+    return 0
+
+
+def bench_run(a) -> int:
+    prereg = BENCH / "preregistration.json"
+    evaluator = BENCH / "evaluator.py"
+    if not prereg.is_file():
+        print(f"error: no pre-registration at {prereg}; run `pi-falsify bench seal` first",
+              file=sys.stderr)
+        return 2
+    cmd = [sys.executable, str(evaluator), "--prereg", str(prereg),
+           "--cases", str(BENCH / "cases"),
+           "--detector", f"{AGENT / 'bin' / 'pi-falsify'} bench detect"]
+    if a.repeats:
+        cmd += ["--repeats", str(a.repeats)]
+    if a.json:
+        cmd.append("--json")
+    return subprocess.run(cmd).returncode
+
+
+def bench_status(a) -> int:
+    runs = BENCH / "runs"
+    files = sorted(runs.glob("*.json")) if runs.is_dir() else []
+    scored = []
+    for f in files:
+        try:
+            d = json.loads(f.read_text())
+        except ValueError:
+            continue
+        if not d.get("calibration"):
+            scored.append((f, d))
+    if not scored:
+        print("no scored run yet")
+        return 0
+    last = scored[-1][1]
+    print(f"{last['verdict']}  {last['detected']}/{last['faults']} detected, "
+          f"{last['false_positives']}/{last['controls']} false positives, "
+          f"{last['errors']} errors, identical={last['identical']}")
+    print(f"  {last['ts']}  build {last['build_sha256'][:16]}  {scored[-1][0]}")
+    if a.json:
+        print(json.dumps(last, indent=1, sort_keys=True))
+    return 0
+
+
+def bench_calibrate(a) -> int:
+    evaluator = BENCH / "evaluator.py"
+    prereg = BENCH / "preregistration.json"
+    if not prereg.is_file():
+        print(f"error: no pre-registration at {prereg}", file=sys.stderr)
+        return 2
+    bad = 0
+    for stub in ("always-fault", "always-clean"):
+        r = subprocess.run([sys.executable, str(evaluator), "--prereg", str(prereg),
+                            "--cases", str(BENCH / "cases"), "--stub", stub,
+                            "--repeats", "1", "--record", str(BENCH / "runs" / "calibration")],
+                           capture_output=True, text=True)
+        lines = (r.stdout or r.stderr).strip().splitlines()
+        line = lines[-1] if lines else ""
+        ok = line.startswith("FAIL")
+        bad += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'} {stub}: {line}")
+    return 1 if bad else 0
+
+
+FALSIFIER = BENCH / "falsifier.json"
+
+
+def _falsifier(path=None) -> tuple[Path, dict]:
+    f = Path(path) if path else FALSIFIER
+    return f, json.loads(f.read_text())
+
+
+def falsifier_status(a) -> int:
+    """The pre-registered 8-week falsifier from #344: does any survivor become a real defect?
+
+    Exit 0 while the window is open and after one conversion, 3 once the deadline passes with none:
+    zero survivors converted is the loop closing as a failure of the forge's premise, not a quiet
+    renewal. Run on the `audit` row, so the clock is read on a cadence, not remembered.
+    """
+    f, doc = _falsifier(a.file)
+    started = dt.date.fromisoformat(doc["started"])
+    deadline = started + dt.timedelta(days=int(doc["days"]))
+    today = dt.date.today()
+    left = (deadline - today).days
+    confirmed = doc.get("confirmed") or []
+    if a.json:
+        print(json.dumps({**doc, "deadline": deadline.isoformat(), "days_left": left,
+                          "confirmed_n": len(confirmed), "source": str(f)}, indent=1,
+                         sort_keys=True))
+        return 0 if confirmed or left > 0 else 3
+    if confirmed:
+        print(f"KEPT   {len(confirmed)} survivor(s) converted to a confirmed defect "
+              f"within {doc['days']} days (deadline {deadline})")
+        for d in confirmed:
+            print(f"  {d['date']}  {d['survivor']} -> {d['defect']}  ({d['invariant']})")
+        return 0
+    if left > 0:
+        print(f"OPEN   {today}: 0 confirmed, {left} day(s) left of {doc['days']} "
+              f"(deadline {deadline}) — a survivor counts only if the suite still passes and a "
+              f"named invariant is violated")
+        return 0
+    print(f"FAILED {today}: 0 survivors converted to a confirmed defect in {doc['days']} days "
+          f"(deadline {deadline}); read on the `{doc['row']}` row — the forge's premise is unproven")
+    return 3
+
+
+def falsifier_prove(a) -> int:
+    """Record one survivor as a confirmed defect: suite green + a named invariant violated."""
+    f, doc = _falsifier(a.file)
+    if not a.survivor or not a.defect:
+        print("error: prove needs --survivor ID and --defect REF", file=sys.stderr)
+        return 2
+    if not a.invariant:
+        print("error: an equivalent mutant has no violated invariant; pass --invariant and say "
+              "which relation the survivor breaks (W2725449579)", file=sys.stderr)
+        return 2
+    confirmed = doc.setdefault("confirmed", [])
+    if any(d["survivor"] == a.survivor for d in confirmed):
+        print(f"error: {a.survivor} is already recorded", file=sys.stderr)
+        return 2
+    confirmed.append({"date": dt.date.today().isoformat(), "survivor": a.survivor,
+                      "defect": a.defect, "invariant": a.invariant})
+    f.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    print(f"recorded {a.survivor} -> {a.defect} in {f.name}; {len(confirmed)} confirmed")
+    return 0
+
+
+def bench(a) -> int:
+    return {"seal": bench_seal, "detect": bench_detect, "run": bench_run,
+            "status": bench_status, "calibrate": bench_calibrate,
+            "falsifier": falsifier_status, "prove": falsifier_prove}[a.action](a)
+
+
 def list_targets(a) -> int:
     rows = []
     for t in sorted((AGENT / "tests").glob("*.sh")):
@@ -1308,7 +1881,13 @@ def main(argv=None) -> int:
                    help="execution order for the mutant set; it never enters the fault-set id")
     p.add_argument("--limit", type=int, default=0,
                    help="execute only the first N mutants AFTER ordering")
-    p.add_argument("--timeout", type=float, default=15.0)
+    p.add_argument("--timeout", type=float, default=15.0,
+                   help="wall-clock cap for ONE suite run")
+    p.add_argument("--budget", type=float, default=0.0,
+                   help="wall-clock cap for the WHOLE scan; it stops before a run that cannot "
+                        "fit and marks the row truncated (0 = unbounded)")
+    p.add_argument("--sandbox", action="store_true",
+                   help="run each mutant suite under bin/pi-sandbox (no host home, no network)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=scan)
 
@@ -1345,6 +1924,26 @@ def main(argv=None) -> int:
     p.add_argument("--file", required=True)
     p.add_argument("--write", action="store_true")
     p.set_defaults(func=migrate)
+    p = sub.add_parser("relations", help="check declared metamorphic relations on a production tool")
+    p.add_argument("--spec", help="relation spec (default ~/.pi/agent/falsify-relations.json)")
+    p.add_argument("--only", help="run one relation by id")
+    p.add_argument("--timeout", type=float, default=60.0, help="cap for ONE run")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-record", action="store_true", help="do not append to relations.jsonl")
+    p.set_defaults(func=relations)
+    p = sub.add_parser("bench", help="the frozen 30-scenario benchmark (seal/detect/run/status)")
+    p.add_argument("action", choices=["seal", "detect", "run", "status", "calibrate",
+                                      "falsifier", "prove"])
+    p.add_argument("--file", help="for falsifier/prove: the register (default falsify-bench/falsifier.json)")
+    p.add_argument("--survivor", help="for prove: the survivor id from `pi-falsify log`")
+    p.add_argument("--defect", help="for prove: the confirmed defect (bug id, INC-NN, or a path)")
+    p.add_argument("--invariant", help="for prove: the named relation/invariant the survivor violates")
+    p.add_argument("--case", help="for detect: the case directory")
+    p.add_argument("--force", action="store_true", help="for seal: replace an existing seal")
+    p.add_argument("--repeats", type=int, default=0)
+    p.add_argument("--timeout", type=float, default=60.0, help="cap for ONE relation run")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=bench)
     p = sub.add_parser("list-targets", help="targets that have a tests/<name>.sh")
     p.set_defaults(func=list_targets)
     p = sub.add_parser("selftest", help="exercise the forge in a temp tree")

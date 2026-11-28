@@ -9,7 +9,11 @@ Rules (all traceable to the research digest):
   noise alone (2610.04433);
 - any task that regressed => REJECT regardless of the total (no silent trade);
 - otherwise accept only if the candidate wins by at least min_delta tasks (default 2), else HOLD.
-Exit code: 0 accept, 2 hold, 3 reject, 1 usage/void.
+- a promotion always ran the tamper audit. `--skip-audit` (with `--diagnose`) may inspect a pair,
+  but an ACCEPT there prints DIAGNOSTIC and exits 4, never the promotion code 0.
+
+Exit code: 0 accept (audited), 2 hold, 3 reject, 4 diagnostic accept (not a promotion),
+1 usage/void.
 """
 import argparse
 import hashlib
@@ -40,6 +44,19 @@ def model_ident(d):
     if any(p for p in parts):
         return "|".join("" if p is None else str(p) for p in parts)
     return (d.get("model") or "").strip()
+
+
+def model_identities(d):
+    """Every distinct resolved identity the run recorded. run.py writes one entry per
+    (provider, model) seen across its tasks, so more than one means the run itself changed
+    models mid-run: its score is a mixture, and the single identity it also records is only
+    the first of them (roadmap finding 1.4.3)."""
+    ids = d.get("model_identities")
+    if ids is None:
+        return []
+    if not isinstance(ids, list):
+        return ["<malformed>"]
+    return sorted({str(x) for x in ids if x not in (None, "")})
 
 
 def main():
@@ -119,6 +136,19 @@ def main():
     if b.get("policy_sha") != c.get("policy_sha"):
         print("VOID: different policy_sha — gate thresholds changed between runs, re-measure both")
         return 1
+    # A run that swapped models between tasks is not one measurement: the top-level identity
+    # only names the first model seen, so a drifted run could otherwise pass the equality check
+    # below and be promoted (roadmap finding 1.4.3).
+    for name, d in (("base", b), ("cand", c)):
+        ids = model_identities(d)
+        if ids == ["<malformed>"]:
+            print(f"VOID: {name} model_identities {d.get('model_identities')!r} is not a list — "
+                  f"the run's model provenance cannot be read")
+            return 1
+        if len(ids) > 1:
+            print(f"VOID: {name} run drifted models mid-run ({', '.join(ids)}) — its score is a "
+                  f"mixture, not one model's; rerun on a single provider/model")
+            return 1
     # Provenance of the model itself: a harness change credited to a stronger model is not a
     # harness improvement, and two unknown identities do not prove the same model ran.
     ib, ic = model_ident(b), model_ident(c)
@@ -235,6 +265,11 @@ def main():
             frac = 1 - tc / tb
             print(f"cost: out-tokens {tb} -> {tc} (-{frac:.1%})  wall {b.get('wall_s')}s -> {c.get('wall_s')}s")
             if frac >= a.cost_win_frac:
+                if a.skip_audit:
+                    print(f"DIAGNOSTIC ACCEPT_COST: equal pass, {frac:.0%} fewer output tokens "
+                          f"(threshold {a.cost_win_frac:.0%}) — the tamper audit did not run, so "
+                          f"this is not a promotion")
+                    return 4
                 print(f"ACCEPT_COST: equal pass, {frac:.0%} fewer output tokens "
                       f"(threshold {a.cost_win_frac:.0%}) — measure again next cycle before trusting it")
                 return 0
@@ -246,6 +281,10 @@ def main():
               f"suite (agenda #112) before promoting.")
         return 2
     if delta >= a.min_delta:
+        if a.skip_audit:
+            print(f"DIAGNOSTIC ACCEPT: {delta:+d} tasks, no regression — the tamper audit did not "
+                  f"run, so this is not a promotion")
+            return 4
         print(f"ACCEPT: {delta:+d} tasks, no regression — archive the arm and record the decision")
         return 0
     print(f"HOLD: delta {delta:+d} below min-delta {a.min_delta}")

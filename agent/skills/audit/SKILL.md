@@ -24,6 +24,20 @@ Distinct from the neighbours, deliberately:
 cd ~/.pi/agent
 skills/audit/scripts/window.py scan --record        # 1. evidence (≈5 s, or 70 s without --fast)
 skills/audit/scripts/window.py selftest             # 0.1 s: the pack's own 27 boundary cases
+bin/pi-falsify bench falsifier                     # 8-week falsifier: is any survivor a real defect?
+```
+
+**The falsifier rides here, and it is a failure when it reads FAILED.** `falsify-bench/falsifier.json`
+was pre-registered on 2026-11-26 (task #424): one survivor must become a confirmed defect in 56 days
+(deadline 2027-01-21) or the forge's premise — "a survivor is a blind spot worth inspecting" — is
+closed as unproven, not quietly renewed. Exit 0 = open or kept, 3 = the window closed with zero
+conversions. A counted defect has the target's suite still green on the survivor **and** a named
+invariant violated; an equivalent mutant does not count (`W2725449579`). Record it where the next run
+reads it, then on the row:
+
+```bash
+bin/pi-falsify bench prove --survivor <id> --defect <bug#|INC-NN> --invariant '<the relation it breaks>'
+bin/pi-agenda touch audit --notes "$(bin/pi-falsify bench falsifier | head -1)"
 ```
 
 `selftest` is not decoration: the pack shipped with 24 defects a two-tester panel found in the first
@@ -96,6 +110,9 @@ skills/audit/scripts/window.py score      # yield, repeats, and the two rules be
   injection, so the rule is *exercise or delete*, not *keep for later*.
 - **A selftest is a hypothesis until mutated.** Break the fix in a copy and watch the case go red;
   if it stays green, the case is decoration (2026-11-16: one of 27 did exactly that).
+- **A pre-registered falsifier is not renewed by silence.** The audit reads
+  `bin/pi-falsify bench falsifier` before the debate: an open window with days left is state, a
+  FAILED one changes what this audit works on (the forge's premise, not another finding).
 - **Amend this file.** When a run teaches something the next run must know (a new suspect class, a
   threshold that was wrong), add it here or to the pack — a lesson that lives only in a memory row
   does not change behaviour.

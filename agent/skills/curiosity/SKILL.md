@@ -66,6 +66,12 @@ residual unknowns down as open questions instead of chasing them.
   problem?" It is the antidote to pure gap-closing.
 - **Record while the gap is open.** Answers found in a curious state are encoded better (Gruber
   2014); the agent analogue is writing them to `mem`/journal immediately, not later.
+- **Falsify the instrument before calibrating it.** When a number gates your own output, the metric
+  is a legitimate question and often the cheapest one. 2026-11-23: E1 planned 20 episodes to
+  calibrate scores that a 1.1-second check showed were gating on prose — `relevance ≥ 0.35` passed
+  2/7 real solutions and 0/6 junk items, and correlated r = −0.91 with the originality axis it was
+  paired with (`research/creative-days/2026-11-23/`). Twenty episodes would have measured the noise
+  floor of a broken ruler. Put that check in the interest slot and log it as a question.
 
 ## Metrics (computed by `bin/pi-mind`, defined in the research doc §3)
 
@@ -82,8 +88,9 @@ Read rolling windows (last 10), never one episode. Targets are provisional until
 
 ## Practice and the standing loop
 
-Fire this skill at: task start, before reporting a claim, after a surprise, when stuck, and when
-tempted to ask the user something a command could answer. Log the episode even when it is small;
+Fire this skill at: task start, before reporting a claim, after a surprise, when stuck, when
+tempted to ask the user something a command could answer, and whenever a score of your own work
+is about to decide something (that score is the first thing to be curious about). Log the episode even when it is small;
 the journal is the only thing that can show improvement.
 
 Weekly (the `pi-mind.timer` writes the report; a FAIL in `bin/pi-review` outranks new work):

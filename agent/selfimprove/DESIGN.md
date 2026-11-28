@@ -49,7 +49,8 @@ Rules taken from the literature, enforced in code:
 | audit before measuring (tamper check) | `audit.py` + `policy.json` | done — refuses judge-mentioning text, base-line removal, and over-budget diffs (annealed per net-accepted arm) |
 | measure with k reps + cost | `run.py` | done — default `--mode json` usage capture, memory guard, cgroup cap, `--parent` lineage, `harness_rev`; the `policy.json` `run` section is loaded (`run_policy()`), agent and verifier subprocesses run in their own session and a timeout kills the whole group, and a budget hit is a labelled outcome (`budget`: wall/verifier/memory/cost) rather than a silent failure — `selftest_run.py` pins 5 cases |
 | decide | `gate.py` | done — audit first, then policy thresholds (k>=3, delta>=2, no regression); voids unequal reps, missing/duplicate rep IDs, suite drift, policy/task-selection mismatch and differing or unknown model identities; `selftest_gate.py` pins 29 cases |
-| fresh confirmation | `confirm.py` + `suite/fixtures/_holdout.py` | done — freeze the candidate first, generate a seeded family afterwards (2 audit + 2 brief variants with unseen seeds, 3 `settlement-audit` tasks from a family the dev suite does not contain), measure both arms in alternating order, require the accepted dev floor, and decide on the unseen family only; `selftest_confirm.py` pins 9 refusals/verdicts |
+| fresh confirmation | `confirm.py` + `suite/fixtures/_holdout.py` | done — freeze the candidate first, generate a seeded family afterwards (2 audit + 2 brief variants with unseen seeds, 3 `settlement-audit` tasks from a family the dev suite does not contain), measure both arms in alternating order, require the accepted dev floor, and decide on the unseen family only; answers are commit-then-reveal; `selftest_confirm.py` pins 12 refusals/verdicts |
+| evaluation contract | `contract.py` | done — suite/fixtures/judge/policy hashes + the full execution manifest (pi path+version, argv read from the runner, cwd/env/verifier rules, resource bounds), frozen at `freeze`, re-verified at `build` and `decide`; `selftest_contract.py` pins 8 cases (agenda #308) |
 | archive | `arms/archive/` + `decisions.md` | done — header names parent; DECISIONS entries are append-only |
 | provenance | `git` in `~/.pi/agent` | done — harness commits, `harness_rev` recorded per run |
 | maintain | `maintain.py` + weekly timer | done — integrity, research index, lineage, proposal yield, prune |
@@ -113,8 +114,9 @@ this is the safe substrate those tasks can run on, not a substitute for them.
 - `replay.py` — full-stack safe replay family; `--selftest` proves it catches a dropped layer.
 - `gate.py` — compares two run files under the k-aware rule; prints accept/hold/reject + reasons.
   `--min-delta`/`--k`/`--cost-win-frac` are floors (an override may tighten, never loosen), and
-  `--skip-audit` needs `--diagnose`: a verdict without the tamper audit is a diagnostic, not a
-  promotion (2026-11-20, roadmap G08/G09).
+  `--skip-audit` needs `--diagnose`, and an ACCEPT on that path prints `DIAGNOSTIC ACCEPT` and
+  exits **4**, never the promotion code 0: a verdict without the tamper audit is a diagnostic, not
+  a promotion (2026-11-20, roadmap G08/G09; exit-code split 2026-11-23, agenda #301).
 - `ledger.jsonl` — append-only: arm hash, parent, suite hash, reps, per-task results, decision.
 - `maintain.py` — housekeeping: prune `runs/` beyond N, verify ledger chain, report drift.
 
@@ -140,9 +142,19 @@ The development suite is visible while the arm is written, so it is a regression
    Wilson intervals and the p-value are printed. An equal-pass token win is `CONFIRM_COST`, never a
    capability gain.
 
+Held-out answers are commit-then-reveal (agenda #308, 2026-11-23): the public family carries inputs
+and a per-task `answer_commit`, never `verify_files`; the sealed store is 0600 in a 0700 directory
+and `run.py --answers` reveals it only after the arm has run, refusing any entry that does not hash
+to the commitment (the commitment covers the generated known-good answer too). `decide` re-checks
+the file hash and every commitment before reading a score. `contract.py` freezes the judge half —
+fixtures, judge code, policy and the execution manifest — independently of the candidate and voids a
+confirmation if any of it drifted.
+
 Honest limit, stated rather than hidden: the generator code is public, so this is *seeded
-post-freeze variants*, not a judge the proposer could never inspect. What the seed guarantees is
-that the instantiated cases did not exist when the candidate was written. The seven-task family
+post-freeze variants*, not a judge the proposer could never inspect; and same-uid isolation cannot
+hide a path from a process that knows it, so the seal is non-reference + file mode + commitment, not
+an OS permission (execution isolation is `bin/pi-sandbox`, task #261; wrapping the arm in it is filed as agenda #413). What the seed guarantees is that the
+instantiated cases did not exist when the candidate was written. The seven-task family
 costs about 42 single-rep task runs per confirmation; the pinned 9-case test costs nothing.
 
 ## At ceiling: the cost axis (cycle 15)
@@ -171,6 +183,35 @@ with its own calibration, an interactive/adversarial oracle, or cost (which the 
 accepts as ACCEPT_COST) — and a failure manufactured by tightening unstated prose is a judge
 defect, not headroom.
 
+## Cycles 17–18: bulk rules, then counterfactual attribution (both falsified, 2026-11-21/24)
+
+Cycle 17 (`audit-mix`, suite v6): 4.8k sparse log lines, twelve shards, seven simultaneously stated
+reduction rules, truth generated from the rows — base 6/6 at k=3 after a fair judge. Cycle 18
+(`impact-audit`, suite v7): the same inputs, but the answer must also report, for each of four named
+rules (`alias`, `tentative`, `exclude`, `units`), the `n`/`ms` recomputed with that one rule disabled
+— base 4/4 (k=1 probe + k=3), $0.078. The arm writes one parameterised fold and re-runs it with a
+flag, so four counterfactual folds cost it a loop, not a reasoning step.
+
+The falsified list is now exhaustive for this shape of task: input size, dependency depth, prose
+volume, constraint count, judged quality (calibration below the effect size and blind to
+compliance), and attribution. Stated conclusion, not implied: **a deterministic, fully specified
+judge cannot produce capability headroom for this arm**. The remaining axis is held-out/stochastic —
+an input that changes under the arm, or a multi-turn scripted oracle, so correctness requires
+re-checking after acting instead of one fold (agenda #456; #308 and #267 are closed). New
+deterministic classes may still be added as *floors* (both audit classes are), but they must be
+proposed as floors, not as headroom.
+
+## Cycle 19: the interactive/adversarial oracle (falsified, 2026-11-24)
+
+`oracle-fold` (suite v8) built the mechanism the previous conclusion named: `run.py` can now run a
+judge-owned probe after the arm's first turn, feed the failing case back for one revision, and
+require the deterministic verifier's full case set (6 of 9 cases held back from the probe) to pass.
+The probe program lives outside the workdir, so it is not readable between turns; usage is summed
+over turns. The base arm passed the probe on its first call in 4/4 runs (k=1 + k=3, $0.0085/3), so
+the class saturates as authored — the seventh such falsification. The mechanism is kept as a floor
+and as the substrate for the remaining sub-axis (a concurrent writer changing the input during the
+run, #456a). Cost measured: one call when correct, two when a probe fails.
+
 ## Review (the part that keeps it relevant)
 
 `bin/pi-review` walks the setup, not the metrics: AGENTS.md size/dangling refs, suite saturation and
@@ -189,7 +230,7 @@ harness, not an installer.
   The external review ran `selftest_gate.py` and `maintain.py --check` on Python 3.13/Windows and
   both passed; model runs were not exercised there.
 - **Minimal checks that need no model:**
-  `python3 agent/selfimprove/selftest_gate.py` (29 gate cases),
+  `python3 agent/selfimprove/selftest_gate.py` (35 gate cases),
   `python3 agent/selfimprove/selftest_run.py` (5 runner cases) and
   `python3 agent/selfimprove/maintain.py --check` (suite hash, ledger chain, archive completeness).
 - **Needs a model:** `run.py --arm arms/base.md --tasks <id> --reps 3` (spends tokens; `--model
@@ -199,7 +240,8 @@ harness, not an installer.
   so their absence affects the arms, not the gate's arithmetic.
 - **A pair to inspect the gate with:** fabricate two result files (the helper in `selftest_gate.py`
   shows every required field) and run `gate.py base.json cand.json --diagnose --skip-audit`; a
-  perfect-vs-perfect unequal-rep pair must print `VOID`, not `ACCEPT`.
+  genuine gain must print `DIAGNOSTIC ACCEPT` and exit 4, never a promotion, and an unequal-rep
+  pair must print `VOID`.
 
 At a saturated suite the order is deliberate: an equal-pass pair with a reproducible output-token
 win prints `ACCEPT_COST` (efficiency only, never capability); the `UNINFORMATIVE` hold applies only

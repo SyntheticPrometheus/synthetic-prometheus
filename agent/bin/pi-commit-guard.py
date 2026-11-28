@@ -8,8 +8,9 @@ be committed. This runs at the earliest point instead: `git commit` via .git/hoo
   pi-commit-guard            scan `git diff --cached` (added lines only), exit 1 on a hit
   pi-commit-guard --install  write the pre-commit hook (idempotent)
 
-Also refuses: merge-conflict markers in any staged file, and a staged `vendor/` tree that
-`bin/pi-skills verify` rejects. Guard for the 2026-11-14 incident in which a parallel session's
+Also refuses: merge-conflict markers in any staged file, a staged `vendor/` tree that
+`bin/pi-skills verify` rejects, and a commit that changes the file set under `bin/`, `skills/`,
+`agents/`, `prompts/`, `extensions/` or `research/` while leaving `MAP.md` stale (INC-62). Guard for the 2026-11-14 incident in which a parallel session's
 `git add -A` committed another session's half-finished skill edits and a protocol draft.
 
 Shapes are imported from bin/pi-publish (SECRETS), so there is one list, not two.
@@ -116,6 +117,29 @@ def content_problems(paths):
     return problems
 
 
+# The map enumerates *file sets* (bin/skills/agents/prompts/extensions/research), so a commit that
+# adds or removes one of those files makes MAP.md stale — and only `pi-preflight` noticed, a week
+# later, as a red weekly review (2026-11-23: bin/pi-swarm landed in 2d141c0 without regenerating
+# MAP.md, so `pi-map --check` failed and the review job failed with it). The commit is the earliest
+# point where the author still knows the file set changed, so the guard runs here. Cost measured
+# 1.7 s, and only when a structural path is staged.
+STRUCTURAL = ("bin/", "skills/", "agents/", "prompts/", "extensions/", "research/")
+
+def map_problems(paths):
+    if not any(p.startswith(STRUCTURAL) for p in paths):
+        return []
+    tool = AGENT / "bin" / "pi-map"
+    if not tool.exists():
+        return []
+    r = subprocess.run([str(tool), "--check"], cwd=str(AGENT), capture_output=True, text=True,
+                       timeout=120)
+    if r.returncode == 0:
+        return []
+    line = next((l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l or "stale" in l),
+                "pi-map --check failed")
+    return [f"MAP.md is stale ({line.strip()[:90]}) — run bin/pi-map --write and stage MAP.md"]
+
+
 def claims(root: Path):
     """Refuse when a staged path is owned by another live session, or edited by one right now.
 
@@ -150,6 +174,7 @@ def main():
     root = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                                text=True).stdout.strip() or str(AGENT))
     problems.extend(claims(root))
+    problems.extend(map_problems(staged_files()))
     for path, line in pairs:
         if any(path == f or path.startswith(f) for f in FORBIDDEN):
             problems.append(f"{path}: path is never committable (see .gitignore)")
@@ -167,6 +192,8 @@ def main():
             hints.append("move the value into pi-secret and unstage the file")
         if any("conflict markers" in p for p in problems):
             hints.append("resolve the markers (pi-skills resolve) or unstage the file")
+        if any("MAP.md is stale" in p for p in problems):
+            hints.append("run bin/pi-map --write, then stage MAP.md in the same commit")
         if any("pi-skills verify" in p for p in problems):
             hints.append("run bin/pi-skills verify, register the edit in upstream/LOCAL-CHANGES.md")
         if any("REFUSED" in p or "owns" in p for p in problems):

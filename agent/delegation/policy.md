@@ -1,4 +1,4 @@
-# Delegation policy (v3.3, 2026-11-15)
+# Delegation policy (v4.4, 2026-11-28)
 
 How this agent decides *whether*, *what*, *to whom* and *in what order* to delegate. The prose is
 the hypothesis; `delegation/ledger.jsonl` and `pi-delegate flow` are the evidence. Change a rule only
@@ -35,6 +35,94 @@ never for role-play. Output tokens are the expensive ones; children return folds
 **Shell-first:** if `rg`/`awk`/`jq` answers it (counts, sums, greps, joins), delegate nothing. A
 30-shard aggregate was solved solo in 5–7 s; an arm told to delegate it dispatched nothing and ran
 slower. Counting is not a reading problem.
+
+### 1a. Measured agent defaults (v4, 2026-11-24) — the cell picks the agent, the floor decides whether
+
+These three cells are no longer hypotheses: the ledger has ≥3 verified samples and no failure, so
+`pi-delegate report` proposes KEEP for each and the cue table below is what the decider implements.
+
+| cue | default agent | cell (ledger, 2026-11-24, 30 d window) | then |
+|---|---|---|---|
+| `patch` — a named, checkable change | `worker` | **20/20 verified**, 21 dispatches, ~1,994 out-tok/dispatch, $0.0600 total | `verifier` on the acceptance command |
+| `breaking` — fuzz / break / falsify / edge cases | `tester` | **4/4 verified**, 8 dispatches (4 unverified) | fixes come back as `worker`; the panel's checker is separate |
+| `breaking`+`verify` — falsify a change that shipped | `tester` | **3/3 verified**, 7 dispatches (3 expired) | not `verifier`: the job is to make the claim false, not to re-read the author's own summary |
+| `verify` — confirm a claim, re-run a command | `verifier` | 0/10 verified — **MEASURE** | the independence default is unmeasured; keep it, and close the rows |
+| `recon` / `understand` | `scout` | — | `worker/understand` (3/3) is a candidate, not promoted |
+
+Two rules keep this from becoming a licence to dispatch:
+
+1. **Promotion names the agent, not the decision.** §2's ≥10× floor still decides *whether*. The
+   patch cell is the cheapest on the ledger, but 13 of its 14 single-file rows were narrow edits
+   that v2 measured at 9.6× the solo wall time — the decider still answers SOLO for those, by
+   design, and the ledger agreed on capability, not on cost.
+2. **A disagreement is printed, not averaged.** `pi-delegate report --agreement` runs the decider
+   over the task text of every verified dispatch and reports where the cue table and the practice
+   disagree (12/34 to cue-routed agents, 35%, 2026-11-24; `worker/understand` → `scout` is the
+   largest open gap). It is a consistency metric: the posterior still decides KEEP/DROP.
+
+## 1b. Swarms: a bounded handoff loop, never an open one (measured 2026-11-23)
+
+An "open swarm" as `openai/swarm` defines it is two primitives — an `Agent` and a *handoff* (a tool
+that returns the next Agent) — over a stateless `run()` loop whose only shared state is the message
+list, with `max_turns` defaulting to infinity. The primitives are cheap; the missing bounds are the
+whole risk. `bin/pi-swarm` is the only sanctioned handoff path:
+
+```bash
+bin/pi-swarm --task "<slice>" --roster scout,worker,verifier,integrator --max-turns 4
+```
+
+Rules it enforces, and why each is a number rather than a taste:
+
+1. **Declared roster only.** A handoff target outside `--roster` exits 2 (`stop=drift`); pre-declared
+   disjoint scopes lifted clean integration 1/9 → 9/9 (2610.07261), and the roster is the same
+   declaration for a conversation.
+2. **Hard turn cap (default 4).** The cap hit while an agent still hands off exits 2 (`stop=cap`) —
+   the runner task, not the parent, killed the loop. Injected memory cost is linear in depth, 0 at
+   depth 1 → 27.6% at depth 6 (2609.23790).
+3. **One dispatch per turn, read-only turns.** No shared mutable workspace *inside a swarm turn*, no
+   agent creating agents: full-execution delegated harm rose 30.6% → 77.6% (2609.27900) and
+   `CONCURRENCY.md` already owns the one-writer rule. Artifacts cross a swarm only as a workspace
+   path (§1b.1), never as a file written by the turn itself.
+4. **The close is a claim, not a verdict.** `stop=closed` means "this agent stopped handing off";
+   the parent re-runs the acceptance check, because orchestrators followed a risky subagent answer
+   despite contradicting evidence in 72.0% of cases (2609.32635).
+5. **Typed edge, prose inside.** `HANDOFF: <name>` is ~12 tokens; natural-language coordination ate
+   40–60% of the budget and a typed router gained +12.7 pp (2608.25277). The body stays prose so a
+   task the graph does not fit keeps its escape hatch.
+
+Use it when the *next reader* changes with the work (a scout's fold needs a verifier, not a
+worker); use `subagent`/`pi-delegate run` otherwise — one hop is cheaper than a loop. Every turn
+lands in `delegation/ledger.jsonl` because the default runner is `pi-delegate run`. Research:
+`research/rr/open-swarms-how-to-use-them.md`.
+
+### 1b.1 A shared mutable workspace is supervised or it does not exist (2026-11-23)
+
+Parallel subagents on one task need somewhere for their slice to land, or every artifact
+round-trips through the parent's context (injected memory is linear in depth: 27.6% at depth 6,
+2609.23790). `bin/pi-workspace` is that place, and its three properties are what make it supervision
+rather than an open bus — the same distinction the swarm digest drew when it removed one:
+
+```bash
+bin/pi-workspace new slice --agents scout,worker --ttl 900   # the supervisor names the roster
+bin/pi-workspace put slice notes/x.md --agent scout --file x.md
+bin/pi-workspace check slice && bin/pi-workspace close slice # seal only a clean tree -> SUMMARY.md
+```
+
+1. **A lease per path, not a convention.** A second writer exits 3; the holder is named and the lease
+   age is printed. This is `CONCURRENCY.md`'s one-writer rule at agent granularity, because a
+   subagent inherits its parent's session lease and would otherwise clobber a sibling silently.
+2. **Every write is recorded and re-checked.** `put` stores sha256 + rev + agent; `check` re-reads
+   the disk, so a plain redirect that bypasses the tool is `tampered:` (exit 1), not a silent
+   overwrite. A stale lease is *reported*, never stolen: takeover needs `--takeover`, which logs it.
+3. **No execution verb.** The only verbs are put/get/own/release/note/check/close. The measured harm
+   in 2609.27900 was full execution rights (30.6% → 77.6%), and privilege width is the management
+   bottleneck (2606.31174, 41 scenarios) — so the grant here is storage, never a shell.
+
+`close` refuses a dirty workspace and writes `SUMMARY.md` only from a clean check; the supervisor
+(the session that ran `new`) reads that file instead of the transcript. Workspaces live under
+`~/.pi/agent/workspace/` (state, git-ignored) so one is never committed or published. Pins:
+`tests/pi-workspace.sh` (12 cases, incl. 24 concurrent writers and 12 racers on one path). Research:
+`research/rr/shared-mutable-workspace-for-subagents.md`.
 
 ## 1c. Routing signals: Inkling decides the route, the regex is the fallback, Laya advises (measured)
 
@@ -171,9 +259,51 @@ Rules:
    on a 3-line change is theatre.
 
 `pi-delegate panel --target <path> --risk "<what breaks expensively>"` prints the ready dispatch
-set. Routing note: `tester` is a new regex route (`breaking` cue) and is **unmeasured**; it is
-behind `worker` in the order so patch tasks keep routing to `worker`. It enters the Laya decider
-only after ≥5 labelled cases per lens and a held-out win (§1c).
+set. Routing note (measured, v4): `tester` is the default for the `breaking` cue and for a
+`breaking`+`verify` task, and it is **no longer behind `worker`** — an execution cue and a break-it
+cue are different jobs, so `worker` still wins when both appear in one task (patch work that also
+asks for bugs). It is **not** the default for a plain `verify` (claim confirmation): there the
+independence rule needs an agent that did not author the claim, which stays `verifier` until its
+cell has ≥3 verified samples. Evidence: 4/4 `breaking`, 3/3 `breaking`+`verify`, $0.2109 and 211k
+out-tokens across 18 tester dispatches in the 30 d window (2026-11-24). The prompt gap v4 closed:
+`falsify`/`prove X wrong` matched no cue, so two dispatches a tester had already verified were
+routed to SOLO or `verifier` (the two flips in the agreement run above).
+
+## 1f. A worker that needs a model key runs behind a credential gateway (task #393)
+
+`pi-sandbox` isolates arbitrary code, but a Pi worker is not arbitrary code: it needs the model
+API. Copying `~/.pi/agent/auth.json` into the wall would put a long-lived key in the same mount
+namespace as every command the worker runs. The credential therefore stays host-side, in the same
+place Anthropic's sandbox proxy keeps it: the sandbox agent dir has **no credential**, Pi sends a
+placeholder key to an `http://127.0.0.1:3128` baseUrl, the relay carries that to the host proxy,
+and the proxy terminates TLS to the real API and adds `Authorization: Bearer <key>` there.
+
+```bash
+bin/pi-delegate run --agent worker --sandbox --task "..."
+```
+
+- The agent dir is seeded with `settings.json` + `models.json` only; `models.json` redirects the
+  provider's `baseUrl` at the relay. `PI_CODING_AGENT_DIR` points there.
+- `--upstream HOST[:PORT]` is the only reachable origin; a CONNECT to it is refused (a tunnel
+  cannot be given a header), and proxy-form requests may name only that origin.
+- Before dispatch, `pi-delegate` runs a **credential probe**: host `auth.json` absent, sandbox
+  agent dir starts without one, `PI_SANDBOX_INJECT_TOKEN` absent from `env`, and the API-key
+  variable is the placeholder. A failed probe refuses the dispatch; the row records
+  `sandbox_probe: held`. Pi materialises an empty `auth.json` (`{}`, 2 bytes) on first credential
+  read — it holds no key, and anything larger fails the dispatch as a leak.
+- The mounted `--cwd` is rw, so a cwd that contains the agent store (running from `$HOME` or
+  `~/.pi/agent` itself) would put the host key back inside the wall. The probe refuses that with
+  `check 1: the host auth.json is inside the wall` and tells you to run from a project dir; it does
+  not auto-narrow the mount.
+- Scope today: static `api_key` providers (OpenRouter); OAuth credentials and local model rails are
+  refused with a message rather than silently routed. Extra egress is not granted: the gateway is
+  the only host the worker can reach.
+
+Evidence: `tests/pi-sandbox.sh` (header replacement, token absent from env, CONNECT refused) and
+`tests/pi-delegate.sh` (a fake TLS model origin receives the injected key while the sandbox store
+holds only `{}`, and a cwd holding the agent store is refused by name). A real dispatch completed
+on 2026-11-24 at $0.00027/3.2 s, and again on 2026-11-25 from `/tmp/sb393-real` at $0.00031/6.1 s,
+both with `sandbox_probe: held` and `sandbox_auth_bytes: 2`.
 
 ## 2. Measured thresholds (this host, k=3, selfimprove/runs 2026-11-14)
 
@@ -265,6 +395,13 @@ can be seen, and it is closed when the work is done.
 - **Close is the default.** The terminal exits when its command exits; a tmux session dies when the
   command exits. `--keep` is an explicit exception and must be named in the report, with the reason
   the window outlives the task.
+- **A window's verdict comes from its task, not its scrollback.** A text-resume window
+  (`window:text-N`) has no output a parent can check: `pi-text` calls `pi-delegate reconcile`, which
+  writes pass when task #N is done, fail when #N was dropped or a newer window superseded it, and
+  leaves an open task's newest window alone (it is not yet decidable). A manual `pi-term` window is
+  judged by this protocol (did it deliver? cite the `pi-shot`/`win-log.jsonl` row), and is never
+  counted as an unverified dispatch: `pi-delegate backlog` counts dispatches only, because a window
+  has no artefact a parent can inspect after it closes.
 - **Explicit close** with `pi-term --close <id|title|session>` when the work is done but the chat is
   idle; `pi-term --reap` closes registered targets whose work is gone or older than the 12 h TTL
   (`--ttl`), plus `pi-*` tmux sessions whose pane is no longer pi. The 6 h agenda row `window-reap`
@@ -302,9 +439,16 @@ cut cost 94.2% while raising success).
 
 1. Every dispatch appends a ledger row (extension and `pi-delegate run` alike).
 2. The parent records the real outcome: `pi-delegate verdict pass|fail --sha ... --note ...`.
-   `expire` closes rows nobody checked; an unverified cell is reported as MEASURE, never success.
+   A text-resume window (`window:text-N`) is judged from task #N's own fate by
+   `pi-delegate reconcile`, not by a parent reading a terminal; a manual window is judged by §6b.
+   `pi-delegate backlog` reports the rows nobody judged without mutating the ledger, counts
+   dispatches as actionable and windows separately, and the weekly `delegation-backlog` row runs
+   it and opens one task while an actionable dispatch is open. `expire` is a manual decision
+   that erases the evidence and needs `--force`; an unverified cell is reported as MEASURE, never
+   success.
 3. Weekly: `pi-delegate flow` (throughput, cycle time, first-pass yield, rework, cost per verified
-   pass) and `pi-delegate report` (per agent×bucket posterior, KEEP/DROP/MEASURE).
+   pass) and `pi-delegate report` (per agent×bucket posterior, KEEP/DROP/MEASURE), plus
+   `report --agreement` when a cue default was promoted (policy §1a).
 4. A proposal is a hypothesis: A/B it through `selfimprove/run.py` + `gate.py` (k≥3) before it
    becomes a rule here.
 5. A recipe that keeps passing is **promoted to code** (script/skill), not re-delegated
@@ -312,14 +456,87 @@ cut cost 94.2% while raising success).
 6. Every closed cycle writes `mem pdsa` (Plan/Do/Study/Act) and, if durable, a `mem add`.
 
 Cadence: `delegation-retro` on the agenda (weekly); the `flow` JSON is the Study artefact.
+`delegation-backlog` (weekly, exec) reports the unverified rows between retros and files one
+task while the count is non-zero.
 
 ## 10. Changelog
 
+- **v4.4 (2026-11-28, task #484)** — the window verdict path. Measured: 58 of the 65 window rows
+  in the ledger were `window:text-<id>` (39 of them #427 alone), only the retry guard judged any,
+  and the newest window per task sat in a backlog no session could honestly close. Decision: a
+  text window is judged by its task's outcome — `pi-delegate reconcile` writes pass when #N is
+  done, fail when #N was dropped or a newer window superseded it, and leaves an open task's
+  newest window alone; `pi-text` calls it when a reply closes the task and on the 10-min inbox
+  tick. Manual `pi-term` windows stay under §6b and are excluded from the backlog count:
+  `pi-delegate backlog` reports `N unverified dispatches` plus a separate window line, and files
+  a task only when an actionable dispatch is open. Pins: `tests/pi-delegate.sh` (reconcile, and
+  a window alone opens no task), `tests/pi-text.sh` ("closing the task judges its window").
+
+- **v4.3 (2026-11-28, task #501)** — three cue-table defects, all measured on the same held-out set:
+  agreement **18/20 → 19/20**, `h10` unchanged and still policy-consistent (§v4.2 below).
+  (1) **`bug` as a category label is not a break-it lens.** `bugs?` was a bare alternative in
+  `breaking`, so “Triage all 1,200 open issues into **bug**/docs/feature” matched the lens and
+  `tester` outranks `bulker` on the ordering list; the word now counts only as the object of a verb
+  (`find|hunt|look for|locate|reproduce|file|report … bugs?`), with a preposition
+  (`bugs? in|with|on`) or as `buggy`. `Fix the bug in login` still routes `worker` (patch+breaking,
+  worker first), `Triage the bug backlog` now routes `bulker`.
+  (2) **`shell_first` ate the break-it lens.** `find` is a shell cue, so “Find bugs in the new
+  parser” lost `breaking` and went SOLO — no single `rg` produces failures. The rule (now one
+  helper, used by `decide` and `plan` instead of two copies) does not fire when `understand` or
+  `breaking` is present.
+  (3) **`vulnerab` never matched a real word.** With a hard closing `\b` it matched the bare stem
+  only, so “vulnerability” — the only spelling that occurs — matched nothing; it is `vulnerab\w*`.
+  Also: a comma-grouped count (`1,200`, `4,000`) is a population and now cues `bulk`, which is what
+  made “Sort 4,000 pull requests into bug/chore/feature” reach `bulker`.
+  Recorded run: `delegation/agent-choice-heldout-result-v4.3.json` (the pre-fix 18/20 stays at
+  `agent-choice-heldout-result.json`; the labels themselves were not edited). Pinned in
+  `tests/pi-delegate.sh` with five cases, including the two label shapes the fix must *not* break.
+- **v4.2 (2026-11-25, tasks #395/#481)** — the falsifier, and the narrow rule's lower bound. The
+  held-out agent-choice set (20 texts, labels frozen at sha256 `7ba2df2a…` before any run;
+  `delegation/agent-choice-eval.py`) scores the cue table at **18/20 (90%)**. `h10` is the known
+  shell-first/recon tension — `rg` answers “find where X is defined”, so SOLO is policy-consistent
+  and the looser label was mine. `h13` is a real miss: “Triage all 1,200 open issues into
+  bug/docs/feature” routes `tester` because the category word “bug” matches `breaking` and tester
+  outranks bulker — filed as bug #501 rather than tuned away on the held-out set. Also fixed:
+  `narrow` was `len(files) <= 2`, so a patch naming *no* file counted as one of “one or two named
+  artefacts” and went SOLO; it is now `1 <= len(files) <= 2`, pinned in `tests/pi-delegate.sh`.
+- **v4.1 (2026-11-24, task #396)** — the backlog nobody reported. One bulk `expire` on
+  2026-11-20 erased 35 unverified rows and no agenda row ran the command, so the next 14
+  dispatches and 42 window rows sat unjudged. `pi-delegate backlog` now reports them without
+  mutating the ledger, the weekly `delegation-backlog` row runs it and opens one deduped task
+  while N>0, and `expire` is a dry run unless `--force` (expiring is a judgement, not a
+  schedule). `pi-preflight delegation` also failed on every run since v4 landed because it
+  pinned the literal "v3" in the header; it now reads the version marker.
+- **v4 (2026-11-24, task #395)** — measured agent defaults (§1a). Three cells have ≥3 verified
+  samples with no failure and are now the defaults the decider implements: `worker/patch`
+  **20/20** (21 dispatches, ~1,994 out-tok), `tester/breaking` **4/4** (8 dispatches),
+  `tester/verify` **3/3** (7 dispatches). One real gap was found and fixed: `falsify` and
+  `prove … wrong` matched no cue, so two dispatches a tester had verified were routed SOLO or to
+  `verifier`; the `breaking` cue now carries that vocabulary, and the two flips are the whole
+  change (agreement 10/44 → 12/44 verified dispatches, zero regressions). `pi-delegate report
+  --agreement` is the new, re-runnable consistency metric; it is descriptive, the posterior still
+  decides KEEP/DROP.
+
+  **What the gate measured, stated plainly.** `selfimprove/run.py` + `gate.py` at k≥3 is the loop's
+  instrument for harness *prose*, and it does not accept this promotion, so v4 is not a gate
+  ACCEPT. Reason measured, not assumed: the suite's delegation tasks are saturated at base —
+  `log-fanout`/`parallel-fix` 3/3 each (deleg arms 2026-11-14), `semantic-shards` 2/3 and
+  `upgrade-brief` 2/3 where the single miss is run noise (2610.04433), and the hardest deterministic
+  class scored base 4/4 (cycle 18) — so a cue-table arm cannot win the ≥2 tasks the gate requires
+  without a task regressing. A cue table names agents; the suite scores coding output. Honest
+  limit: the three cells are verified dispatches, not a comparison of agents on the same task — the
+  evidence says these agents *succeeded* at these cues, not that they beat the alternative there.
+  Falsifier: a held-out agent-choice set (≈20 fresh cue texts with labels written before the run)
+  scored against the cue table, the way `delegation/route-eval.py` scores the 7-way route. Filed as
+  a task, not claimed here.
 - **v1 (2026-11-14)** — initial policy from the paper sweep; 4 agents; ledger + posteriors +
   verdicts; A/B flag `run.py --subagent`.
 - **v2 (2026-11-14)** — two falsified hypotheses: recon delegation lost to the shell; six parallel
   3-line workers were 9.6× slower. Added shell-first, the ≥10× floor, and the ≥3-verified-samples
   rule.
+- **v3.5 (2026-11-24)** — sandboxed worker (§1f): `pi-delegate run --sandbox` puts the model key in
+  the host proxy (`pi-sandbox --upstream/--inject-auth`) instead of `auth.json`; a pre-dispatch
+  credential probe refuses a wall that could read the key.
 - **v3 (2026-11-15)** — org-shaped protocol: Definition of Ready (6 fields, checked by `plan`),
   partition gate (`partition`, from 2610.07261's 1/9 → 9/9), WIP caps, `integrator` role,
   RACI-shaped decision rights, escalation ladder, flow/economics metrics (`flow`), retraction

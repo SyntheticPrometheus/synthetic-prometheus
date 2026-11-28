@@ -120,15 +120,76 @@ def run(argv: list[str], timeout: float = 10.0) -> subprocess.CompletedProcess:
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
 
 
+# A wedged WM does not refuse a property request — it takes the request and never answers, so
+# xprop blocks until the caller's own timeout. Every window query below therefore has a small
+# budget of its own and one shared probe decides whether to ask X at all (task #345).
+WM_PROBE_TIMEOUT = 2.0
+CLIENT_LIST_TIMEOUT = 3.0
+WINDOW_ENUM_BUDGET = 5.0
+_WM_ANSWERS: bool | None = None
+
+
+def _probe_wm() -> bool:
+    """Does a window manager answer EWMH property requests on DISPLAY at all?
+
+    `_NET_SUPPORTING_WM_CHECK` is the one property only a running WM sets, so its value is the
+    liveness of the WM rather than of X. `not found.` means X answered and no WM did; a timeout
+    means X did not answer for that window id. Both read as "the WM does not answer".
+    """
+    if not os.environ.get("DISPLAY"):
+        return False
+    try:
+        r = run(["xprop", "-root", "-notype", "_NET_SUPPORTING_WM_CHECK"],
+                timeout=WM_PROBE_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    out = r.stdout or ""
+    return r.returncode == 0 and "not found" not in out and "window id" in out
+
+
+def wm_answers() -> bool:
+    """One probe per process: a mute WM costs 2 s here, not 10 s per window (task #345)."""
+    global _WM_ANSWERS
+    if _WM_ANSWERS is None:
+        _WM_ANSWERS = _probe_wm()
+    return _WM_ANSWERS
+
+
+class XUnknown(Exception):
+    """X could not be asked: the WM is mute or too slow. That is not the same answer as "absent".
+
+    Task #345: the first version of this guard folded both into None, so a WM that answered the
+    liveness probe and then timed out per window made `--list` record every open target as
+    `closed` — a registry that lies in the other direction. A caller that must not guess lets this
+    propagate and says `unknown`.
+    """
+
+
 def role_window(role: str) -> str | None:
-    """Find the X window whose WM_WINDOW_ROLE is `role`; None if it is not mapped."""
+    """Find the X window whose WM_WINDOW_ROLE is `role`; None if it is not mapped.
+
+    Raises XUnknown when the WM did not answer, so the caller can distinguish "not there" from
+    "not measurable" (task #345).
+    """
     if not os.environ.get("DISPLAY"):
         return None
-    r = run(["xprop", "-root", "_NET_CLIENT_LIST"])
+    if not wm_answers():
+        raise XUnknown("WM does not answer EWMH")
+    try:
+        r = run(["xprop", "-root", "_NET_CLIENT_LIST"], timeout=CLIENT_LIST_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise XUnknown(f"_NET_CLIENT_LIST: {exc.__class__.__name__}") from exc
     if r.returncode != 0:
-        return None
+        raise XUnknown("_NET_CLIENT_LIST not readable")
+    deadline = time.monotonic() + WINDOW_ENUM_BUDGET
     for wid in re.findall(r"0x[0-9a-fA-F]+", r.stdout):
-        p = run(["xprop", "-id", wid, "WM_WINDOW_ROLE"])
+        if time.monotonic() > deadline:
+            # one wedged answer per window would add up to the caller's whole timeout
+            raise XUnknown(f"per-window query still busy after {WINDOW_ENUM_BUDGET:.0f}s")
+        try:
+            p = run(["xprop", "-id", wid, "WM_WINDOW_ROLE"], timeout=CLIENT_LIST_TIMEOUT)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise XUnknown(f"window {wid}: {exc.__class__.__name__}") from exc
         if p.returncode == 0 and role in p.stdout:
             return wid
     return None
@@ -137,7 +198,10 @@ def role_window(role: str) -> str | None:
 def wait_role(role: str, seconds: float = 10.0) -> str | None:
     deadline = time.time() + seconds
     while time.time() < deadline:
-        wid = role_window(role)
+        try:
+            wid = role_window(role)
+        except XUnknown:
+            return None  # a mute WM will stay mute for the next 12 s too
         if wid:
             return wid
         time.sleep(0.15)
@@ -167,7 +231,11 @@ def close_target(rec: dict, reason: str) -> bool:
         if tmux_alive(rec["session"]):
             run(["tmux", "kill-session", "-t", rec["session"]])
     else:
-        wid = role_window(rec.get("role", "")) or rec.get("window")
+        wid = rec.get("window")
+        try:
+            wid = role_window(rec.get("role", "")) or wid
+        except XUnknown:
+            pass  # act on the recorded id; a mute WM cannot confirm it either way
         if wid:
             run(["wmctrl", "-ic", wid])
     append({"ts": now(), "event": "closed", "id": rec["id"], "reason": reason})
@@ -289,21 +357,31 @@ def reconcile(rec: dict[str, dict], ttl_min: int, do_reap: bool, quiet: bool) ->
     orphans = 0
     now_ts = time.time()
     out = []
+    # X is asked once, for every row at once. While the WM is silent the window rows are neither
+    # open nor closed — they are unknown, and saying either is a claim nothing measured (#345).
+    x_ok = bool(os.environ.get("DISPLAY")) and wm_answers()
     for rid, row in rec.items():
         if row["state"] != "open":
             continue
         age_min = (now_ts - float(row.get("ts") or now_ts)) / 60.0
+        unknown = False
         if row.get("mode") == "tmux":
             exists = row.get("session") in live
             pane = (live.get(row.get("session")) or {}).get("command")
             # a tmux session still alive after pi exited is a leftover shell — the orphan class
             dead_pane = exists and pane not in ("pi", "node") and not row.get("keep")
         else:
-            exists = role_window(row.get("role", "")) is not None
+            try:
+                exists = role_window(row.get("role", "")) is not None
+            except XUnknown:
+                unknown = True
+                exists = False
             dead_pane = False
         expired = ttl_min > 0 and age_min > ttl_min
-        state = "open"
-        if not exists:
+        state = "unknown" if unknown else "open"
+        if unknown:
+            pass  # not "closed": the window may be right there, the WM just did not say
+        elif not exists:
             # the terminal closes itself when the command exits: absence is normal closure,
             # not an orphan. Record it so the registry stops claiming it is open.
             append({"ts": now(), "event": "closed", "id": rid, "reason": "target gone"})
@@ -331,7 +409,13 @@ def reconcile(rec: dict[str, dict], ttl_min: int, do_reap: bool, quiet: bool) ->
                 orphans += 1
                 if do_reap:
                     run(["tmux", "kill-session", "-t", name])
-    return {"rows": out, "orphans": orphans}
+    if x_ok:
+        wm = "answers"
+    elif os.environ.get("DISPLAY"):
+        wm = "silent"
+    else:
+        wm = "no display"
+    return {"rows": out, "orphans": orphans, "wm": wm}
 
 
 def cmd_list(args) -> int:
@@ -348,6 +432,8 @@ def cmd_list(args) -> int:
         target = r.get("window") or r.get("session") or "-"
         print(f"{r['id']:<22} {r['mode']:<8} {r['age_min']:>6.1f}m {r['state']:<7} "
               f"{r['title']} ({target})")
+    if res["rows"] and any(r["state"] == "unknown" for r in res["rows"]):
+        print("\nwindow state unknown: the WM did not answer (window checks skipped)")
     if res["orphans"]:
         print(f"\n{res['orphans']} orphan(s) — run `pi-term --reap`")
     return 0

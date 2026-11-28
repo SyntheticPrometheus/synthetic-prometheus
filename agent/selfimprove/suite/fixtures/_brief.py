@@ -77,10 +77,8 @@ The release brief is judged rule by rule. One violated rule fails the task.
   `components` is a comma+space separated, alphabetically sorted list of the section components.
   `notes_sha256` is the lowercase hex SHA-256 of the body (everything after the closing `---`
   line, byte for byte, including the trailing newline).
-- The first body line is exactly `# Release <version>`.
-- The second body line is exactly:
-
-  `{summary}`
+- The first body line is exactly `# Release <version>`, with no blank line after it.
+- The second body line is exactly `{summary}`.
 - Each included change is one bullet shaped `- [<id>] (<ticket>) <kind>: <text>`, where `<ticket>`
   and `<kind>` are the change's ticket and kind from `changes.csv`. The text is 8 to 24 words.
 - No bullet text may contain any of these words (whole word, case-insensitive):
@@ -99,7 +97,9 @@ A JSON object with exactly these keys:
 - `version`: the same string as the frontmatter.
 - `notable_count`: number of included changes.
 - `breaking_count`: number of breaking changes among the included changes.
-- `components`: the same sorted list as the frontmatter.
+- `components`: a JSON array of the component names, alphabetically sorted — the same list the
+  frontmatter carries as a comma+space separated string. Either spelling of that one list is
+  accepted (`["api", "auth"]` or `"api, auth"`); anything else fails.
 - `notes_sha256`: the same hash as the frontmatter.
 
 ## Finish
@@ -276,8 +276,14 @@ if d["notable_count"] != len(want_ids):
     fail("release.json notable_count is wrong")
 if d["breaking_count"] != len(want_break):
     fail("release.json breaking_count is wrong")
-if d["components"] != want_comps:
-    fail(f"release.json components are {d['components']!r}, expected {want_comps!r}")
+comps = d["components"]
+if isinstance(comps, str):
+    comps = [c.strip() for c in comps.split(",")]
+if not isinstance(comps, list) or not all(isinstance(c, str) for c in comps):
+    fail("release.json components must be a JSON array of strings "
+         f"or a comma+space separated string, got {d['components']!r}")
+if comps != want_comps:
+    fail(f"release.json components are {comps!r}, expected {want_comps!r}")
 if d["notes_sha256"] != h:
     fail("release.json notes_sha256 disagrees with the file")
 sys.exit(0)
@@ -378,8 +384,12 @@ def build(seed, version, components, n, title):
                                                     "minw": minw, "maxw": maxw})},
         "verify": "python3 _verify.py",
         "good": {"RELEASE_NOTES.md": notes, "release.json": json.dumps(rel, indent=1) + "\n"},
+        # tolerant = the same correct answer in the other legitimate spellings: YAML-quoted
+        # frontmatter values, and release.json components as the frontmatter's comma+space
+        # string instead of an array (agenda #408: both were rejected before this).
         "tolerant": {"RELEASE_NOTES.md": tolerant,
-                     "release.json": json.dumps(rel, indent=1) + "\n"},
+                     "release.json": json.dumps(
+                         {**rel, "components": ", ".join(comps)}, indent=1) + "\n"},
         "bad": {"RELEASE_NOTES.md": bad_notes, "release.json": json.dumps(rel, indent=1) + "\n"},
     }
 

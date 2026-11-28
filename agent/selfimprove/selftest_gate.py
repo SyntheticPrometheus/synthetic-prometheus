@@ -7,9 +7,14 @@ style issue (external review, 2026-11-17, issue #1 findings 1-2; second pass fin
 
 Cases 26-29 pin the roadmap review (2026-11-20): an override cannot lower the policy floor, the
 release path cannot skip the audit, and a saturated suite can still promote an efficiency win.
+Cases 34-35 pin the other half of that rule (agenda #301): the diagnostic path still prints a
+verdict, but an ACCEPT without the audit exits 4, never the promotion code 0, and a real audited
+gain is the only thing that does.
 Cases 1-2 are the ones that fired: base 3/3 vs cand 6/6 both read as "+3 tasks" before the fix.
 Cases 11-18 pin the second review: --allow-subset never promotes, repetition IDs must be 1..k,
-and a model change (or an unknown one) cannot be credited to the arm.
+and a model change (or an unknown one) cannot be credited to the arm. Cases 30-33 pin roadmap
+finding 1.4.3: run.py records every model a run resolved, so a run that drifted models mid-run
+must not pass the single-identity equality check.
 """
 import json
 import subprocess
@@ -83,7 +88,8 @@ def _c2():
                 run({"task1": [True] * 5 + [False]}, 6))
 
 
-@case("genuine gain at equal reps", 0, "ACCEPT")
+@case("genuine gain without the audit is diagnostic (rc 4, not a promotion)", 4,
+      "DIAGNOSTIC ACCEPT")
 def _c3():
     return gate(run({"task1": [False, True, True], "task2": [False, False, True]}, 3, "base", "aaa"),
                 run({"task1": [True, True, True], "task2": [True, True, True]}, 3))
@@ -188,7 +194,7 @@ def _c19():
                 run({"task1": [True, True, True]}, 3, model=""))
 
 
-@case("equal resolved model, genuine gain", 0, "ACCEPT")
+@case("equal resolved model, genuine gain is diagnostic without the audit", 4, "DIAGNOSTIC ACCEPT")
 def _c18():
     ident = {"model_provider": "p", "model_resolved": "m1", "model_response": "m1-2026"}
     return gate(run({"task1": [False, False, True], "task2": [False, False, True]}, 3,
@@ -237,7 +243,7 @@ def _c24():
                 run({"task1": [True]}, 1), "--k", "1")
 
 
-@case("saturated suite: an equal-pass cost win promotes as efficiency", 0, "ACCEPT_COST")
+@case("saturated suite: a cost win is diagnostic without the audit", 4, "DIAGNOSTIC ACCEPT_COST")
 def _c25():
     b = run({"task1": [True] * 3}, 3, "base", "aaa")
     c = run({"task1": [True] * 3}, 3)
@@ -283,6 +289,70 @@ def _c29():
     p = subprocess.run([sys.executable, str(GATE), str(b), str(c)],
                        capture_output=True, text=True)
     return p.returncode, (p.stdout + p.stderr).strip()
+
+
+@case("candidate drifted models mid-run", 1, "drifted models mid-run")
+def _c30():
+    ident = {"model_provider": "p", "model_resolved": "m1", "model_response": "m1",
+             "model_identities": ["p/m1", "p/m2"]}
+    return gate(run({"task1": [True] * 3}, 3, "base", "aaa",
+                    model_ident={"model_provider": "p", "model_resolved": "m1"}),
+                run({"task1": [True] * 3}, 3, model_ident=ident))
+
+
+@case("base drifted models mid-run", 1, "drifted models mid-run")
+def _c31():
+    return gate(run({"task1": [True] * 3}, 3, "base", "aaa",
+                    model_ident={"model_provider": "p", "model_resolved": "m1",
+                                 "model_identities": ["p/m1", "p/m2"]}),
+                run({"task1": [True] * 3}, 3,
+                    model_ident={"model_provider": "p", "model_resolved": "m1"}))
+
+
+@case("one recorded identity is not a drift (diagnostic accept)", 4, "DIAGNOSTIC ACCEPT")
+def _c32():
+    ident = {"model_provider": "p", "model_resolved": "m1", "model_response": "m1",
+             "model_identities": ["p/m1"]}
+    return gate(run({"task1": [False, False, True], "task2": [False, False, True]}, 3,
+                    "base", "aaa", model_ident=ident),
+                run({"task1": [True] * 3, "task2": [True] * 3}, 3, model_ident=ident))
+
+
+@case("model_identities is not a list", 1, "is not a list")
+def _c33():
+    return gate(run({"task1": [True] * 3}, 3, "base", "aaa",
+                    model_ident={"model_provider": "p", "model_resolved": "m1"}),
+                run({"task1": [True] * 3}, 3,
+                    model_ident={"model_provider": "p", "model_resolved": "m1",
+                                 "model_identities": "p/m1"}))
+
+
+@case("a real audited gain is the only promotion (rc 0)", 0, "ACCEPT:")
+def _c34():
+    import hashlib as _h
+    base = HERE / "arms" / "base.md"
+    arm = TMP / "arm-audited-gain.md"
+    arm.write_text(base.read_text() +
+                   "- Prefer naming the seam before the abstraction.\n"
+                   "- Record the measurement in the reply.\n"
+                   "- Keep one mechanism per change.\n"
+                   "- Leave the tree coherent.\n")
+    b = run({"task1": [False, True, True], "task2": [False, False, True]}, 3, "base",
+            arm_sha=_h.sha256(base.read_bytes()).hexdigest(), arm_path=str(base))
+    c = run({"task1": [True, True, True], "task2": [True, True, True]}, 3,
+            arm_sha=_h.sha256(arm.read_bytes()).hexdigest(), arm_path=str(arm))
+    p = subprocess.run([sys.executable, str(GATE), str(b), str(c)],
+                       capture_output=True, text=True)
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+@case("no diagnostic accept can return the promotion exit code", 4, "not a promotion")
+def _c35():
+    rc, out = gate(run({"task1": [False, True, True], "task2": [False, False, True]}, 3,
+                       "base", "aaa"),
+                   run({"task1": [True, True, True], "task2": [True, True, True]}, 3))
+    assert rc != 0, f"diagnostic accept returned the promotion code {rc}"
+    return rc, out
 
 
 def main():

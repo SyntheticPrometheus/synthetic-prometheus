@@ -16,7 +16,7 @@ Related code, deliberately outside this directory so the log stays data:
 - `extensions/subagent/index.ts` — in-TUI `subagent` tool (upstream pi example + local ledger patch)
 - `agents/*.md` — the roster (scout, worker, verifier, bulker, integrator); frontmatter `tools:` is
   the least-privilege authorization
-- `bin/pi-delegate` — `plan` / `partition` / `run` / `verdict` / `report` / `flow` for dispatches
+- `bin/pi-delegate` — `plan` / `partition` / `run` / `verdict` / `report` / `flow` / `reconcile` for dispatches
   outside a TUI (the in-TUI path shares the same ledger)
 - `bin/pi-term` — new interactive pi chat or `--exec` window: tiled on open, named, recorded,
   closed on exit; `--list` / `--close` / `--reap` are the lifecycle (policy §6b)
@@ -39,8 +39,12 @@ evidence and gets a `verdict` or a superseding row instead (Raw-RAG rule).
 ## Row schema (verdict)
 
 ```json
-{"ts":"...","type":"verdict","task_sha":"<12 hex>","verdict":"pass|fail","note":"...","by":"parent"}
+{"ts":"...","type":"verdict","task_sha":"<12 hex>","verdict":"pass|fail","note":"...","by":"parent|guard|manual"}
 ```
+
+`by` says who could judge it: `parent` (a session read the output), `guard` (a rule did — a retry
+failing the window it superseded, or `reconcile` judging `window:text-N` by task N's outcome),
+`manual` (an explicit one-row expire).
 
 Only verdicts feed the posterior. `status: completed` means the child *finished*, not that the work
 was right; a cell full of unverified rows is reported as `MEASURE`, never as success.
@@ -52,6 +56,7 @@ pi-delegate plan "find every place the repo writes to the socket" --files 20
 pi-delegate partition --shard a=src/a --shard b=src/b --strict --min-lines 60   # fan-out gate
 pi-delegate run --agent scout --task "..." --cwd ~/proj          # headless, logs itself
 pi-delegate verdict pass --last --note "digest matched the code I re-read"
+pi-delegate reconcile                                          # judge window:text-N by task outcome
 pi-delegate report                                               # posteriors + proposals
 pi-delegate ledger                                             # snapshot -> ledger.jsonl.bak (hourly row)
 pi-delegate ledger --restore                                   # put the snapshot back, keep .corrupt

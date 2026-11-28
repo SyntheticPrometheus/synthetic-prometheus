@@ -39,9 +39,9 @@ method: seeds -> hops -> per-row accounting; every claim carries an id
 Ranking (evidence strength × blast radius / cost): the index (all 124 rows checkable, one file) first; `--package` next; digest prose last.
 
 ## Loops
-- loop: core-map-package — metric: `bin/pi-core-map --package` reports `124 rows, 116 claimed, 8 excluded, 0 problems` and each run appends `package_rows/claimed/excluded/problems` to `core/brain-map-ledger.jsonl` — falsifier: any run reporting a problem, or `claimed+excluded != 124` — guard: `tests/pi-core-map.sh` (16/16) plus the tool's exit 1 — cadence: agenda row `core-map`, 1w.
-- loop: core-map-paths — metric: `resolved == rows` (14/14 today) — falsifier: a mapped path missing — guard: `tests/pi-core-map.sh` — cadence: same row.
-- loop: core-map-gaps — metric: count of agenda-referenced capabilities with no brain row (13 today) — falsifier: a capability the schedule depends on that the map never absorbs after two cycles — guard: the row prints them; `--record` keeps the series — cadence: same row.
+- loop: core-map-package — metric: `bin/pi-core-map --package` reports `124 rows, 116 claimed, 8 excluded, 0 problems` and each run appends `package_rows/claimed/excluded/problems` to `core/brain-map-ledger.jsonl` — falsifier: any run reporting a problem, or `claimed+excluded != 124` — guard: `tests/pi-core-map.sh` (16/16) plus the tool's exit 1 — probe: tests/pi-core-map.sh — cadence: agenda row `core-map`, 1w.
+- loop: core-map-paths — metric: `resolved == rows` (14/14 today) — falsifier: a mapped path missing — guard: `tests/pi-core-map.sh` — probe: tests/pi-core-map.sh — cadence: same row.
+- loop: core-map-gaps — metric: count of agenda-referenced capabilities with no brain row (13 today) — falsifier: a capability the schedule depends on that the map never absorbs after two cycles — guard: the row prints them; `--record` keeps the series — probe: none — the gap list is read by a human from the row's output — cadence: same row.
 
 ## Debate
 - FOR: 116 of 124 package rows can be claimed by an existing harness function and the remaining 8 are structural support, so the package is consumable end to end; a row added to the source with no claim now fails a check within a week, at the cost of one TSV and ~60 lines of python.

@@ -273,6 +273,11 @@ def now():
     return time.time()
 
 
+# Frozen reference clock for measurement (mem eval). prior()'s decay must not move between two
+# runs over an unchanged store, or the metric cannot gate anything (#399). None = live clock.
+_ASOF = None
+
+
 def age_days(ts):
     return max(0.0, (now() - (ts or now())) / 86400.0)
 
@@ -404,9 +409,9 @@ def cmd_forget(a, c):
 # ---------------------------------------------------------------- read
 def prior(row):
     """decayed activation: importance × ebbinghaus decay + access reinforcement"""
+    ref = _ASOF if _ASOF is not None else now()
     tau = TAU.get(row["kind"], 45.0)
-    d = age_days(row["last_access"] or row["ts"])
-    decay = math.exp(-age_days(row["ts"]) / tau)
+    decay = math.exp(-max(0.0, ref - (row["ts"] or ref)) / 86400.0 / tau)
     reinforce = 1.0 + 0.35 * math.log1p(row["accesses"])
     val = 1.0 if (row["valid_to"] is None and not row["superseded_by"]) else 0.25
     return row["importance"] * (0.65 * decay + 0.35) * reinforce * val
@@ -579,7 +584,7 @@ def rrf(rankings, k=12, weights=None):
     return {m: s / mx for m, s in score.items()}
 
 
-def search(c, q, k=8, ctx=None, budget=None, want_digests=True):
+def search(c, q, k=8, ctx=None, budget=None, want_digests=True, mutate=True):
     t0 = time.time()
     bm, bm_rank = bm25_rank(c, q)
     ph = phrase_rank(c, q)
@@ -610,8 +615,12 @@ def search(c, q, k=8, ctx=None, budget=None, want_digests=True):
         sc = (1.45 * fused.get(mid, 0.0) + 0.5 * pp.get(mid, 0.0) + 0.7 * dn.get(mid, 0.0)
               + 0.8 * anc + 0.45 * t_cov
               + 0.30 * prior(row) * scope_bonus(row["scope"], ctx))
-        if row["kind"] == "digest" and not want_digests:
-            sc *= 0.9
+        if row["kind"] == "digest":
+            # measured 2026-11-22: digests outranked their own sources and cost recall@6
+            # (0.909 with digests vs 1.000 on the same store with them archived, MRR
+            # 0.807 vs 0.864, and tokens only +13.5% without them). They stay additive
+            # and searchable, but a digest must clearly beat an original to displace it.
+            sc *= 0.75 if want_digests else 0.72
         if row["pinned"]:
             sc += 0.12
         cands[mid] = (sc, row)
@@ -656,12 +665,13 @@ def search(c, q, k=8, ctx=None, budget=None, want_digests=True):
         if len(out) >= k:
             break
     lat = (time.time() - t0) * 1000
-    ids = [r["id"] for _, r in out]
-    c.execute("INSERT INTO recalls(ts,query,returned,used,latency_ms,budget_tokens,result_tokens) VALUES(?,?,?,?,?,?,?)",
-              (now(), q, json.dumps(ids), "[]", lat, budget or 0, used_tok))
-    for _s, r in out:
-        c.execute("UPDATE memories SET accesses=accesses+1, last_access=? WHERE id=?", (now(), r["id"]))
-    c.commit()
+    if mutate:
+        ids = [r["id"] for _, r in out]
+        c.execute("INSERT INTO recalls(ts,query,returned,used,latency_ms,budget_tokens,result_tokens) VALUES(?,?,?,?,?,?,?)",
+                  (now(), q, json.dumps(ids), "[]", lat, budget or 0, used_tok))
+        for _s, r in out:
+            c.execute("UPDATE memories SET accesses=accesses+1, last_access=? WHERE id=?", (now(), r["id"]))
+        c.commit()
     return out, used_tok, lat
 
 
@@ -1043,6 +1053,12 @@ def cmd_pdsa(a, c):
     return 0
 
 
+def eval_freeze(qs):
+    """The held-out commitment: a hash over the query labels, not the store."""
+    payload = json.dumps(qs, sort_keys=True, separators=(",", ":")).encode()
+    return {"heldout_n": len(qs), "sha256": hashlib.sha256(payload).hexdigest()}
+
+
 def cmd_eval(a, c):
     if not os.path.exists(EVALP):
         die(f"no eval set at {EVALP}")
@@ -1053,20 +1069,55 @@ def cmd_eval(a, c):
         search.use_dopt = a.dopt
     spec = json.load(open(EVALP))
     qs = spec["queries"] if isinstance(spec, dict) else spec
-    # An eval that bumps `accesses` changes `prior()` and so ranks differently next run: a
-    # measurement that mutates its own store cannot gate anything (2026-11-20: recall@6 read
-    # 1.000 warm and 0.909 cold on identical code). Snapshot, measure, restore.
-    snap = c.execute("SELECT id, accesses, last_access FROM memories").fetchall()
+    for case in qs:
+        case.setdefault("split", "dev")
+    # Held-out is frozen, not merely labelled (#322, 2026-11-23). A 22-query set whose misses were
+    # all added by hand is a fitted set: one query was 4.5pp, so a candidate could be tuned to it
+    # and no retrieval change was resolvable. The 40 held-out queries below were authored once
+    # against the store and never used to choose a change; their sha is pinned in eval.json and an
+    # edit without `--refreeze` (which logs old -> new to eval-freeze.log) is refused. Promotion is
+    # decided on the held-out split; `dev` stays only as the historical ratchet.
+    held = [q for q in qs if q["split"] == "heldout"]
+    if held:
+        want = (spec.get("frozen") or {}) if isinstance(spec, dict) else {}
+        got = eval_freeze(held)
+        if a.refreeze:
+            if isinstance(spec, dict):
+                spec["frozen"] = got
+                json.dump(spec, open(EVALP, "w"), indent=1)
+            with open(os.path.join(BASE, "eval-freeze.log"), "a") as f:
+                f.write(json.dumps({"ts": now(), "event": "refreeze", "session": os.environ.get("PI_SESSION_ID", ""),
+                                    "old": want, "new": got}) + "\n")
+            print(f"refroze held-out set: {got['heldout_n']} queries sha {got['sha256'][:16]}")
+        elif not want or want.get("sha256") != got["sha256"]:
+            die(f"held-out set changed: pinned {str(want.get('sha256'))[:16]} n={want.get('heldout_n')} "
+                f"vs now {got['sha256'][:16]} n={got['heldout_n']}; labels decide the score, so an "
+                f"edit is a deliberate act: re-run with --refreeze (logged to {BASE}/eval-freeze.log)")
+    split = getattr(a, "split", "all") or "all"
+    if split != "all":
+        qs = [q for q in qs if q["split"] == split]
+        if not qs:
+            die(f"no {split} queries in {EVALP}")
+    # A measurement must not move what it measures. Two leaks made a re-run disagree with the
+    # previous one on identical code (#399, 2026-11-22: MRR 0.852 / 0.856 / 0.850): search()
+    # bumped `accesses`, which feeds prior(); and prior()'s decay read the wall clock, so the
+    # same store scored differently a day later. Eval is read-only (mutate=False) and prior()
+    # is frozen at the store's newest memory, overridable with "asof" in eval.json.
+    global _ASOF
+    mx = c.execute("SELECT MAX(ts) mx FROM memories").fetchone()["mx"]
+    _ASOF = float((spec.get("asof") if isinstance(spec, dict) else None) or mx or now())
     hits5 = hitsb = 0
     rr = 0.0
     lat, toks = [], []
     misses = []
+    per = {}
     for case in qs:
         q = case["q"]
         expect = {int(e) if str(e).isdigit() else e for e in case["expect"]}
         bget = a.budget if getattr(a, "budget", None) is not None else case.get("budget")
         for trial in (1, 2):  # warm, measure second pass
-            out, used, ms = search(c, q, k=getattr(a, "k", 6), ctx=case.get("scope"), budget=bget)
+            out, used, ms = search(c, q, k=getattr(a, "k", 6), ctx=case.get("scope"),
+                                   budget=bget, mutate=False)
         ids = [r["id"] for _s, r in out]
         hit = sorted(set(ids) & expect)
         hits5 += 1 if hit else 0
@@ -1074,18 +1125,26 @@ def cmd_eval(a, c):
         rank = min([ids.index(e) for e in hit], default=0)
         rr += (1.0 / (rank + 1)) if hit else 0.0
         lat.append(ms); toks.append(used)
+        s = per.setdefault(case["split"], {"n": 0, "hit": 0, "rr": 0.0})
+        s["n"] += 1; s["hit"] += 1 if hit else 0
+        s["rr"] += (1.0 / (rank + 1)) if hit else 0.0
         if not hit:
             misses.append((q, sorted(expect), ids[:4]))
         if a.verbose:
             print(f"{'OK ' if hit else 'MISS'} {q[:60]:<62} ranks={[ids.index(e)+1 for e in hit]} tok={used}")
-    c.executemany("UPDATE memories SET accesses=?, last_access=? WHERE id=?",
-                  [(a, l, i) for i, a, l in snap])
-    c.commit()
     n = len(qs)
     res = {"n": n, "k": getattr(a, "k", 6), "budget": getattr(a, "budget", None),
+           "prior_asof": round(_ASOF, 0),
            f"recall@{getattr(a, 'k', 6)}": round(hits5 / n, 3), "all_expected": round(hitsb / n, 3),
            "mrr": round(rr / n, 3), "avg_tokens": round(sum(toks) / n, 0),
            "p50_ms": round(sorted(lat)[len(lat) // 2], 1)}
+    res["split"] = split
+    for k2, s in sorted(per.items()):
+        res[k2] = {"n": s["n"], f"recall@{getattr(a, 'k', 6)}": round(s["hit"] / s["n"], 3),
+                   "mrr": round(s["rr"] / s["n"], 3)}
+    if split == "all" and "heldout" in per:
+        # The headline number for a promotion decision is the untuned one; say it next to the mixed set.
+        res["decide_on"] = f"heldout (n={per['heldout']['n']})"
     print(json.dumps(res, indent=1))
     if misses:
         print("\nmisses:")
@@ -1250,6 +1309,10 @@ def main():
 
     s = add_cmd("eval", cmd_eval)
     s.add_argument("--verbose", "-v", action="store_true")
+    s.add_argument("--split", default="all", choices=["all", "dev", "heldout"],
+                   help="dev = tuned-on history, heldout = frozen and the promotion metric")
+    s.add_argument("--refreeze", action="store_true",
+                   help="deliberately re-pin the held-out labels (logged to eval-freeze.log)")
     s.add_argument("--k", type=int, default=6)
     s.add_argument("--budget", type=int, default=None)
     s.add_argument("--save", action="store_true")

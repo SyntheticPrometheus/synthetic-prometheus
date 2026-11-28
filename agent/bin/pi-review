@@ -27,6 +27,12 @@ AGENT = Path(__file__).resolve().parent.parent
 SI = AGENT / "selfimprove"
 MEM = AGENT / "memory" / "memory.db"
 REVIEW = SI / "review.md"
+# pi-preflight is a child of this review, and on 2026-11-22 it outgrew the 120 s default `sh()`
+# timeout (measured 460 s; `tools` alone runs every tests/*.sh twice): the `guards` signal reported
+# "timed out after 120 seconds" every week while the suite itself was green — the reviewer, not the
+# guarded thing, was broken. The budget is a measured constant, and pi-preflight's `review budget`
+# check refuses to let this value (or the unit's TimeoutStartSec) fall under 1.5x the last full run.
+PREFLIGHT_TIMEOUT = 1800
 OUT = []
 STATE = {"pass": 0, "warn": 0, "fail": 0}
 
@@ -48,6 +54,11 @@ def days(ts):
     return (time.time() - ts) / 86400 if ts else 9999
 
 
+# `tests/NAME.sh`, `bin/NAME` and `skills/<name>` are command templates in AGENTS.md, not paths;
+# an all-caps path segment is a placeholder and must not count as a dangling reference.
+PLACEHOLDER = re.compile(r"(^|/)[A-Z][A-Z0-9_]{1,}(?=/|\.[a-z]+$|$)")
+
+
 # ---------------------------------------------------------------- signals
 def s_agents_md():
     p = AGENT / "AGENTS.md"
@@ -62,8 +73,11 @@ def s_agents_md():
         if t.startswith(("docs/", "examples/")):      # Pi's own documentation, not ours
             continue
         cand = [AGENT / t, SI / t, Path.home() / t, Path.home() / ".pi" / "agent" / t]
-        if not any(c.exists() for c in cand):
-            missing.append(t)
+        if any(c.exists() for c in cand):             # a real path exists: nothing to check
+            continue
+        if PLACEHOLDER.search(t):                     # `tests/NAME.sh` is a template, not a path
+            continue
+        missing.append(t)
     if missing:
         add("agents.md", "fail", f"{lines} lines, {len(missing)} referenced path(s) missing: {', '.join(sorted(missing)[:4])}",
             f"fix or drop the dangling reference(s): {', '.join(sorted(missing)[:4])}")
@@ -99,32 +113,56 @@ def s_suite():
     sys.path.insert(0, str(SI))
     import run as runner
     cur = runner.suite_sha()
-    same = [r for r in rows if r.get("suite_sha") == cur and r.get("arm") == "base"]
-    last = same[-1] if same else rows[-1]
-    age = days(__import__("datetime").datetime.strptime(last["stamp"], "%Y%m%dT%H%M%S").timestamp())
+    # A harness baseline is a cloud-model base arm. Local models are batch targets (their own
+    # row, k=1, 0/6 expected); letting one be "the last base run" replaced real evidence with a
+    # 1.5B failure and hid the coverage below (2026-11-22: review said 0/6 on 6/19 while 13/15
+    # tail evidence and 35/36 existed).
+    same = [r for r in rows if r.get("suite_sha") == cur and r.get("arm") == "base"
+            and r.get("model_provider") != "local"
+            and not str(r.get("model") or "").startswith("local/")]
     ids = [t["id"] for t in json.loads((SI / "suite" / "suite.json").read_text())["tasks"]]
     n_tasks = len(ids)
-    # coverage comes from the run's own results: a run may exercise a subset, and reporting
-    # today's suite size next to an old subset's pass count claims coverage it never had.
-    covered = set()
-    try:
-        rp = SI / "runs" / f"{last['stamp']}-{last['arm']}" / "result.json"
-        covered = {r["id"] for r in json.loads(rp.read_text()).get("results", [])}
-    except Exception:
-        pass
-    pr = last["pass_rate"]
-    detail = (f"{n_tasks} tasks, last base {last['passed']}/{last['n']} ({pr:.2f}) "
-              f"on {len(covered & set(ids))}/{n_tasks} tasks {age:.1f}d ago")
+    if not same:
+        last = rows[-1]
+        age = days(__import__("datetime").datetime.strptime(last["stamp"], "%Y%m%dT%H%M%S").timestamp())
+        add("suite", "warn", f"{n_tasks} tasks, no base run at this judge (ledger last {last['stamp']})",
+            "run base at k>=3 on the pinned suite")
+        return
+    last = same[-1]
+    age = days(__import__("datetime").datetime.strptime(last["stamp"], "%Y%m%dT%H%M%S").timestamp())
+    # Coverage accumulates across base runs at the same judge: a k=3 run may exercise a subset
+    # (the tail-5 coverage run), and only the latest run per task is counted. Reading one run's
+    # results made partial coverage look like the whole suite (2026-11-22, agenda #287).
+    per_task = {}          # task id -> (stamp, passed reps, total reps)
+    for r in same:
+        try:
+            rp = SI / "runs" / f"{r['stamp']}-{r['arm']}" / "result.json"
+            res = json.loads(rp.read_text()).get("results", [])
+        except Exception:
+            continue
+        by = {}
+        for t in res:
+            p, n = by.get(t["id"], (0, 0))
+            by[t["id"]] = (p + bool(t.get("pass")), n + 1)
+        for tid, (p, n) in by.items():
+            if tid not in per_task or r["stamp"] >= per_task[tid][0]:
+                per_task[tid] = (r["stamp"], p, n)
+    covered = set(per_task) & set(ids)
+    passed = sum(per_task[t][1] for t in covered)
+    total = sum(per_task[t][2] for t in covered)
+    pr = passed / total if total else 0.0
+    detail = (f"{n_tasks} tasks, base {passed}/{total} ({pr:.2f}) "
+              f"on {len(covered)}/{n_tasks} tasks {age:.1f}d ago")
     missing = [i for i in ids if i not in covered]
     if missing:
         shown = ", ".join(missing[:4]) + (" …" if len(missing) > 4 else "")
         detail += f" — uncovered: {shown}"
     if age > 21:
         add("suite", "warn", detail + " — stale evidence", "re-run base on the pinned suite")
-    elif pr >= 0.999 and last.get("suite_sha") == cur and not missing:
+    elif pr >= 0.999 and not missing:
         add("suite", "warn", detail + " — saturated: gate can accept only non-inferiority on cost",
             "at ceiling only cost moves: either add a task class base fails, or A/B a cost arm (gate accepts ACCEPT_COST at >=10% fewer output tokens)")
-    elif pr >= 0.999 and last.get("suite_sha") == cur:
+    elif pr >= 0.999:
         add("suite", "warn", detail + " — saturated on the covered tasks only; the rest are unproven",
             f"cover the remaining {len(missing)} task(s) at k>=3 before reading this as a ceiling")
     else:
@@ -212,19 +250,30 @@ def s_memory():
 
 
 def s_guards():
-    rc, out, err = sh(str(AGENT / "bin" / "pi-preflight"), "--quiet")
+    t0 = time.monotonic()
+    rc, out, err = sh(str(AGENT / "bin" / "pi-preflight"), "--quiet", timeout=PREFLIGHT_TIMEOUT)
+    elapsed = f"{time.monotonic() - t0:.0f}s"
     if rc != 0:
-        add("guards", "fail", "pi-preflight failing: " + (out + err).strip().replace("\n", "; ")[:200],
-            "fix the failing preflight check before anything else")
+        # A 200-char prefix began mid-row and cut off before the FAIL lines, so the weekly review
+        # said "preflight failing" without naming one (2026-11-25, INC-77). Keep the failures.
+        lines = [l for l in (out + err).splitlines() if l.strip()]
+        fails = [l for l in lines if l.startswith(("FAIL", "fail"))]
+        detail = ("; ".join(fails) or "; ".join(lines))[:600]
+        timed_out = "timed out" in detail.lower()
+        add("guards", "fail",
+            f"pi-preflight {'timed out' if timed_out else 'failing'} after {elapsed}: {detail}",
+            f"raise PREFLIGHT_TIMEOUT ({PREFLIGHT_TIMEOUT}s) / the unit's TimeoutStartSec, or fix the "
+            "failing check first" if timed_out else "fix the failing preflight check before anything else")
         return
     inc = (AGENT / "INCIDENTS.md").read_text()
     entries = [b for b in inc.split("\n## ") if b.strip() and not b.startswith("#")]
     unguarded = [b.splitlines()[0][:60] for b in entries if "Lives in" not in b]
     if unguarded:
-        add("guards", "warn", f"{len(unguarded)} incident(s) without a 'Lives in' guard: {unguarded[0]}",
+        add("guards", "warn", f"preflight green in {elapsed}; {len(unguarded)} incident(s) without a "
+            f"'Lives in' guard: {unguarded[0]}",
             "add the executable guard and where it lives to INCIDENTS.md")
     else:
-        add("guards", "pass", f"preflight green, {len(entries)} incident(s) all carry a guard")
+        add("guards", "pass", f"preflight green in {elapsed}, {len(entries)} incident(s) all carry a guard")
 
 
 def s_timers():
@@ -302,16 +351,23 @@ def s_publish():
 def s_pdsa():
     try:
         c = sqlite3.connect(f"file:{MEM}?mode=ro", uri=True)
-        rows = c.execute("SELECT cycle, updated, created, plan FROM pdsa WHERE status='open' ORDER BY cycle").fetchall()
+        rows = c.execute("SELECT cycle, updated, created, plan, study FROM pdsa WHERE status='open' ORDER BY cycle").fetchall()
     except Exception:
         add("pdsa", "fail", "cannot read pdsa table", "bin/mem doctor")
         return
     stale = [(r[0], days(r[1] or r[2])) for r in rows if days(r[1] or r[2]) > 21]
+    # a cycle open a week with no study is a plan, not a PDSA loop: it cannot be falsified and
+    # nothing reads it until the 21-day stale warning fires (task #400, 2026-11-25)
+    unmeasured = [(r[0], days(r[1] or r[2])) for r in rows
+                  if not (r[4] or "").strip() and days(r[1] or r[2]) > 7]
     detail = f"{len(rows)} open cycle(s)" + (f"; stale: {', '.join(f'#{c}({d:.0f}d)' for c, d in stale)}" if stale else "")
     if not rows:
         add("pdsa", "warn", "no open cycle — a system with no open cycle is stalled", "open one with `mem pdsa new`")
     elif stale:
         add("pdsa", "warn", detail, "advance or close the stale cycle with its measured result")
+    elif unmeasured:
+        add("pdsa", "warn", detail + "; unmeasured: " + ", ".join(f"#{c}({d:.0f}d)" for c, d in unmeasured),
+            "give it a measured study or close it with a number")
     else:
         add("pdsa", "pass", detail)
 

@@ -32,6 +32,26 @@
   {
    "slug": "pi-falsify-defects-that-pass-the-suite",
    "topic": "pi-falsify: defects that pass the suite"
+  },
+  {
+   "slug": "open-swarms-how-to-use-them",
+   "topic": "open swarms: how to use them"
+  },
+  {
+   "slug": "shared-mutable-workspace-for-subagents",
+   "topic": "shared mutable workspace for subagents"
+  },
+  {
+   "slug": "using-containers-for-experimentation",
+   "topic": "using containers for experimentation"
+  },
+  {
+   "slug": "agent-ctf-referee-trust",
+   "topic": "agent ctf referee trust"
+  },
+  {
+   "slug": "ai-subagent-playtesters-entertainment-feedback-that-is-allow",
+   "topic": "AI subagent playtesters: entertainment feedback that is allowed to move the design"
   }
  ]
 }

@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import contract as C  # noqa: E402  (the frozen evaluation contract)
 CONFIRM = HERE / "confirm.py"
 GATE = HERE / "gate.py"
 TMP = None
@@ -61,6 +63,35 @@ def write(d, name):
     p = TMP / name
     p.write_text(json.dumps(d))
     return p
+
+
+def sealed_family(d, man, ids, answers=None):
+    """Write a minimal public suite + sealed answers + manifest for a hand-built confirmation
+    directory. The public index carries only inputs and an answer_commit, exactly like build."""
+    d.mkdir(parents=True, exist_ok=True)
+    answers = answers or {t: {"ok": t} for t in ids}
+    tasks = []
+    commits = {}
+    for t in ids:
+        c = C.sha_bytes(json.dumps(answers[t], sort_keys=True, separators=(",", ":")).encode())
+        commits[t] = c
+        tasks.append({"id": t, "prompt": "p", "files": {}, "verify": "true",
+                      "answer_commit": c})
+    body = json.dumps({"tasks": tasks}, indent=1)
+    (d / "suite.json").write_text(body)
+    # the hand-built run records name a suite outside the directory; keep both byte-identical
+    (TMP / "confirm-suite.json").write_text(body)
+    sd = d / "sealed"
+    sd.mkdir(mode=0o700, exist_ok=True)
+    sp = sd / "answers.json"
+    sp.write_text(json.dumps(answers))
+    os.chmod(sp, 0o600)
+    man.update({"dir": str(d), "suite_path": str(TMP / "confirm-suite.json"),
+                "suite_sha": hashlib.sha256(body.encode()).hexdigest(),
+                "contract": C.build(suite_path=d / "suite.json"),
+                "answers_path": str(sp), "answers_sha": h(sp), "answer_commits": commits})
+    (d / "manifest.json").write_text(json.dumps(man))
+    return man
 
 
 def call(*args):
@@ -115,9 +146,8 @@ def _c4():
     d = TMP / f["arm_sha"][:12]
     d.mkdir(parents=True)
     man = {**f, "dir": str(d), "suite_path": str(TMP / "confirm-suite.json"),
-           "judge_sha": "judge-x", "suite_sha": "suite-x", "created_at": time.time(),
-           "tasks": ["t1"]}
-    (d / "manifest.json").write_text(json.dumps(man))
+           "judge_sha": "judge-x", "created_at": time.time(), "tasks": ["t1"]}
+    sealed_family(d, man, ["t1"])
     b = arm("base")
     rec = run_record(b, "judge-x", "20200101T000000", 3, {"t1": [False] * 3}, f["seed"])
     c = run_record(a, "judge-x", "20200101T000000", 3, {"t1": [True] * 3}, f["seed"])
@@ -134,9 +164,8 @@ def _c5():
     d = TMP / f["arm_sha"][:12]
     d.mkdir(parents=True)
     man = {**f, "dir": str(d), "suite_path": str(TMP / "confirm-suite.json"),
-           "judge_sha": "judge-x", "suite_sha": "suite-x", "created_at": time.time(),
-           "tasks": ["t1"]}
-    (d / "manifest.json").write_text(json.dumps(man))
+           "judge_sha": "judge-x", "created_at": time.time(), "tasks": ["t1"]}
+    sealed_family(d, man, ["t1"])
     b = arm("base2")
     later = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() + 60))
     (d / "base.json").write_text(json.dumps(
@@ -153,9 +182,9 @@ def full_pair(conf_base, conf_cand, dev_gain=True):
     d.mkdir(parents=True)
     later = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() + 60))
     man = {**f, "dir": str(d), "suite_path": str(TMP / "confirm-suite.json"),
-           "judge_sha": "judge-x", "suite_sha": "suite-x", "created_at": time.time(),
+           "judge_sha": "judge-x", "created_at": time.time(),
            "tasks": list(conf_base)}
-    (d / "manifest.json").write_text(json.dumps(man))
+    sealed_family(d, man, list(conf_base))
     b = arm("floor-base")
     cb = arm("floor-cand")
     (d / "base.json").write_text(json.dumps(
@@ -189,9 +218,8 @@ def _c7():
     d.mkdir(parents=True)
     later = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() + 60))
     man = {**f, "dir": str(d), "suite_path": str(TMP / "confirm-suite.json"),
-           "judge_sha": "judge-x", "suite_sha": "suite-x", "created_at": time.time(),
-           "tasks": ["t1", "t2"]}
-    (d / "manifest.json").write_text(json.dumps(man))
+           "judge_sha": "judge-x", "created_at": time.time(), "tasks": ["t1", "t2"]}
+    sealed_family(d, man, ["t1", "t2"])
     b, cb = arm("floor-b2"), arm("floor-c2")
     (d / "base.json").write_text(json.dumps(
         run_record(b, "judge-x", later, 3, {"t1": [False] * 3, "t2": [False] * 3}, f["seed"])))
@@ -215,6 +243,79 @@ def _c8():
 def _c9():
     return full_pair({"t1": [True] * 3, "t2": [True] * 3},
                      {"t1": [True, True, False], "t2": [True] * 3})
+
+
+@case("a sealed answer edited after the build is void", 1, "frozen commitment")
+def _c10():
+    a, f = fresh_arm_and_freeze()
+    d = TMP / f["arm_sha"][:12]
+    later = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() + 60))
+    man = {**f, "judge_sha": "judge-x", "created_at": time.time(), "tasks": ["t1"]}
+    sealed_family(d, man, ["t1"])
+    sp = Path(man["answers_path"])
+    sp.write_text(json.dumps({"t1": {"ok": "forged"}}))
+    man["answers_sha"] = h(sp)          # hide the file-level change; the commitment must still bite
+    (d / "manifest.json").write_text(json.dumps(man))
+    (d / "base.json").write_text(json.dumps(
+        run_record(arm("fb10"), "judge-x", later, 3, {"t1": [False] * 3}, f["seed"])))
+    (d / "cand.json").write_text(json.dumps(
+        run_record(a, "judge-x", later, 3, {"t1": [True] * 3}, f["seed"], arm_field="cand")))
+    return call("decide", "--dir", str(d), "--dev-base", "x", "--dev-cand", "y")
+
+
+@case("a public suite changed after the build is void", 1, "public suite changed")
+def _c11():
+    a, f = fresh_arm_and_freeze()
+    d = TMP / f["arm_sha"][:12]
+    later = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() + 60))
+    man = {**f, "judge_sha": "judge-x", "created_at": time.time(), "tasks": ["t1"]}
+    sealed_family(d, man, ["t1"])
+    (d / "suite.json").write_text((d / "suite.json").read_text() + "\n")
+    (d / "base.json").write_text(json.dumps(
+        run_record(arm("fb11"), "judge-x", later, 3, {"t1": [False] * 3}, f["seed"])))
+    (d / "cand.json").write_text(json.dumps(
+        run_record(a, "judge-x", later, 3, {"t1": [True] * 3}, f["seed"], arm_field="cand")))
+    return call("decide", "--dir", str(d), "--dev-base", "x", "--dev-cand", "y")
+
+
+@case("every generated held-out task passes its known-good and fails its known-bad answer", 0, "")
+def _c12():
+    """The cycle-16 lesson, applied to the unseen family: truth is generated, so the generated
+    good answer must pass the generated judge before any arm is blamed, and the bad one must fail.
+    This replays both against the sealed family in a temp cwd; no model, no cost."""
+    a, f = fresh_arm_and_freeze()
+    rc, out = call("build", "--arm", str(a))
+    if rc != 0:
+        return rc, out
+    d = Path(ENV["CONFIRM_DIR"]) / f["arm_sha"][:12]
+    suite = json.loads((d / "suite.json").read_text())
+    sealed = json.loads(Path(json.loads((d / "manifest.json").read_text())["answers_path"])
+                        .read_text())
+    problems = []
+    for t in suite["tasks"]:
+        entry = sealed[t["id"]]
+        for label, submit, want in (("good", entry["selftest"].get("good"), True),
+                                    ("bad", entry["selftest"].get("bad"), False)):
+            if not submit:
+                problems.append(f"{t['id']}: no {label} answer generated")
+                continue
+            w = Path(tempfile.mkdtemp())
+            for n, c in (t.get("files") or {}).items():
+                (w / n).parent.mkdir(parents=True, exist_ok=True)
+                (w / n).write_text(c)
+            for n, c in entry["verify_files"].items():
+                (w / n).parent.mkdir(parents=True, exist_ok=True)
+                (w / n).write_text(c)
+            for n, c in submit.items():
+                (w / n).parent.mkdir(parents=True, exist_ok=True)
+                (w / n).write_text(c)
+            v = subprocess.run(["bash", "-c", t["verify"]], cwd=w, capture_output=True, text=True)
+            if (v.returncode == 0) != want:
+                problems.append(f"{t['id']}: {label} rc={v.returncode} "
+                                f"{v.stderr.strip()[:80]}")
+    if problems:
+        return 1, "\n".join(problems)
+    return 0, f"{len(suite['tasks'])} held-out tasks: good passes, bad fails"
 
 
 def main():

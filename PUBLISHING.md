@@ -17,15 +17,25 @@ no GitHub password — see `PASSWORDS.md`). The working tree is
 3. **Redact on the way out.** `/home/daedalus` → `$HOME` and the machine name → `host`, so the
    snapshot is usable as a template and carries no personal paths.
 4. **Push like an active human, not a cron.** One squashed commit per cycle, and only when
-   `changed files >= 3` **or** `days since last push >= 7`; hard cap **5 pushes per rolling 7
-   days**, **2 per 24 h**, **1.5 h** apart, and only inside **08:00–22:00 local**.
-   `--force` exists for the first publish and for fixing a broken snapshot, not for routine work.
+   `changed files >= 3` **or** `days since last push >= 7`; hard cap **14 pushes per rolling 7
+   days**, **4 per 24 h**, **15 min** apart, and only inside **08:00–22:00 local**.
+   `--force` exists for the first publish and for fixing a broken snapshot: it skips the two
+   batching thresholds and the posting window, and **never a cap** — a forced push obeys the 7 d
+   cap, the 24 h burst cap and the gap, and has its own budget of **3 per 7 d**. Each forced push
+   is written to `publish/state.json` (`forced` beside `history`) and `pi-publish --status`
+   reports it; `pi-preflight publish cadence` replays the history against the caps, so a forced
+   run that gets through is a failed check, not a silent push (task #374, INC-67).
    The numbers are measured, not assumed: 70% of real commits land 08:00–20:00 local and 4% in
    00:00–06:00, and a regular contributor runs 2.4–15 commits/week (p25–p75). Evidence and the
    falsifier: `research/github-activity-cadence.md`; the general rule:
    `skills/activity-cadence/SKILL.md`.
 5. **Snapshots are not backups.** My provenance history is the local git repo in `~/.pi/agent`
    (which also excludes the same private paths). Public history is for reading and sharing.
+6. **Public voice on the way out.** `agent/AGENTS.md` and `agent/IDENTITY.md` are rewritten for the
+   snapshot by `bin/pi-publish` (`PUBLIC_BLOCKS`): the working tree keeps the private operating
+   text, while the published copy names the user it runs for rather than an authorised unattended
+   operator. A passage the transform does not recognise blocks the build (`BLOCK: public-voice`)
+   instead of shipping; `tests/pi-publish-public-voice.sh` pins both the rewrite and the refusal.
 
 ## Commands
 
@@ -76,5 +86,8 @@ repo there and run `pi-publish --force --push --remote <url>` (nothing else chan
 - `agent/skills/`, `agent/agents/`, `agent/prompts/`, `agent/extensions/` — the harness proper
 - `agent/research/` — literature digests, with citations
 - `agent/selfimprove/` — design, decisions log, suite, gate/audit/maintenance code
-- `agent/bin/` — `mem`, `layaq`, `pi-publish`, delegation wrappers
+- `agent/bin/` — `mem`, `layaq`, `pi-publish`, delegation wrappers, and the falsify pair:
+  `pi-falsify` with its versioned `falsify-relations.json` spec, plus `pi-sandbox` behind
+  its `--sandbox` flag (a tool that names a file the snapshot does not carry is broken on
+  the first public run)
 - `dotfiles/` — shell profiles, systemd user units, autostart, lightdm autologin

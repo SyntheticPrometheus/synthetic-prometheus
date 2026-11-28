@@ -1,0 +1,145 @@
+{
+ "version": "relations/1",
+ "note": "Metamorphic relation set for production tools (W2162036145). A relation is a property of the tool that must hold for EVERY run, so a violation on unmutated code is a defect, not a hypothesis. Oracles: equal (same extraction both runs), prefix (a is a prefix of b), cap_iff (state ok <=> used <= cap), state_subset (names ok in a stay ok in b), all_state (named caps report a state), no_change (watched files untouched). Extractors: raw, mem_ids, mem_stats_core, cap_used, cap_state. Add relations, never weaken one to make a run pass: the spec is hashed into falsify/relations.jsonl so a weaker set is visible as a different hash.",
+ "relations": [
+  {
+   "id": "mem-search-idempotent",
+   "target": "mem",
+   "family": "idempotence",
+   "why": "the same query asked twice must return the same rows: a ranking that moves between identical calls is not a ranking",
+   "runs": [
+    {"name": "a", "argv": ["{agent}/bin/mem", "search", "event-driven waits", "--k", "5", "--json"]},
+    {"name": "b", "argv": ["{agent}/bin/mem", "search", "event-driven waits", "--k", "5", "--json"]}
+   ],
+   "oracles": [{"kind": "equal", "extract": "mem_ids", "a": "a", "b": "b"}]
+  },
+  {
+   "id": "mem-k-prefix",
+   "target": "mem",
+   "family": "cap-monotonicity",
+   "why": "asking for more results must extend the answer, never reselect it: the top-3 of --k 8 has to be the --k 3 answer",
+   "runs": [
+    {"name": "small", "argv": ["{agent}/bin/mem", "search", "mutation testing", "--k", "3", "--json"]},
+    {"name": "large", "argv": ["{agent}/bin/mem", "search", "mutation testing", "--k", "8", "--json"]}
+   ],
+   "oracles": [{"kind": "prefix", "extract": "mem_ids", "a": "small", "b": "large"}]
+  },
+  {
+   "id": "mem-budget-prefix",
+   "target": "mem",
+   "family": "cap-monotonicity",
+   "why": "a larger token budget buys more of the SAME ranked list; if it changes which rows rank, budget is a hidden ranking input",
+   "runs": [
+    {"name": "tight", "argv": ["{agent}/bin/mem", "search", "percolation", "--k", "8", "--budget", "300", "--json"]},
+    {"name": "wide", "argv": ["{agent}/bin/mem", "search", "percolation", "--k", "8", "--budget", "1200", "--json"]}
+   ],
+   "oracles": [{"kind": "prefix", "extract": "mem_ids", "a": "tight", "b": "wide"}]
+  },
+  {
+   "id": "mem-query-whitespace",
+   "target": "mem",
+   "family": "invariance",
+   "why": "queries are tokenised, so doubled spaces and a tab must not change the answer",
+   "runs": [
+    {"name": "plain", "argv": ["{agent}/bin/mem", "search", "event driven waits", "--k", "5", "--json"]},
+    {"name": "spaced", "argv": ["{agent}/bin/mem", "search", "event  driven\twaits", "--k", "5", "--json"]}
+   ],
+   "oracles": [{"kind": "equal", "extract": "mem_ids", "a": "plain", "b": "spaced"}]
+  },
+  {
+   "id": "mem-read-only",
+   "target": "mem",
+   "family": "no-side-effect",
+   "why": "recall must not change what is remembered: measured 2026-11-23, a search does write memory.db (WAL checkpoint) because it appends to the recalls telemetry table, so the file bytes are NOT the invariant — the content is. Row count, max id and total body length must be identical before and after, and the semantic journal must not move. (The byte relation fired first; it was the measurement that was wrong, and narrowing it to content made the oracle stronger, not weaker.)",
+   "watch": ["{agent}/memory/journal/bi-temporal.jsonl"],
+   "runs": [
+    {"name": "content1", "argv": ["sqlite3", "{agent}/memory/memory.db", "select count(*),coalesce(max(id),0),coalesce(sum(length(body)),0) from memories;"]},
+    {"name": "stats1", "argv": ["{agent}/bin/mem", "stats"]},
+    {"name": "search", "argv": ["{agent}/bin/mem", "search", "metamorphic", "--k", "4"]},
+    {"name": "stats2", "argv": ["{agent}/bin/mem", "stats"]},
+    {"name": "content2", "argv": ["sqlite3", "{agent}/memory/memory.db", "select count(*),coalesce(max(id),0),coalesce(sum(length(body)),0) from memories;"]}
+   ],
+   "oracles": [
+    {"kind": "equal", "extract": "mem_stats_core", "a": "stats1", "b": "stats2"},
+    {"kind": "equal", "extract": "raw", "a": "content1", "b": "content2"},
+    {"kind": "no_change"}
+   ]
+  },
+  {
+   "id": "ctl-check-idempotent",
+   "target": "pi-control",
+   "family": "idempotence",
+   "why": "two status reads of the same state must agree byte for byte; a value that drifts between reads is unmeasured",
+   "copies": [{"name": "w", "from": "{agent}/control"}],
+   "runs": [
+    {"name": "a", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:w}"}},
+    {"name": "b", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:w}"}}
+   ],
+   "oracles": [{"kind": "equal", "extract": "raw", "a": "a", "b": "b"}]
+  },
+  {
+   "id": "ctl-cap-iff",
+   "target": "pi-control",
+   "family": "invariant",
+   "why": "the reported state must be the arithmetic: ok if and only if used <= cap. Anything else lets a cap lie",
+   "copies": [{"name": "w", "from": "{agent}/control"}],
+   "runs": [
+    {"name": "w", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:w}"}}
+   ],
+   "oracles": [{"kind": "cap_iff", "run": "w"}]
+  },
+  {
+   "id": "ctl-warm-cold-agreement",
+   "target": "pi-control",
+   "family": "warm-cold",
+   "why": "the spend cache is an optimisation: with it deleted, the recomputed spend must equal the cached one, or the cache is a stale oracle",
+   "copies": [
+    {"name": "warm", "from": "{agent}/control"},
+    {"name": "cold", "from": "{agent}/control", "delete": ["spend-cache.json"]}
+   ],
+   "runs": [
+    {"name": "warm", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:warm}"}},
+    {"name": "cold", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:cold}"}}
+   ],
+   "oracles": [{"kind": "equal", "extract": "cap_used", "a": "warm", "b": "cold"}]
+  },
+  {
+   "id": "ctl-cap-raise-never-over",
+   "target": "pi-control",
+   "family": "cap-monotonicity",
+   "why": "doubling every cap can only make refusal less likely: no cap that was ok may report over at twice its limit",
+   "copies": [
+    {"name": "base", "from": "{agent}/control"},
+    {"name": "twice", "from": "{agent}/control", "cap_scale": 2.0}
+   ],
+   "runs": [
+    {"name": "base", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:base}"}},
+    {"name": "twice", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:twice}"}}
+   ],
+   "oracles": [{"kind": "state_subset", "a": "base", "b": "twice", "from": "ok"}]
+  },
+  {
+   "id": "ctl-zero-cap-refuses",
+   "target": "pi-control",
+   "family": "invariant",
+   "why": "a cap of 0 is unsatisfiable by any spend, and cap_table fails closed on a non-positive cap, so every named cap must report over and `check` must exit 2 (its documented exit for over). It used to scale caps to 0.001 instead: that claimed 'below any measured spend', which is false whenever a subsystem spent nothing in the window — delegate read ok at $0.00 used and the relation errored on unmutated code (2026-11-24). A metamorphic relation must not depend on live spend.",
+   "copies": [{"name": "tiny", "from": "{agent}/control", "cap_scale": 0.0}],
+   "runs": [
+    {"name": "tiny", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:tiny}"}, "ok": [2]}
+   ],
+   "oracles": [{"kind": "all_state", "run": "tiny", "state": "over", "names": ["delegate", "text", "text-work"]}]
+  },
+  {
+   "id": "ctl-check-read-only",
+   "target": "pi-control",
+   "family": "no-side-effect",
+   "why": "a status read must not append to the decision journal or rewrite state: only the spend cache may move",
+   "copies": [{"name": "w", "from": "{agent}/control"}],
+   "watch": ["{copy:w}/journal.jsonl", "{copy:w}/state.json", "{copy:w}/policy.json"],
+   "runs": [
+    {"name": "w", "argv": ["{agent}/bin/pi-control", "check", "--json"], "env": {"PI_CONTROL_DIR": "{copy:w}"}}
+   ],
+   "oracles": [{"kind": "no_change"}]
+  }
+ ]
+}

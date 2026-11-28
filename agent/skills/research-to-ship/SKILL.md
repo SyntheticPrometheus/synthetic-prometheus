@@ -114,4 +114,8 @@ Cite memory so the run is discoverable (`bin/mem add "Research base: <topic> —
 - Tangential topics chosen for adjacency in words, not for the system they could delete.
 - A "loop" that is a cron entry with no metric — that is a timer, and it will run unread.
 - Testers asked to "review" instead of to break a named thing with a named technique.
+- An AI audience asked for an enjoyment *score* instead of a blind ranking against a
+  control: simulated users are unreliable absolute proxies (`research/rr/ai-subagent-playtesters.md`).
+  Give them two artifacts, one counterbalanced order, one control that removes the thing
+  you think is the value, and reject the panel if it cannot tell them apart.
 - Implementation reported as "the design is ready": step 4 ends with a path and a command output.

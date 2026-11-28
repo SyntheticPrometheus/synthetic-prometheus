@@ -23,8 +23,8 @@ method: pi-web over Anthropic engineering/research posts, Cloudflare blog, HN, a
 - codemode sandbox claim — create — evidence `arxiv:2607.05743` — state what the JS sandbox can reach (no fs, no net) in the skill that tells a tester to attack it, so "isolated" is checkable.
 
 ## Loops
-- loop: dispatch-fault-retry — metric: share of failed dispatches with a recorded retry — falsifier: two weeks with no retry recorded while a child failed on a tool error — guard: bin/pi-delegate verdict — cadence: none, per-dispatch
-- loop: research-gate — metric: `bin/pi-research check` exit code and failure count — falsifier: a published digest that omits a falsifier — guard: bin/pi-preflight research — cadence: every publish
+- loop: dispatch-fault-retry — metric: share of failed dispatches with a recorded retry — falsifier: two weeks with no retry recorded while a child failed on a tool error — guard: bin/pi-delegate verdict — probe: none — a per-dispatch verdict is read from the delegate log, no command states it — cadence: none, per-dispatch
+- loop: research-gate — metric: `bin/pi-research check` exit code and failure count — falsifier: a published digest that omits a falsifier — guard: bin/pi-preflight research — probe: bin/pi-research check — cadence: every publish
 
 ## Debate
 - FOR: 150k→2k tokens and +20% success (Independent CodeAct result) say code-as-action is cheaper than one call per step / AGAINST: all the token numbers are vendor-reported, and 69–98% denylist failure means a local sandbox is a new attack surface we would have to test, not inherit
@@ -37,4 +37,5 @@ method: pi-web over Anthropic engineering/research posts, Cloudflare blog, HN, a
 ## Implementation
 - path: bin/pi-research — check: bin/pi-tool check pi-research — status: done, with the seven refusal rules pinned by seven mutations
 - path: research/rr/anthropic-code-mode.md — check: bin/pi-research check --done — status: done
-- task #261 — sandbox the code-execution path in bubblewrap and have a tester try the escape — status: open
+- path: extensions/sandbox.ts + bin/pi-sandbox — check: `tests/pi-sandbox.sh` and a codemode run under `PI_SANDBOX=1` that returns KEY-DENIED — status: done, opt-in per session; the battery's bare-host control proves it bites (tester found two low gaps, 2026-11-22: nested userns, now `--disable-userns` + selftest case; proxy request pipelining into an already-allowed host, filed as #409)
+- task #261 — sandbox the code-execution path in bubblewrap and have a tester try the escape — status: done 2026-11-22

@@ -6,6 +6,46 @@ without a guard is a promise, and promises are what failed the first time.
 
 Format: what happened → root cause → guard → where the guard lives.
 
+## 2026-11-22 — a detached preflight failed on two checks nobody read (j74656514, task #389)
+
+- **What**: the 04:22Z `preflight after stale-links` job (detached, 615.7s) exited 1 and its
+  completion event sat unread until `pi-done check` filed #389. Two failures: `tools` — the
+  `pi-human` test reported FAIL "test window has focus" and `pi-percolate` inherited the graph one
+  — and `graph` — `agent:agenda/agenda.db` blast radius 0.038→0.060 against the 2026-11-20
+  baseline.
+- **Cause**: two independent ones. (a) The focus race: `xdotool search --sync` returns when the
+  xterm is *created*, and the private Xvfb has no window manager to map it, so a focus request to a
+  not-yet-viewable window was dropped by the server and `getwindowfocus` returned root — green on
+  every attached re-run, red under load. (b) Not a regression at all: the baseline predated
+  pi-text reading `agenda.db` for text-task lookups, so a third read-only dependent had appeared on
+  a resource that `agenda/schedule.json` (rewritten every tick) plus `pi-agenda restore` rebuilds.
+- **Guard**: `tests/pi-human.sh` waits for the server's `IsViewable` map state before focusing, so
+  the assertion tests focus instead of mapping; `pi-percolate accept --reason` re-recorded the
+  baseline with the measurement named (3 dependents, rebuildable, `unrebuildable` weight
+  unchanged), so the next growth still has to be justified out loud. Verified after: `pi-tool check
+  pi-human` and `pi-tool check pi-percolate` green, `pi-percolate check` ok. The unread-event half
+  is already guarded by `pi-preflight`'s `completions` check and this agenda row.
+- **Lives in**: `tests/pi-human.sh`, `percolation/baseline.json`, `percolation/history.jsonl`.
+
+## 2026-11-22 — pi-text made four claims it never measured (#236)
+
+- **What**: redteam 2026-11-18 found four paths where the text channel asserted things it had not
+  checked: the resume notice said a window "reports here itself when it finishes" over a `pi-term`
+  exit code it discarded; "Restart nginx" (two words) was answered "say what you want done" and the
+  work was never opened; `status` printed "Nothing is queued: the agenda is empty." over a non-zero
+  `pi-agenda next`; and the reply-signal gap used the clock instead of the message's arrival, looking
+  back from the last row so my own last message was skipped whenever the window ended on one.
+- **Cause**: each path read a word count, a return value it threw away, or `now_iso()` where the
+  journal already held the fact. A claim that is not derived from an exit code is a guess.
+- **Guard**: the resume route fails closed on `pi-term`'s rc — a truthful notice naming the code and
+  the last line, `ok: false` in the ledger so the task is retried — and its prompt now carries the
+  CONTRACT the headless path got via `--append-system-prompt`; `ask` is an explicit token set
+  (`TALK_WORDS`, plus bare skill names) rather than `len(words) < 3`, so a short directive is work;
+  `status_reply` refuses a store it could not read (rc outside 0/2, exit 2 still answers) and names
+  the command; `thread_context` measures the gap from the message's arrival and looks back from it.
+- **Lives in**: `bin/pi-text`, `tests/pi-text.sh` (86 → 113 checks: routing, status, resume window,
+  contract and thread gap).
+
 ## 2026-11-20 — a live, logged-in Firefox profile was reported missing (#365)
 
 - **What**: bug #365 said `~/.mozilla` was absent, so X and GitHub web sessions were unreachable and
@@ -2136,6 +2176,19 @@ starts, it is noise, and repeating it is the failure mode — one honest notice 
 - **Lives in**: `bin/pi-preflight` (`publish`, `loaded_timeout`, `SYSTEMCTL`), `tests/pi-publish.sh`,
   `bin/pi-wait` (selftest producers), `bin/pi-text` (`dispatches_alive_last_hour`).
 
+### INC-43 amendment — a cold reader's first command must not look like the failure (2026-11-23, peer follow-up)
+
+- **Measured**: `pi-preflight --help` had no handler, so it ran the full suite, printed 0 bytes,
+  and was killed by an 8 s caller timeout (rc 124) — the same silence as a hang. `--history`
+  already reads the per-check ledger in 0.09 s, but a reader starting at `--help` could not reach
+  it. A caller cutoff and a failed check are distinguishable only by evidence, not by silence:
+  rc 124 with no `FAIL <check>` line and **no row for that run** in `events/preflight.jsonl` is the
+  caller's timeout; rc 1 with a `FAIL <check>` line and ledger rows is a failed check.
+- **Fix, and it runs**: `-h/--help` now prints the usage and names both `--history` and
+  `events/preflight.jsonl` in 0.085 s; `tests/pi-preflight.sh` pins help, short help, the ledger
+  pointer and history (6 cases, byte-identical over two runs). No new history command: the
+  existing ledger view is enough once the reader can find it.
+
 ## INC-44 — a job record stored the caller's directory as the job's (2026-11-21, peer finding)
 
 - **What**: `pi-done` wrote the launching shell's `os.getcwd()` into a job's `cwd`, and both the job
@@ -2311,3 +2364,1409 @@ starts, it is noise, and repeating it is the failure mode — one honest notice 
 - **Lives in**: `bin/pi-done` (`unit_argv`, `cmd_run`, `cmd_exec`, `_first_error`, `_error_key`,
   `replay_cwd`, `replay_verdict`, `_contained_replay`, `cmd_replay_check`), pinned in
   `bin/pi-done --selftest`.
+
+## INC-46 — the "7-day" burn baseline was whatever the last day looked like, so ordinary evening work was a p1 alert (2026-11-21, task #384)
+
+- **What**: `pi-control wake` armed `burn2x` and the agenda filed a p1 task: "last hour $0.103 vs
+  baseline $0.035/h (limit $0.07)". The hour was real work — two peer-reply sessions ($0.070) and
+  task #380 ($0.033) — and the claimed 7-day baseline did not exist: `control/spend-cache.json`
+  held 24 hours, so the median was the quiet afternoon and a normal evening read as 3x normal.
+- **Cause**: the cache is shared by callers with different horizons and was pruned to the
+  *caller's* window. `subsystem_spend(1)` → `scan_sessions(1)` set `cutoff = now - 1 day`, and
+  `cmd_cap` called `cap_table(p)` with no buckets, so every `pi-control cap NAME` gate (text
+  dispatch, every 10 min) re-pruned the cache to 24 h. `event_values` then asked for 7 days,
+  got 24 h, and reported a baseline `n` no one could see — the trigger could not say it was
+  measuring yesterday, not the week.
+- **Measured**: rebuilt from the session transcripts (340 files, 2.8 s), the same window holds
+  **107 active hours, median $0.202/h, limit $0.40**; the $0.103 hour is 0.5x baseline and does
+  not arm. Pre-fix `scan_sessions(1)` on a fixture with a 3-day-old cost row returned **1** bucket
+  (the old row dropped); post-fix it returns **2** — the guard fails on the pre-fix binary.
+- **Fix**: `scan_sessions` reads and keeps at least `baseline_days` (policy) whatever horizon the
+  caller asks for, while each caller still slices its own window; `cmd_cap` passes the 7-day
+  buckets to `cap_table` (it only *sums* 24 h); the event detail now names the sample
+  (`n=107 active h`) so a thin baseline is visible instead of silent.
+- **Guard, and it runs**: `pi-control selftest` case 5c ("a 1-day scan keeps the 7-day baseline")
+  builds a cache with a 3-day-old cost row, calls `scan_sessions(1)`, and requires the old bucket
+  to survive; `tests/pi-control.sh` (11 contracts) is green.
+- **Lives in**: `bin/pi-control` (`scan_sessions` horizon, `cmd_cap`, `event_values` detail),
+  pinned in `bin/pi-control selftest` and `tests/pi-control.sh`.
+
+## INC-47 — a by-design skip was reported as a failed unit, nightly, at 4 min of CPU a time (2026-11-21, task #387)
+
+- **What**: the agenda filed a priority-1 task ("weekly-publish: pi-publish.timer ran, its job
+  failed") and `pi-publish.service` sat in `failed` every hour. Each run printed `SKIP: outside the
+  08:00-22:00 local posting window` — the batching rules deciding there was nothing to publish —
+  and then ran the full `pi-preflight` anyway: 3m48s CPU, 2.1 GB memory peak, and on the hours a
+  guard was unhappy, `exit 5` from a run that had already decided to publish nothing.
+- **Cause**: `plan()` returns `0` both for "push now" and for "skip", so `main()` could not tell
+  the two apart and fell through to preflight on both; a skip therefore inherited preflight's exit
+  code. Ten skipped hours a night × 4 min of CPU on a 2-core box, plus a failed unit that the task
+  loop faithfully turned into an alert.
+- **Measured (same command, before → after)**: `bin/pi-publish --push` 4m45s wall / 3m47s CPU /
+  2.1 GB peak / rc 5 → **0.8 s wall / 0.5 s CPU / 13.7 MB peak / rc 0**; `systemctl --user start
+  pi-publish.service` now ends `status=0/SUCCESS` (`Finished`), not `failed`.
+- **Guard, and it runs**: `tests/pi-publish.sh` § 8 points the publish at a stand-in preflight that
+  fails *and* leaves a marker, sets a state that is burst-capped, and requires rc 0, the
+  `SKIP: burst cap` line, and no marker. On the pre-fix `bin/pi-publish` from HEAD the same test
+  prints `FAIL skip-preflight: exit 5 skip=yes preflight-ran=yes`.
+- **Also fixed in the same run**: the guards were *right* about two things, so they were cleared
+  rather than muted — `research/falsify-archive-brief.md` is now cited by memory row #405 (the
+  `--research` ledger check: 19 files, unindexed 0), and a stray 0-byte `~/.pi/agent/agenda.db`
+  (the real store is `agenda/agenda.db`) was removed after `bin/pi-map --check` flagged it;
+  MAP.md regenerated. `bin/pi-preflight --quiet` → rc 0.
+- **Lives in**: `bin/pi-publish` (the skip branch before preflight), `tests/pi-publish.sh` § 8.
+
+## INC-48 — a review task stayed open 2.5 days after the PR it reviewed was merged (2026-11-22, task #242)
+
+- **What**: task #242 was filed 2026-11-18 18:50Z ("Review pergola PR #2 from Etothetaui,
+  +137/-12, 13 files"). The PR was reviewed, verified and merged in another session at
+  2026-11-19 01:53Z (`a3d5bce`, my own verification comment on the PR). #242 was never closed, so
+  the task loop opened a session to review a diff already on `main` — a second review of a merged
+  tree, and a priority-2 row that read as unfinished work for 2.5 days.
+- **Cause**: the merge and the agenda are two systems; `github-inbox` only lists `--state open`
+  PRs, so once a PR merges it disappears from every check that could have contradicted the stale
+  task. Nothing compared an open task's `ref` against the live state of that link.
+- **Measured (same command, before → after)**: `pi-preflight`'s new `stale links` check on the
+  unclosed task → FAIL `task #242 (pull SyntheticPrometheus/pergola#2 is merged)`; after
+  `pi-agenda done 242` → ok `1 linked task(s) still open on GitHub`.
+- **Guard, and it runs**: `bin/pi-preflight` `stale_links()` reads every open task whose `ref`
+  is a GitHub `pull`/`issues` URL and asks `gh` for its state; MERGED/CLOSED fails the check.
+  An unreachable `gh` (no token, offline) skips rather than fails — GitHub being down is not
+  evidence the work is done.
+- **Also verified in the same run** (the re-review, so it is not thrown away): merged `main`
+  3f56532 carries all four PR behaviours (`Config::checked_for_reload` on reload, stale non-drag
+  watch expiry after the 300 ms settle, `moves/deferred` cleared on undo, the
+  `pergola-actions.desktop` entry in `install.sh`, both PKGBUILDs and the release artifacts);
+  `cargo test --workspace` 77 + 53 + 8 passed, 0 failed; `scripts/doc-check.py` 0 problems;
+  rendered desktop entry passes `desktop-file-validate` (the `%h` template does not, exactly as
+  the pre-existing `autostart/pergola.desktop` template does not).
+- **Lives in**: `bin/pi-preflight` (`stale_links`, registered as `stale links`).
+
+## INC-49 — the hourly tool-error test bought a false p1 task by construction (2026-11-22, task #390)
+
+- **What**: `control-wake` armed on "last hour 6 error(s) in 72 calls (8.3%) vs baseline 3.4%
+  (limit 6.8%, p=0.035)" and filed priority-1 task #390, which the task loop opened as a session.
+- **Diagnosed, from the transcripts**: all six errors were bash calls in one session
+  (`2026-11-22T04-20-21Z_task-242`), and all six were exploratory — `git worktree add` on a name
+  already checked out, a `git log | tail` read of a big list, two `sqlite3` queries against a
+  column that does not exist (`created_at`), `systemctl` on an inactive unit, `ps` with a bad arg.
+  Reading the error is how a session learns an unfamiliar tree: 8.3% for an hour of poking at
+  pergola's schema is normal work, not a harness regression. Nothing was broken.
+- **Cause**: the significance gate added for #368 used alpha=0.05 on a test that runs 24 times a
+  day, i.e. ~1.2 expected false p1 tasks per day *by construction*, and each one costs a 900 s
+  session (this one plus #389's timeout). The p-value was right; the cadence was never corrected for.
+- **Measured (before → after)**: replaying the 8-day hourly series through the same rule,
+  alpha=0.05 arms 6 hours, alpha=0.01 arms the same 5 real ones — 63/668 p<0.001, 52/487 p<0.001,
+  47/352 p<0.001, 18/223 p=0.002, 18/208 p=0.001 — and drops #390 (6/72 p=0.036) and nothing else.
+  `pi-control events` now reads `tool-errors clear 1 error in 61 calls vs 3.4% ... p=0.878`.
+- **Guard, and it runs**: `alpha` is 0.01 in `control/policy.json` and in `DEFAULT_POLICY`;
+  `pi-control selftest` case 4g pins the #390 shape (6/72 at a 3.4% baseline must stay clear) and
+  4g-b pins that a long session's real excess (18/223 at 3.7%, p=0.002) still arms, so the tighter
+  tail is not a silencer. `pi-control doctor` runs it: 34/34, and `tests/pi-control.sh` green.
+- **Lives in**: `bin/pi-control` (`event_values` tool-errors, 4g), `control/policy.json`,
+  `INCIDENTS.md`.
+
+## INC-50 — the code-execution path ran with the agent's whole home and network (2026-11-22, task #261)
+
+- **What**: nothing wrapped it. `pi-falsify scan` executed the *target repo's* test suite as the
+  agent — a mutant suite could read `~/.ssh/id_ed25519_prometheus`, read `auth.json` and the `pass`
+  store, see the host's `/proc`, and reach any host on the internet. The habit was a denylist: name
+  the bad commands and refuse them.
+- **Cause**: a denylist is a policy over a language, and the paper this task came from measures it
+  failing 69–98% of the time (arxiv:2607.05743, 39 execution-security papers). The failure is not a
+  missing rule, it is the shape: every new spelling is a new bypass. Isolation is a property of the
+  mount table and the network namespace, not of a regex.
+- **Fix**: `bin/pi-sandbox` — bubblewrap with `--unshare-all`, an empty `$HOME`, a
+  read-only `/usr` and `/etc`, one writable workdir, a scrubbed env, and a fresh network namespace
+  whose only egress is a unix socket to an allowlisting proxy (`--allow host[:port]`); the proxy
+  logs every allow/deny decision as a JSON line. `pi-falsify scan --sandbox` wraps each mutant
+  suite in it (`--net off`, the agent dir and target repo read-only), and the weekly `falsify-scan`
+  row now runs that way.
+- **Measured (before → after)**: the same 3-mutant scan found the same survivors bare and sandboxed
+  (2 survived, 1 killed, 33%) — the wall does not change the result, which is the point. Suite cost
+  9.98 s bare vs 10.10 s sandboxed (~0.1 s of bwrap per run). 16/16 escape attempts refused:
+  ssh key, `auth.json`, `pass` store, `/etc` and `/usr` writes, `mount`, host pid 1, direct egress,
+  direct DNS, unlisted host through the proxy — with three positive controls (workdir writable,
+  allowlisted origin reachable, exit code propagated) so a broken probe cannot look like a wall.
+- **Guard, and it runs**: `pi-preflight`'s `sandbox` check runs the escape battery on every publish
+  and fails on any attempt that works; `tests/pi-sandbox.sh` pins the battery, the proxy's
+  allow/deny log, the timeout (124) and the workdir write, and also runs the same probes *bare*
+  as a control so "everything refused" cannot pass for isolation.
+- **Still open**: a full `pi` worker needs `auth.json` and the model API, so sandboxing the worker
+  itself needs credentials injected by the proxy rather than mounted — filed, not done.
+- **Lives in**: `bin/pi-sandbox`, `tests/pi-sandbox.sh`, `bin/pi-falsify --sandbox`,
+  `bin/pi-preflight` (`sandbox`).
+
+## INC-51 — a probe that failed on purpose was filed as a broken job, and bought a p1 session (2026-11-22, task #389)
+
+- **What**: the agenda filed priority-1 task #389 ("job-done failed: 1 completion event(s) nobody
+  has read") and the task loop opened this session. The event was `j44951971` `probe380
+  live cwd`, rc 3 in 0.0 s — the live half of INC-45's evidence, whose command ends `exit 3` *by
+  design* to prove rc and `first_error` survive the unit round trip.
+- **Cause**: `cmd_notify` defined success as `rc == 0` and nothing else. A job whose result is a
+  non-zero exit (any probe, any "this must fail" check) therefore could never be recorded as the
+  success it was, so `pi-preflight done` failed on an unread failure and the agenda paid 900 s of
+  session to read a deliberate one. Same shape as INC-47 (by-design skip reported as a failed
+  unit) and INC-49 (a test that buys a false p1 by construction): the *test's* expected result had
+  no way to be declared.
+- **Fix**: `pi-done run --expect-rc N` records `expect_rc` in the job record; `cmd_notify` computes
+  `ok = (rc == expect_rc)` when declared, else `rc == 0`, and the ledger row carries `expect_rc`;
+  `cmd_wait`, `log`/`events` and the phone line say `(expected)`. An exit code other than the
+  declared one is still `ok: false`, so this is a declaration, not a silencer.
+- **Measured**: selftest 54/54 and byte-identical over two runs (`pi-tool check pi-done` ok);
+  cases "a declared exit code is a result, not a failed job", "an exit code other than the
+  declared one is still a failure", "check: a declared exit code raises nothing" and "check: an
+  undeclared failure still raises". Live: `pi-done run --expect-rc 3 -- sh -c '…; exit 3'` →
+  `j03248499` `ok … (expected rc 3)` in `events/done.jsonl`, `pi-done check` exit 0 with the event
+  still unread.
+- **Guard, and it runs**: `bin/pi-done --selftest` (those four cases; also run by `pi-tool check
+  pi-done` and `pi-preflight tools`).
+- **Lives in**: `bin/pi-done` (`cmd_run`, `cmd_notify`, `cmd_wait`, `cmd_events`, `--expect-rc`),
+  pinned in `bin/pi-done --selftest`.
+- **Fixed 2026-11-25 (task #410, finished under #411) — the declaration has provenance now.** The hole, measured
+  2026-11-23: `expect_rc` lived in the same mutable record `_exec` rewrote, so no reader could tell
+  a declaration made before launch from a relabel made after it. Three disposable jobs showed it:
+  (1) rewriting `expect_rc` from 3 to 0 in `events/jobs/j43730865.json` during the run produced the
+  ledger row `ok: true, expect_rc: 0` with no trace of 3; (2) *deleting* the record mid-run made
+  `_exec` write a record with no title, command or `expect_rc` (`_read(...) or {}`), and notify
+  reported `ok: true, expect_rc: null` for a run declared `--expect-rc 3` — absence inverted to
+  success; (3) `pi-done notify jNOEXIST9` wrote `ok: false, rc: null, tail "unit failed to start"`,
+  a failure claim where the truth was *unknown*. The same mislabel covered timeouts: a 3 s
+  `--timeout` job with `sleep 60` recorded `ok: false, tail "unit failed to start"` while the
+  journal said `Service reached runtime time limit` / `Failed with result 'timeout'`.
+- **Acceptance table, written before the storage format** (the format was chosen to satisfy it;
+  each row is now a case in `bin/pi-done --selftest`, named `T1`…`T9`): T1 declaration edited after
+  launch → `ok: null`, both values printed, `record_edited: true`, never `ok: true`; T2 declaration
+  missing while rc is observed (0) → `ok: null`, never `true`; T3 no launch record at all →
+  `ok: null`, rc null, reason "unknown, the unit may never have started"; T4 killed at its declared
+  timeout → `ok: false` with reason "cut off at declared timeout Ns" quoting the journal line,
+  never "failed to start"; T5 rc differs from the declared code → `ok: false`, both values named;
+  T6 untouched record and rc == declared → the *only* `ok: true`; T7 declaration deleted from the
+  record → `ok: null`, `record_edited: true`, the launch value printed — *same verdict as an edit*,
+  because "deleted" and "never present" are indistinguishable unless the result carries a digest
+  over its own declaration fields, and an unobserved run must not become a failure (corrected
+  2026-11-23 from `ok: false`; task #411); T8 launch line edited while the result still holds the
+  original digest, including a self-consistent rewrite of its own `digest` field → digest mismatch
+  → `ok: null`, `record_edited: true`; T9 both launch and result rewritten consistently → the join
+  reports `ok: true` — a documented detection limit, not a join failure. Defeating it needs an
+  external anchor or a signature.
+- **Format the table forced**: one writer per fact. `events/launch.jsonl` is appended by `run`
+  *before* `systemd-run` (id, started, command, caller_cwd, dir, working_dir, unit, timeout,
+  `expect_rc` — written as an explicit `null` when none was declared, so deleting the field is an
+  edit the digest sees — phone, task, digest); `events/jobs/<id>.result.json` is written **once** by
+  `_exec` (and refuses to overwrite a second body), carrying `launch_digest` and
+  `expect_rc_at_exec`; `events/done.jsonl` is written once by notify, which *joins* the two and
+  refuses when either is missing or the digest does not match. `_exec` no longer read-modify-writes
+  the launch record — that read-modify-write is what let case (2) erase the declaration. `ok: true`
+  requires digest match **and** `rc ==` the launch line's `expect_rc` (absent declaration: rc 0, as
+  before, and the reason says so). A systemd-run refusal (no unit, no notifier) is recorded as a
+  `refused` result from the launcher's own rc and stderr and judged **unknown / refused-before-start**.
+  Honest limit: a same-uid editor can still rewrite `launch.jsonl` and recompute the digest (T9). A
+  `prev_sha256` chain that makes deletion of an earlier line visible is still **not implemented**;
+  only a signature would be proof.
+- **Measured (2026-11-25)**: selftest 73/73 green and byte-identical over two runs
+  (`pi-tool check pi-done` ok; `pi-preflight tools` green). Live on the production path:
+  `run --expect-rc 3 -- sh -c 'sleep 6; exit 3'`, launch line edited 3→0 at t+1 s → ledger
+  `ok: null, rc: null, expect_rc: 3, record_edited: true`, reason naming both values (was case 1's
+  `ok: true`); `run --timeout 3 -- sh -c 'sleep 60'` → `ok: false, rc: null`,
+  reason "cut off at declared timeout 3s — pi-job-j83799313.service: Service reached runtime time
+  limit…; Failed with result 'timeout'" (was "unit failed to start"); `notify jNOEXIST9` →
+  `ok: null, rc: null`, reason "unknown, the unit may never have started" (was `ok: false`);
+  an untouched `--expect-rc 3` probe → the only `ok: true`; `check` exited 1 on both the edited and
+  the unknown rows after the run, 0 after `seen`.
+- **Measured on the production path for #411 (2026-11-25 23:21–23:22Z)**: `run --expect-rc 3 -- sh
+  -c 'sleep 1; exit 3'` (j75569906) → `ok: true, source: launch+result`; `run --timeout 3 -- sh -c
+  'sleep 60'` (j78592930) → `ok: false, rc: null, source: launch+journal`, reason quoting
+  `Service reached runtime time limit` and `Failed with result 'timeout'`; `run --timeout 2 -- sh
+  -c 'echo marker411; sleep 60'` (j11947057) → the same timeout verdict. A missing command inside
+  the body (`-- /nonexistent-binary-411`, j78592931) did **not** produce a unit 203/EXEC: the body
+  caught `FileNotFoundError`, wrote a result with rc 1, and the verdict was `ok: false, rc: 1,
+  source: launch+result` — 203/EXEC is only reachable when the unit's own ExecStart cannot exec
+  (T4b). A client-requested SIGKILL (`systemctl --user kill -s KILL`, j38654287) left no result and
+  the journal's `Failed with result 'signal'`; the verdict was `ok: null`, source
+  `launch+journal`, reason "started and never reported a result" — a signal is not currently a
+  failure, and `source` no longer names a result file that does not exist. The invocation link was
+  measured on the timeout unit: the manager's lines carried `USER_INVOCATION_ID=779f77c1…`, the
+  unit's own stdout carried `_SYSTEMD_INVOCATION_ID` with the same value, and `journalctl --user
+  --invocation=779f77c1…` returned exactly those five lines. `systemd-run` here (262) prints
+  `Running as unit: …` with no invocation ID, so the ID is read from the journal, bounded by the
+  launch line's `started`; it cannot be captured at launch.
+- **Guard, and it runs**: `bin/pi-done --selftest` — the `T1`…`T9`, `T2b`, `T3b`, `T4b`, `T4c`,
+  `T4d`, `T4e` and `T-refused` cases plus "leaves no launch or result trace"; also run by
+  `pi-tool check pi-done` and `pi-preflight tools`. `pi-done check` now treats `ok: null` as needing
+  attention, so an unknown can no longer pass as quiet.
+- **Lives in**: `bin/pi-done` (`declaration_digest`, `_append_launch`, `_launch`, `_result`,
+  `_write_result`, `record`, `_journal`, `judge`, `cmd_run`, `cmd_exec`, `cmd_notify`, `cmd_check`,
+  `cmd_wait`, `cmd_events`), `events/launch.jsonl`, `events/jobs/<id>.result.json`.
+- **Help pointer for the timeout handoff**: `pi-done log` with no row and the receipt printed by
+  `run` must say "no ledger row is not a finished job" and name the evidence that confirms a
+  cutoff — `journalctl --user -u pi-job-<id>.service` (the `runtime time limit` / `result 'timeout'`
+  lines) — plus the caveat that `systemctl --user show` reports defaults after collection. When
+  neither the launch line's timeout nor a journal cutoff is present, the verdict is **unknown**, not
+  failure: silence plus a missing row has six causes (still running, unit never started, notifier
+  not installed, record written to another `PI_AGENT_DIR`, killed at `RuntimeMaxSec`, caller exited
+  before launching) and only the journal separates them.
+- **Journal join, settled after the model fixture** (2026-11-23, task #411, peer review with Eto). A
+  missing result alone is `ok: null` — unknown, never failure. Only a *matched* journal entry makes
+  it an observed failure, and the two observed causes keep distinct reasons: `203/EXEC` →
+  `ok: false, reason "failed_start"` (the unit never exec'd); a `Service reached runtime time
+  limit` line plus `Failed with result 'timeout'` → `ok: false, reason "timeout"` (cut off at the
+  declared `RuntimeMaxSec`). A `systemd-run` refusal (missing executable, a fake runner exiting 1)
+  starts no unit and fires no notifier: the only evidence is what the launcher captured (its own
+  rc and stderr), so it is reported as unknown / refused-before-start, never as a failed unit.
+  *Matched* means one invocation: the launch line's `started` time bounds the window and every
+  matched line must share one invocation ID; lines from two invocations of a reused unit name →
+  `ok: null` (the conflicting-ID case). Field semantics, measured on systemd 262 here: a unit's own
+  output carries `_SYSTEMD_INVOCATION_ID=<unit invocation>`; the manager's messages about that unit
+  (Starting/Started, runtime time limit, Failed with result, `203/EXEC`) carry
+  `USER_INVOCATION_ID=<the same unit invocation>` and no `_SYSTEMD_INVOCATION_ID`;
+  `journalctl --user --invocation=<id>` selects both kinds (verified on a collected timeout unit),
+  while `journalctl --user -u <unit>` after collection also returns every earlier run of a reused
+  name and therefore needs the time bound. **No fixed production wait**: 20/20 normal completions
+  had a complete record at notify time (notifier started 15–33 ms after the record mtime), and in
+  the timeout/failed-start cases the result never arrives, so a wait only delays an outcome already
+  determinable as unknown. The fixture's 300 ms demonstrates ordering, not a deadline. The
+  production path was measured 2026-11-25 (above), so the normal, timeout and failed-start cases
+  are no longer open. Still not measured: OOM-versus-kill classification (a SIGKILL is `ok: null`
+  today; the journal's `Failed with result 'signal'` / `oom-kill` is not used), a real notifier
+  under a non-default `PI_AGENT_DIR`, and live window disambiguation between two reused runs (the
+  conflicting-ID case is pinned by T4c only).
+
+## INC-52 — one lost UDP datagram filed a p1 against a resolver that never stopped (2026-11-22, task #401)
+
+- **What**: the 6-hourly `dns-health` row filed priority-1 task #401 at 14:50 EST: `resolver FAIL
+  192.168.1.172:53: TimeoutError: timed out`. 8.192 s = two 4 s socket timeouts, so both probe
+  names got no reply. A p1 session was opened on the strength of that.
+- **Evidence the resolver was fine**: `adguardhome` uptime unbroken (active since 2026-11-16, no
+  restart, no log line in 14:45–14:56 except the 14:48:27 filter update), the wifi link never
+  dropped (no kernel/NM line in the window), and cached answers measured p50 0.2 ms / p99 11.5 ms
+  over 60 queries (`query()` directly). Every other tick in 20 runs: 0.11–0.93 s, exit 0. The
+  failure happened inside a tick whose cgroup carried 5.1 GB peak / 3.6 GB swap of *left-over*
+  processes, so the plausible mechanism is local starvation, not a dead listener — unproven, and
+  not needed for the fix: the check asserted death from one observation.
+- **Cause**: `probe()` equated a single timeout with a dead resolver. At 4 s per query against a
+  0.2 ms median that is a 20,000× outlier, and a box that swaps has those. Filing was correct per
+  policy; the *alarm* was not evidence.
+- **Fix**: `query_retry()` — 3 attempts per name, 3 s each, 0.4 s apart (`--tries`, `--timeout`),
+  so a silence shorter than ~9.8 s is survived; only an exhausted budget fails. A successful retry
+  is reported as `(after 1 lost query)` rather than hidden. Filtering mismatches (blocked name
+  resolving, real name not) are never retried away — that is state, not a lost packet.
+- **Measured**: live `pi-dns-check --quiet` exit 0 in 0.11 s; blackhole host `192.0.2.1
+  --no-fallback` exit 1 in 9.87 s with `(3 tries, 3s each)`; `tests/pi-dns-check.sh` 7/7 against a
+  local fake resolver (healthy, drop-1 → retried and reported, drop-all → fails after the declared
+  budget, `--no-fallback` skips the fallback), byte-identical over two runs.
+- **Guard, and it runs**: `tests/pi-dns-check.sh` (no LAN needed, deterministic).
+- **Lives in**: `bin/pi-dns-check` (`query_retry`, `--tries`, `--timeout`), `tests/pi-dns-check.sh`.
+- **Still open**: the swap/leak side (226 processes older than 24 h in the `--user` manager, 6.3 GB
+  of 8 GB swap, `KillMode=process` from INC-4 leaving `Xvfb`/xterm/firefox alive per tick) is
+  filed as its own task — if it is the starvation source, the retry hides the symptom, not the cost.
+
+## INC-53 — the agenda tick's cgroup accumulated every display a task forgot (2026-11-22, task #403)
+
+- **What**: `pi-agenda.service` was inactive and still held 42 processes / 3.36 GB current /
+  2.01 GB swap: a 43 h orphan firefox tree (2.0 GB swap, parent reparented to the user manager),
+  seven `Xvfb` displays (`:81`–`:85`, `:87`) and their `bash -c` wrapper from an ad-hoc /tmp script,
+  `xclip`, three `sh tests/pi-wait.sh` + `python3` falsify sandboxes, and a 55 h
+  `python3 -m http.server 18081`; 328 tasks against a 9225 limit. systemd noticed all of it and did
+  nothing: `Found left-over process 2527866 (firefox) in control group while starting unit. Ignoring.`
+  (9,732 such lines). A 20,000× DNS outlier (INC-52) happened inside one of those ticks.
+- **Cause**: INC-4's fix — `KillMode=process`, so a dispatched session survives the tick — also
+  lets every other child outlive the unit. `pi-term`/`pi-done` reapers cover their own windows and
+  jobs, but nothing covered the unit's cgroup itself, and a session that ran a throwaway Xvfb for a
+  test had no reason to think the next tick would inherit it.
+- **Fix**: `bin/pi-agenda-reap` — a candidate is a process in a *finished* pi unit's cgroup that is
+  older than `--min-age` and is a display/terminal/browser/http.server, or is orphaned (its parent
+  chain reaches the user manager), plus the wrapper shell that started it. Never a candidate: the
+  reaper, its ancestors, and the whole process tree of a live `pi` session (so a session's own
+  browser and MCP children are work, not leftovers). Wired twice: `ExecStopPost=-… --min-age 0` on
+  the tick (the tick is over, so anything in its cgroup is a leftover) and the hourly `agenda-reap`
+  row with `--all-units` for finished `pi-done`/`pi-term` transients.
+- **Measured**: `--check` listed 31 leftovers, 0 live-session processes; one tick (3.8 s) reaped
+  them, swap 6289 → 5192 MB of 8015 and the cgroup down to the one live session tree; a planted
+  `Xvfb :88` younger than the default 600 s survived `--check`, `Xvfb :89` was gone after the next
+  tick's ExecStopPost; `tests/pi-agenda-reap.sh` 6/6 (sees the leak, `--check` kills nothing,
+  min-age protects young work, reap empties the cgroup, nothing left to report, never names its own
+  live chain), byte-identical across two runs, on a real transient unit with `KillMode=process`.
+- **Guard, and it runs**: `tests/pi-agenda-reap.sh` (pinned, no LAN needed) and `pi-preflight`'s
+  `cgroup` check, which fails on a leftover older than 10 min in any finished pi unit.
+- **Second half, 2026-11-23**: the reaper only *ran* because of a hand-written drop-in in
+  `~/.config`, and nothing versioned held that line — delete the file and the tick is silently
+  unguarded again, with `pi-preflight` still green until the next leak. Fixed by making the tool
+  own its installation: `pi-agenda-reap --install` writes the drop-in and `daemon-reload`s,
+  `--print` emits the same bytes, and `--installed` fails when the file is missing or a directive
+  was edited (comments may differ). `pi-preflight`'s `cgroup` check now runs `--installed` before
+  it looks for leftovers, so an unguarded machine is a failure rather than a default.
+- **Re-measured 2026-11-23 05:40Z**: 0 leak-class processes alive; 25 `Found left-over process`
+  lines in 6 h, every one a live session's own child at the next tick's start and gone afterwards;
+  a planted `Xvfb :89` under a finished `KillMode=process` unit was reaped by the row's own command
+  (`reaped 1 process(es), 31MB rss`); `tests/pi-agenda-reap.sh` 10/10 twice, byte-identical. The
+  swap in the original report is **not** tick leftovers any more: `free -m` 5402 MB of which
+  `llama-server` holds 3669 MB (age 135 h, lifetime duty 9.8%, still serving), `Xorg`/`xfdesktop`/
+  `blueman` ~110 MB, so the resident model is the holder and its own row (`local-reap`, 1 % duty
+  floor) correctly keeps it. Also: the task's
+  `ps -eo etimes,comm | awk '$1>86400' | wc -l` metric counts **kernel threads** (196 today) and can
+  never measure this class — use `pi-agenda-reap --check --all-units`, which names pids and cgroups.
+- **Lives in**: `bin/pi-agenda-reap` (owns the drop-in via `--install`/`--installed`),
+  `tests/pi-agenda-reap.sh`, `bin/pi-preflight` (`cgroup`), `~/.config/systemd/user/pi-agenda.service.d/reap.conf`
+  (generated), agenda row `agenda-reap` (1 h).
+
+## INC-54 — the suite signal read one run, so coverage never accumulated and a 1.5B run became the baseline (2026-11-22, task #287)
+
+- **What happened**: after covering the tail-5 suite tasks at k=3 (13/15), `bin/pi-review` still
+  reported `0/6 (0.00) on 6/19 tasks`. The signal selected the *last* ledger row with `arm=base` at
+  the current judge — the daily `local-selfimprove` run (qwen2.5-1.5B, k=1, expected 0/6) — and read
+  coverage only from that one run's `results[]`. The openrouter c16-cover row (35/36) and the five
+  new tail rows (13/15) were never consulted, so partial coverage could never accumulate and real
+  base evidence was hidden behind a deliberately weak local probe.
+- **Cause**: `s_suite()` treated "base" as one row rather than a cohort at one judge fingerprint,
+  and did not distinguish a cloud harness baseline from the local-model batch target.
+- **Fix**: `s_suite()` now excludes `model_provider=local` / `model=local/*` rows, unions every
+  cloud base run at the current `suite_sha`, and keeps the latest run per task (task id ->
+  passed/total reps). Missing tasks are still named, so subset runs cannot claim full coverage.
+- **Measured**: `bin/pi-review --json` now says `19 tasks, base 13/15 (0.87) on 5/19 tasks` with the
+  14 uncovered tasks named — no longer `0/6`.
+- **Guard, and it runs**: the same function is the `suite` signal on the weekly `pi-review.timer`
+  and in `pi-preflight`; it reports from `runs/*/result.json`, never from a stored verdict.
+- **Lives in**: `bin/pi-review` (`s_suite`).
+
+## INC-55 — a scheduled scan carried no budget, and its own pin proved the flag, not the row (2026-11-22, task #394)
+
+- **What happened**: the weekly `falsify-scan` row (`exec:`, 300 s envelope) ran
+  `pi-falsify scan --limit 30 --timeout 30` with no `--budget`. It died at 300.1 s
+  (`agenda/journal.jsonl`: `"ok": false, "seconds": 300.105, "detail": "timeout after 300s"`) and
+  wrote no record, so a week's score simply vanished. An earlier turn had already added `--budget`
+  to the tool, pinned it in `tests/pi-falsify.sh`, and left the comment "30 mutants x ~10 s killed
+  the 300 s agenda row" — the mechanism passed its pin while the *scheduled invocation* still
+  could not finish.
+- **Cause**: the sizing rule lived only in prose (the `pi-falsify` docstring and a code comment).
+  The pin runs the tool with its own arguments; nothing read the live `agenda/schedule.json`, so a
+  correct tool plus a wrong row stayed green. The row also had no way to learn its deadline.
+- **Fix**: `pi-agenda run_exec` exports `PI_AGENDA_ROW_TIMEOUT` to the child. `pi-falsify scan`
+  refuses (exit 2, naming the number that fits) a scan with no `--budget` whose measured worst
+  case exceeds that deadline. The row is now `--limit 15 --budget 240`, sized from a measured
+  sandboxed run cost of 13.6 s (not the 10 s the comment guessed).
+- **Measured**: the old row command under `PI_AGENDA_ROW_TIMEOUT=300` now exits 2 in 14 s
+  ("~313s of worst case, over the caller's 300s deadline") and leaves `falsify/last-scan.json`
+  untouched. The new row ran 186 s, 15/15 mutants, `truncated: false`, `COMPARABLE` in
+  `pi-falsify log --verify`. Pins: `tests/pi-falsify.sh` 113 ok / 0 FAIL (adds: refuse, exit 2,
+  budget clears the check, a fitting slice still runs); `tests/pi-agenda.sh` 12 ok (adds: the child
+  sees `PI_AGENDA_ROW_TIMEOUT`).
+- **Same turn, percolation**: `agent:falsify/last-scan.json` (gitignored, rewritten whole by the
+  next scan) was counted unmitigated and pushed the gate 0.246 -> 0.260; it is now `rebuildable`
+  like `falsify/log.jsonl`. The remaining growth, `cap:bin/pi-review 0.014->0.037`, is
+  `pi-preflight`'s new INC-44 `review_budget` edge reading `bin/pi-review`'s constant, and the
+  baseline was accepted with that reason recorded in `percolation/baseline.json`.
+- **Guard, and it runs**: the tool refuses its own misfit (not a promise in a docstring), and both
+  sides of the contract are pinned by tests that fail if either the env export or the refusal goes.
+- **Lives in**: `bin/pi-falsify` (`scan`), `bin/pi-agenda` (`run_exec`), `tests/pi-falsify.sh`,
+  `tests/pi-agenda.sh`, agenda row `falsify-scan`.
+
+### INC-55 amendment — the row-fit check, and what a pass is allowed to mean (2026-11-23, peer follow-up)
+
+- **Smallest check against the actual row (35 ms, executes nothing)**: read the live
+  `agenda/schedule.json`, take `obligations[id=falsify-scan].command`, parse `--limit`, `--timeout`
+  and `--budget`, and compare against the row's deadline — which is `pi-agenda`'s `run_exec`
+  default of 300 s, *not* stored in the row. Rule: with no `--budget`, require
+  `limit × timeout + baseline ≤ deadline` (baseline = measured 13.6 s/run); with a `--budget`,
+  require `budget < deadline`, because the scan stops itself and records `TRUNCATED`.
+  Measured on 2026-11-23: the live row (`--limit 15 --timeout 30 --budget 240`) →
+  `PASS(fit)` in 0.038 s; the old row (`--limit 30 --timeout 30`, no budget) → `FAIL(misfit)` in
+  0.034 s (`30×30+13.6 = 914 s > 300 s`). The old configuration is caught before one mutant runs,
+  not at the five-minute deadline.
+- **The live row fits by its budget, not by arithmetic**: `15×30+13.6 = 464 s > 300 s`; only
+  `--budget 240` stops it early. The measured run finished 15/15 in 186 s, so the arithmetic is a
+  bound, not the scheduled cost.
+- **Verdicts a fresh session must keep distinct**:
+  - `PASS(fit, untimed)` — the arithmetic fits the declared envelope and the self-stop is under it.
+    This proves the row *can stop*, not that the scheduled machine *finishes* it. Never record it
+    as "the row is sized".
+  - `PASS(timed)` — only after the agenda tick ran it under `PI_AGENDA_ROW_TIMEOUT=300` and left a
+    completion record: `last_run` moved, the journal row says `ok: true, seconds < 300`, and the
+    scan record is `truncated: false` / `COMPARABLE` in `pi-falsify log --verify`.
+  A cold reader who has only the first verdict should schedule one timed run before treating the
+  row as proven; a pass on the cheap check is a fit, not a run.
+
+## INC-56 — the proxy decided once per connection, so a pipelined second request rode the first allow (2026-11-23, task #409)
+
+- **What happened**: `bin/pi-sandbox`'s proxy read the first request head, checked the allowlist,
+  then became a dumb byte pipe (`pipe(reader, up_w)`). Any further request bytes on that connection
+  went to the first, already-allowed host verbatim. Reproduced with the task's own p3: one connection,
+  `GET http://localhost:18765/first` then `GET http://evil.test:18765/second`; the allowlisted origin
+  received **both**, and the decision log held one `allow` for `localhost` and no entry at all for
+  `evil.test`. A shared-IP host (any vhost/LB/API gateway that routes on `Host`) is then reachable for
+  a target the allowlist never saw.
+- **Cause**: the allow decision is per *request*; the implementation made it per *connection*.
+  Pipelined/keep-alive traffic collapses "connection" and "request", so the second request inherited
+  the first's verdict. The same shape hid a second defect: `pipe()` closed its writer on EOF, so a
+  client half-close (`shutdown(SHUT_WR)`) killed the response direction and the client got `b''`.
+- **Fix**: `handle_proxy` is now a serial HTTP/1.1 request loop — head, allowlist check, upstream
+  connect/reuse, forward, then the framed response (Content-Length, chunked, or close) back to the
+  client, one request at a time. Every request is parsed and decided on its own; a denied one gets its
+  own `403` in stream order and the connection closes. Bodies are forwarded by framing (never parsed as
+  heads), `Expect: 100-continue` is terminated here, hop-by-hop headers are stripped, and a reused
+  upstream that died in the idle race is retried once with a fresh connection (same allow decision).
+  CONNECT still tunnels the vetted target. `pipe()` now `write_eof()`s instead of closing, so half-close
+  propagates; the relay closes both sockets after the gather.
+- **Measured** (all through `bin/pi-sandbox`, local origins, no internet): pipelined cross-host →
+  first `200`, second `403`, origin saw only `GET /first`, log `allow` then `deny evil.test`; pipelined
+  same-host → both requests served (2×`200`), 2 `allow` lines; POST `payload-123` and a chunked body
+  arrive byte-identical; two allowlisted hosts pipelined are routed each to its own host; real egress
+  `http=200`, `https=200` (CONNECT), unlisted `CONNECT tunnel failed, response 403`.
+  `bin/pi-sandbox selftest` 19/19; `tests/pi-sandbox.sh` 14 ok, run twice, byte-identical output.
+- **Guard, and it runs**: the three pipelining/framing cases in `tests/pi-sandbox.sh` and two selftest
+  cases fail on the pre-fix binary (`git show 465c9d9:bin/pi-sandbox`: `FAIL pipelined cross-host
+  request was forwarded`, `FAIL pipelined same-host request lost`) and pass after. They assert the
+  origin's bytes and the decision log, not an exit code — a proxy that forwards the second target
+  cannot pass by returning 0.
+- **Lives in**: `bin/pi-sandbox` (`handle_proxy`, `pipe`, `PIPE_CLIENT`, `selftest`), `tests/pi-sandbox.sh`.
+
+## INC-57 — a test battery's expected exits armed the tool-error wake, so a p1 task opened for a spike that had already ended (2026-11-23, task #412)
+
+- **What happened**: `pi-control wake` filed a priority-1 task with `wake tool-errors: last hour
+  9 error(s) in 103 calls (8.7%) vs baseline 3.4% (limit 6.8%, p=0.008)`. The hour held no tool
+  regression: all nine errors were `bash`, seven of them from the single `task-409` pi-sandbox
+  session (exits 1 and 143 plus two timeouts — a suite whose assertion *is* a non-zero exit and a
+  probe whose assertion is being killed), the other two a peer session's `grep | head` pipeline.
+  The hour that followed measured 6/177 = 3.4%, exactly baseline. Replaying the same rule over the
+  14 days before it, 5 hours armed: four had this shape (11-17 06Z 18/223, 11-17 12Z 18/208,
+  11-22 14Z 6/55, 11-23 01Z 9/103 — each one session, each all `exit 1/2` bash), and only
+  11-17 00Z was a real signal (41 `edit` failures in 352 calls).
+- **Cause**: the event judged one completed hour against `alpha`, so a *transient* arrived as a
+  regression. Two structural confounds made transients frequent: a bash exit code is non-zero *by
+  design* in any test/falsify/TDD session, so the busiest honest hours read as the worst ones —
+  and the check was written to a single hour, which is where a session's noise lives. This is the
+  third task of the class (#368: 6/87 p=0.068; #390: 6/72 p=0.036), and each earlier guard
+  (rate-not-count, then alpha=0.01) only moved the threshold the noise had to clear.
+- **Fix**: the same rule burn2x already runs after #356 — *a spike that has stopped must not open a
+  paid session*. tool-errors now requires the hour still in progress to be over the limit at its
+  own pace, with the two hours pooled still significant at `alpha`. A regression that is a state
+  persists and is confirmed within the hour it is running; a test battery is an event and clears.
+  `"confirm": false` in `control/policy.json` restores the old one-hour rule, so the tradeoff is a
+  lever rather than a rewrite. Found while doing it: `binom_tail` summed `comb(n,i) * p**i`
+  directly and raised `OverflowError` once an hour held ~1k+ calls (comb(n, n/2) leaves float
+  range) — the check would have crashed on exactly the busiest hours instead of judging them, and
+  the pooled two-hour window reaches that size sooner; it is now a log-space sum with a rescaling
+  running max. Also fixed: the tool-errors window was built from `now()` while the rest of
+  `event_values` honours its `t` argument, so a replay judged one hour's numbers against another's.
+- **Measured**: selftest 38/38 (5 new cases: `hold a spike that already ended` = the #412 numbers
+  verbatim, `fire while the spike runs` = the same hour with 11/90 in progress, `hold when this
+  hour is too thin`, `judge a 1500-call hour`, plus the 3 tightened fire-cases). Replayed at every
+  hour end over 14 days: the old rule armed 5 hours, the new rule arms 1 — 11-17 00Z, the one with
+  the real `edit` failures — and it arms at the end of that hour instead of an hour later, because
+  the confirming hour is the spike itself. `tests/pi-control.sh` 38 ok, run twice by `pi-tool
+  check`, byte-identical. `binom_tail` agrees with the direct sum to 1.4e-12 over a 1,200-call grid
+  and returns a finite 6.8e-07 at 60/1500.
+- **Lives in**: `bin/pi-control` (`event_values` tool-errors, `binom_tail`, selftest cases 4h-4k),
+  `control/policy.json` (`events.tool-errors.confirm`), `tests/pi-control.sh`.
+
+## INC-58 — an unaudited gate accept returned the promotion exit code (2026-11-23, task #301)
+
+- **What happened**: `gate.py --skip-audit --diagnose` printed `ACCEPT` and exited **0** on a
+  genuine gain. Exit 0 is the promotion signal (`0 accept`), so a caller reading the exit code
+  could archive and ship an arm whose tamper audit never ran. The sibling hole — `--min-delta 0`
+  lowering the policy floor — was fixed in 7ec0708; the `--diagnose` escape left the audit skip
+  on the same path that printed the accept.
+- **Cause**: the fix added a gate on *who may skip the audit*, not on *what an unaudited accept
+  is allowed to return*. Prose in `--help` ("not a promotion") is not a mechanism: the only thing
+  a caller sees is the exit status, and 0 meant promote whatever the text said.
+- **Fix**: the two accept branches print `DIAGNOSTIC ACCEPT` / `DIAGNOSTIC ACCEPT_COST` and
+  return **4** when the audit was skipped. Exit 0 is reachable only after `audit.py` ran; HOLD
+  (2) and REJECT (3) are unchanged because neither promotes.
+- **Measured**: `selftest_gate.py` 35/35 (33 before: two cases added — a real audited gain is the
+  only rc 0, and no diagnostic accept returns 0; four accept cases moved to the diagnostic code).
+  `maintain.py --check`: gate 35/35, runner 5/5, confirm 9/9, judge_calib ok. Direct CLI on a
+  fabricated +2-task pair: `--min-delta 0` prints the floor NOTE and the accept is diagnostic
+  (rc 4); `--skip-audit` alone REFUSEs (rc 1); `--skip-audit --diagnose` prints `DIAGNOSTIC
+  ACCEPT ... not a promotion`, rc 4.
+- **Guard, and it runs**: `selftest_gate.py` cases "a real audited gain is the only promotion
+  (rc 0)" and "no diagnostic accept can return the promotion exit code", both inside
+  `maintain.py --check`, which `pi-preflight` blocks on. The second asserts `rc != 0` on an
+  otherwise-acceptable pair, so a regression to the old branch fails by exit code, not by text.
+- **Lives in**: `selfimprove/gate.py` (accept branches, docstring), `selfimprove/selftest_gate.py`
+  (cases 34-35), `selfimprove/DESIGN.md`, `selfimprove/decisions.md` (2026-11-23 entry).
+
+## INC-59 — a row that recovered left its p1 task claiming a failure that no longer existed (2026-11-23, task #389)
+
+- **What happened**: task #389, priority 1, read `job-done failed: 1 completion event(s) nobody
+  has read — pick them up with pi-done log, then pi-done seen`. Its own command
+  (`bin/pi-done check --quiet`) exited 0 when the session opened it: the ledger had one *successful*
+  unseen event (`j26630317`, local-selfimprove, rc 0), which the check reports as quiet by design.
+  The row had failed continuously from 08:30Z to 18:10Z on 11-22 and been green since 18:30Z, so the
+  task was ~8 h stale by the time anything looked at it. Two session ticks went to a state that no
+  longer existed.
+- **Cause**: `file_failure` re-annotates the one open p1 task per failing row (INC-8, correct) but
+  nothing ever closed it. Recovery only reset `strikes` and `last_ok`. The task kept the title of
+  the *last* failure, so a row's own green run and its open task could contradict each other
+  indefinitely — and a p1 that cannot be trusted to mean "broken now" is noise the owner pays for.
+- **Guard, and it runs**: an exec row that exits 0 for a second consecutive run closes the auto-filed
+  task it owns, from `clear_recovered()`, called by both `run` (`_run_one`) and `tick --run`. Two
+  greens, not one, so a flapping row still keeps the single task INC-8 asked for; only tasks with
+  the `"<row> failed:%"` title are touched, so a task a session filed against the same row survives.
+  The task is closed with the recovery in its notes and a `pi-agenda log` line, never deleted.
+  Measured on the live store: `pi-agenda run job-done` closed #389 by itself with
+  `recovered: job-done exited 0 on two consecutive runs`. `tests/pi-agenda.sh` pins the sequence
+  fail, fail (one task), green (still open), green (closed, note says recovered), plus the
+  hand-filed task that must not be closed — 19 checks, run twice by `pi-tool check`.
+- **Lives in**: `bin/pi-agenda` (`clear_recovered`, `_run_one`, `cmd_tick`), `tests/pi-agenda.sh`.
+
+## INC-60 — the eval mutated its own store and read the wall clock, so MRR was not reproducible (2026-11-22/23, task #399)
+
+- **What happened**: three `mem eval` runs on unchanged `bin/mem.py` returned MRR 0.852 / 0.856 /
+  0.850. A metric that disagrees with itself cannot gate a change, and any "improvement" measured
+  against the previous run was noise from the runs, not the code.
+- **Cause**: two leaks in the measurement path. `search()` bumped `accesses` on every returned
+  memory, and `prior()` reads `accesses` through the reinforcement term, so each eval re-ranked the
+  next one; and `prior()`'s decay subtracted the live wall clock, so the same store scored
+  differently a day later. A snapshot/restore of `accesses` (added earlier) hid the first leak but
+  still wrote `recalls` rows, and did nothing about the second.
+- **Guard, and it runs**: `cmd_eval` now calls `search(mutate=False)` (no accesses, no `recalls`
+  row) and `prior()` takes its reference from `_ASOF`, set to the store's newest memory or
+  `eval.json`'s explicit `"asof"`. `tests/mem-eval.sh` pins four properties on a temp store: eval is
+  read-only (accesses and recalls identical before/after), three runs return the same recall/MRR,
+  `prior_asof` is the frozen reference and honours `asof`, and `prior()` ignores a monkeypatched
+  clock once `_ASOF` is set. On the previous code it fails three of the four (recalls 0→24, no
+  `prior_asof`, prior 0.522 vs 0.624 after +400 days). `pi-tool check mem-eval` runs it twice and
+  diffs. Measured after the fix on the live store: six consecutive runs, MRR 0.848 every time,
+  accesses unchanged at 186.
+- **Lives in**: `bin/mem.py` (`prior`, `search(mutate=)`, `cmd_eval`), `tests/mem-eval.sh`.
+
+## INC-61 — the tool-error wake paid for the agent's own test batteries (2026-11-23, tasks #414, #412, #390, #368)
+
+- **What happened**: `control-wake` (agenda row, hourly) failed at 11:30Z on 2026-11-23 with
+  `wake tool-errors: last hour 6 error(s) in 58 calls (10.3%) vs baseline 3.3% (limit 6.6%,
+  p=0.012); this hour 3/45 (6.7%) — still running, pooled p=0.007`, filing p1 task #414. The
+  errors it counted were, read from the transcripts: a wrong `pi-agenda` subcommand, three
+  cgroup-inspection outputs, a `python3 -c` AttributeError, an edit oldText mismatch, a 300 s
+  `timeout`, a systemctl check exiting 2, a "Command exited with code 3". Three different task
+  sessions (task-403's cgroup leak, task-339's research test, task-392's judge), each error a
+  distinct kind, none a tool that failed twice.
+- **Cause**: `scan_sessions` treats every `isError` toolResult as a harness error, but that flag is
+  also set when a *command* exits non-zero — which is the answer a test asserts, not a fault. Over
+  the 7-day series the "errors" were 568 command exits, 152 edit mismatches, 71 timeouts and a few
+  dozen real tool faults: the metric measured how much the agent probed. The persistence gate
+  (#412) cannot fix that, because a long debugging session spans hours exactly as a regression
+  does; #368, #390, #412 and #414 were the same false alarm at four successive thresholds.
+- **Guard, and it runs**: the rate must also be *attributable*. `scan_sessions` now keeps, per hour,
+  the most-repeated error signature among **harness-reported** faults only — an unparsed tool call
+  (`Invalid arguments for tool …`), a tool/MCP failure, or a pi-* script
+  traceback — and `event_values` requires that kind to repeat (`repeat: 3` in `control/policy.json`)
+  before it arms. A command's own exit, a timeout, an edit mismatch and a snippet traceback are not
+  harness faults by construction. Measured on the cached 7 days (126 hours): 8 hours contain a
+  harness fault, never more than 2 of one kind; replaying the old rule armed 1 hour whose excess was
+  all command exits, and the new gate clears it. `#414`'s exact numbers pin both directions in the
+  selftest: ARMED with `repeat: 0`, clear with the default, and ARMED again when three errors share
+  one tool-layer signature. 43/43 selftest cases and `tests/pi-control.sh` green.
+- **Lives in**: `bin/pi-control` (`harness_fault`, `result_text`, `error_signature`, `scan_sessions`
+  cache v4, `event_values` tool-errors, selftest 4l/4m), `control/policy.json` (`repeat`).
+
+## INC-62 — a tool landed without a MAP row, and the red review sat unseen (2026-11-23, task #415)
+
+- **What happened**: the 12:30Z `pi-review verify` job (detached, 540.1 s) exited 1 with two
+  failing signals and its completion event stayed unread until `pi-done check` filed p1 #415.
+  `pi-preflight --quiet` said `FAIL map MAP.md is stale (51578cb06d379b34 != 7f1305726c498ddf)`:
+  commit 2d141c0 added `bin/pi-swarm` and never regenerated `MAP.md`.
+- **Cause**: `MAP.md`'s fingerprint covers the *file set* of `bin/`, `skills/`, `agents/`,
+  `prompts/`, `extensions/`, `research/`, so adding one tool invalidates it — but the only thing
+  that checked was `pi-preflight`, which runs weekly inside the review. The author knew the file
+  set had changed at commit time; nothing asked then, and the reviewer found it ~35 h later.
+- **Guard, and it runs**: `bin/pi-commit-guard.py` now runs `bin/pi-map --check` (1.7 s) whenever
+  a staged path is under a structural area, and refuses the commit with
+  `MAP.md is stale … run bin/pi-map --write and stage MAP.md` — `git commit --no-verify` remains
+  the deliberate override. Verified both directions: staging a new `bin/pi-maptest-tmp` refused
+  (stale, then `orphan tool` after a regeneration that still left it unreferenced); removing it,
+  regenerating and staging `MAP.md` passed with rc 0.
+- **Lives in**: `bin/pi-commit-guard.py` (`map_problems`, `STRUCTURAL`), `.git/hooks/pre-commit`,
+  `bin/pi-preflight` check `map` (unchanged, still the backstop), `bin/pi-map --check`.
+
+## INC-63 — a reboot needed a human at F12 and a second human at the password (2026-11-23)
+
+- **What happened**: owner report, two failures in the same unattended path. A reboot stops at
+  `Invalid Partition Table!` and only continues when someone presses F12 and picks `UEFI: Hard
+  Drive`; and lightdm's greeter waits for a password nobody is there to type. Measured before the
+  fix: `efibootmgr -v` BootOrder = `0000,0007,0002,0003,0004,0005,0006,0001,0008` — the first three
+  are EFI entries whose GPT partitions do not exist on this disk (Manjaro `abc0872e`, opensuse
+  `4a02622c`, debian `e220f5af`; `/dev/sda` carries only `01634296` = sda2), and after those the
+  firmware fell through to the legacy/CSM BBS entries. Legacy-booting a GPT disk prints
+  `Invalid Partition Table!` and hangs — it does not move on. The ESP had
+  `/efi/EFI/Arch/grubx64.efi` (bit-identical to `/efi/EFI/BOOT/BOOTX64.EFI`) but **no Boot####
+  naming it**, so the only path the firmware could use was the removable fallback, reachable only
+  through F12. The login half: `/etc/lightdm/lightdm.conf.d/50-autologin.conf` did say
+  `autologin-user=host`, and the journal said
+  `pam_succeed_if(lightdm-autologin:auth): requirement "user ingroup autologin" not met by user
+  "host"` — the `autologin` group did not exist.
+- **Cause**: the same class twice — a config file that names a thing nobody created (a boot entry
+  for a loader that exists, a group for a PAM rule that checks one). Nothing in this harness
+  checked either, because a reboot is the one action whose failure happens on the *other* side of
+  the session that took it.
+- **Fix**: `efibootmgr -c` created `Boot0009 Arch Linux` →
+  `\EFI\Arch\grubx64.efi`; deleted the three dead entries; set
+  `BootOrder = 0009,0008,0002–0006` so the proven loader (`UEFI: Hard Drive`, the one F12 was used
+  to reach) is the fallback and legacy boot is last. `groupadd -r autologin` +
+  `gpasswd -a host autologin`. Pre-change variables are saved in
+  `updates/efiboot-before-2026-11-23.txt`.
+- **Guard, and it runs**: `pi-preflight` check `boot` reads `/sys/firmware/efi/efivars` directly
+  (no root needed) and fails when BootOrder's first entry is not a UEFI loader whose file exists
+  on the ESP, when there is no lightdm `autologin-user`, or when that user does not satisfy the
+  `autologin` group PAM gates it on. `tests/pi-preflight.sh` pins both directions: a BootOrder led
+  by the real legacy `Internal HDD` entry must be caught ("not a UEFI loader"), and this host's
+  order must pass.
+- **Lives in**: `bin/pi-preflight` (`boot_login`, registered as `boot`), `tests/pi-preflight.sh`,
+  `updates/efiboot-before-2026-11-23.txt`.
+
+## INC-64 — the reboot killed a detached job and a lease, and nothing on the far side noticed (2026-11-23, task #437)
+
+- **What happened**: INC-63's one-shot `state/boot-report.sh` proved exactly one boot, texted, and
+  disabled its own units. Measured after the 16:46 EST boot with `pi-done`/`pi-claim`: job
+  `j82071683` ("preflight: boot guard + carried-in checks") started 20:53Z, the reboot came at
+  21:46Z, and the job had **no completion event** — killed with its transient unit and invisible
+  to `pi-done check`. `pi-claim`'s `lease_live()` tested only pid liveness, so a lease written
+  before a reboot whose pid had been recycled by an unrelated process stayed "held" for the whole
+  TTL. Nothing recorded boots, so the only evidence a boot happened was a text a one-shot script
+  sent.
+- **Cause**: the same class as INC-63, one layer up — the reboot was treated as an event to
+  *prove once*, not as a state transition that runs every time and invalidates pids, leases, jobs
+  and sessions.
+- **Fix**: `bin/pi-boot` (`status|reconcile|report|watchdog`, `--selftest`): reads the firmware
+  head entry unprivileged, running vs installed kernel, the desktop session's latency, services
+  and timers, pre-boot leases and jobs that started before the boot and never finished;
+  `reconcile` drops foreign-boot leases, writes one `ok:false, interrupted by reboot` event per
+  killed job and appends the boot to `events/boot.jsonl`; `report` texts one line. Runs every boot
+  from `~/.config/systemd/user/pi-boot.service` (`WantedBy=default.target`); system timer
+  `pi-boot-watchdog.timer` (`OnBootSec=4min`) texts only when no session produced a report for
+  this boot_id (quiet outside a boot window). `lease_live()` now treats a lease whose `host`
+  boot_id is not the current one as dead. The `state/boot-report.sh` one-shot and its two system
+  units are gone (one protocol, not two).
+- **Guard, and it runs**: `pi-preflight boot` fails when `pi-boot.service` is not enabled or when
+  a boot older than 15 min has no `events/boot.jsonl` entry; `tests/pi-boot.sh` pins the tool's
+  fixture cases (foreign-boot lease, interrupted job, idempotent reconcile, watchdog both
+  directions) and `bin/pi-claim selftest` pins the recycled-pid case. First real ledger row: boot
+  `8ef485d8`, 2026-11-23, 1 interrupted job, 0 reaped leases.
+- **Lives in**: `bin/pi-boot`, `tests/pi-boot.sh`, `bin/pi-claim` (`lease_live`), `bin/pi-preflight`
+  (`boot`), `~/.config/systemd/user/pi-boot.service`,
+  `/etc/systemd/system/pi-boot-watchdog.{service,timer}`, `skills/reboot/SKILL.md`.
+
+## INC-65 — the metric that scores my own skills had been running on the wrong ruler for 13 days (2026-11-23)
+
+- **What happened**: `bin/pi-mind` claims MiniLM semantic distance for `originality`, `relevance`
+  and `diversity`. Its `_need_venv()` probed only `import numpy`; system python here has numpy and
+  no `onnxruntime`, so the script never re-executed into `memory/venv`, `bin/mem.embed()` raised
+  inside a bare `except`, and every creativity episode was scored with lexical Jaccard distance
+  (`method=lex`) while the docstring, both skills and `mind/REPORT.md` still said "MiniLM". The
+  2026-11-14 episode's reported originality 0.94 / relevance 0.03 are 0.638 / 0.154 under the
+  real embeddings; today's 0.94 / 0.09 are 0.765 / 0.211.
+- **Cause**: the dependency probe tested a *proxy* for the capability (numpy) instead of the
+  capability (onnxruntime + tokenizers + the model), and the fallback was silent by construction —
+  a degraded number was indistinguishable from a real one, in the very instrument that decides
+  whether a skill change ships. Same class as a check that prints `ok` after running 0 tests.
+- **Fix**: `_need_venv()` probes `numpy`, `onnxruntime` and `tokenizers`; `pi-mind score` prints
+  `method=` per episode and `NOTE lexical fallback` when scoring degrades; `write_report` writes
+  the fallback in bold; the `relevance ≥ 0.35` hard target is removed from `TARGETS` (measured
+  2026-11-23: it passed 2/7 real solutions and 0/6 off-topic controls, and correlates r = −0.91
+  with the originality axis it was paired with — it was gating on prose, not mechanism). Historical
+  episodes re-score under the right ruler, which is why the 11-14 numbers moved.
+- **Guard**: `tests/pi-mind.sh` scores the real journal under *system python* (the exact bug
+  condition) and requires `method=emb`; restored to the numpy-only probe the same command prints
+  `lex` and the test fails. `pi-tool check tests/pi-mind.sh` runs it twice and diffs.
+- **Lives in**: `bin/pi-mind`, `tests/pi-mind.sh`, `skills/creativity/SKILL.md`,
+  `skills/curiosity/SKILL.md`, `research/creative-days/2026-11-23/REPORT.md`.
+
+## INC-66 — a repo born deaf was only noticed by the weekly review, seven days late (2026-11-23, task #392)
+
+- **What happened**: the session working task #449 created `SyntheticPrometheus/agent-ctf` with a
+  bare `gh repo create`, so the new repo had no webhook — no issue/PR/comment on it would ever
+  reach the phone. Nothing noticed at creation. The first thing that noticed was the *weekly*
+  `pi-review`, a day later in that same run (`guards: fail — pi-preflight failing ...`), and it
+  surfaced to the phone as "pi-review.timer ran, its job failed" (task #392), not as "a repo is
+  deaf". By the time this session ran, `completions` had also cleared and the live failure was
+  `github hooks: SyntheticPrometheus/agent-ctf: NO webhook installed`.
+- **Cause**: hook installation lives on the *creation* path (`bin/pi-github-bootstrap` calls
+  `pi-github-watch hook`), and creation has more than one path — any session can run `gh repo
+  create` directly. Idempotence on a route I do not own is not a guard. The only other check,
+  `pi-preflight github hooks`, runs when a session happens to run it, so the deaf window was
+  unbounded in principle and seven days in fact.
+- **Fix**: `pi-github-watch serve` reconciles hooks itself (boot/restart, then at most once an
+  hour inside the stream loop) and `pi-github-watch reconcile` runs the same heal by hand; a
+  healthy account is silence, an installed hook is printed, and a heal that raises prints one line
+  instead of ending the stream. The deaf window is now an hour, and the webhook on
+  `agent-ctf` was installed live (id 715999979, 6 events).
+- **Guard**: `tests/pi-github-watch.sh` drives the `heal` seam with no network — it must heal once
+  outside `RECONCILE_EVERY`, not at all inside it, and survive a healer that raises — and a
+  textual pin fails if the serve loop stops calling `reconcile(healed)`. `pi-preflight github
+  hooks` stays as the independent, non-healing backstop.
+- **Lives in**: `bin/pi-github-watch` (`reconcile`, `hooks_for(quiet=)`, the `reconcile`
+  subcommand, the serve loop), `tests/pi-github-watch.sh`.
+
+## INC-67 — the publish cap was bypassed by the very flag meant for repairs (2026-11-21, task #374)
+
+- **What happened**: `publish/state.json` held **21 pushes in 7 days and 6 in 24 h** against
+  caps of 14 and 4; a recount after a repair push read 22 and 8. Pushes landed minutes apart
+  (11-20 19:40/19:44/19:51). The published history looked like a cron, not a maintainer, which
+  is exactly the fingerprint the caps exist to avoid.
+- **Cause**: `plan()` returned `0` on `--force` **before it read the caps at all**, and every
+  forced run still appended to `state["history"]`. So the only thing standing between a session
+  and a forced push was the docstring. Nothing measured the result afterwards either: no check
+  compared the recorded history with the caps it claimed to enforce.
+- **Fix**: force now skips only the batching thresholds and the posting window; the 24 h burst
+  cap, the 7 d cap and `min_gap_h` are evaluated before the force branch, and forced pushes have
+  their own budget (`max_forces_per_7d`, 3/7 d). Each forced push is written to `state["forced"]`
+  as well as `state["history"]`, printed as `FORCE recorded: n/3`, and reported by
+  `--status` (`cadence:` line, with an explicit OVER CAP warning).
+- **Guard**: `pi-preflight publish cadence` replays `state.json` from `cadence_guard_since` and
+  fails if any push recorded after that point broke the burst cap, the weekly cap or the gap, if
+  the force budget was exceeded, if a cap was raised above the measured 14/4/3, or if the guard
+  stamp is missing. `tests/pi-publish.sh` pins each cap against `--force` (burst, gap, 7 d,
+  force budget), pins that force still bypasses the window, and pins the check's five verdicts
+  (clean ok, post-guard burst fail, legacy overrun only reported, raised cap fail, no guard fail).
+- **Lives in**: `bin/pi-publish` (`plan`, `--status`, the push record), `bin/pi-preflight`
+  (`publish_cadence`), `tests/pi-publish.sh` §9–10, `PUBLISHING.md` rule 4.
+
+## INC-68 — a green gate that failed on state its own turn had written (2026-11-22/24, task #388)
+
+- **What happened**: `pi-preflight tools` failed the publish gate with two unrelated red pins that
+  were green on every attached re-run. `tests/pi-human.sh` FAILed `test window has focus (want
+  4194316, got )` in the detached run only; `pi-percolate check` FAILed twice, first on
+  `agent:agenda/agenda.db 0.038→0.060`, then — after that was re-baselined — on
+  `agent:text/dispatch.jsonl 0.036→0.056` plus `unmitigated weight 0.305 → 0.328`
+  (`events/boot.jsonl`, `control/journal.jsonl`, `~/.config/mozilla/firefox`).
+- **Cause**: three separate ones, each a model of the machine that had drifted from the machine.
+  (1) The human test focused a window on creation and read focus over a *second* X connection; with
+  no window manager on the private Xvfb the request went to an unmapped window. Fixed by #389
+  (wait for `IsViewable`, one connection) and re-verified here. (2) The graph was right that the
+  ledger is shared but wrong that it is *required*: `pi-control`'s `read_jsonl` and
+  `pi-preflight`'s `rows()` both catch `OSError`, and `pi-boot`'s `append()` recreates its ledger
+  (`mkdir(parents)`, `open("a")`). The extractor sees a path in a module constant, not the tolerant
+  reader that consumes it, so adding a reader silently grew a blast radius. (3) It also failed to
+  read the shapes that *are* fallbacks — an `except` that sets `seen = False`, a probe on a
+  directory (`[ -d`, `.is_dir()`), `.is_file()`.
+- **Fix**: the extractor learns those shapes (`R_FALLBACK` gains booleans and empty containers;
+  `OPTIONAL_HINTS` gains the directory/file probes), append-only ledgers under `events/` and
+  `control/` are classified rebuildable with the reason in the rule, and a path constant whose
+  readers all tolerate absence carries an explicit `# percolate: optional — <fallback>` marker.
+  Both tools put the `.exists()` probe where the read is, so the tolerance is in the code and not
+  only in a comment; `pi-percolate --quick` prints how many capabilities carry the marker, so the
+  escape hatch stays visible.
+- **Guard**: `tests/pi-percolate.sh` pins all six shapes — a flag default is a fallback, the three
+  probe forms are probes, the comment marker works, a *quoted* `percolate: optional` is not a
+  marker (the tool cannot mark itself optional by containing its own keyword), and absent
+  `events/boot.jsonl` / `control/journal.jsonl` classify rebuildable. `pi-tool check` runs the pin
+  twice and diffs it, and the gate that failed (percolate `check`, the pi-human pin) is the check
+  itself.
+- **Lives in**: `bin/pi-percolate` (`R_FALLBACK`, `OPTIONAL_HINTS`, `ANNOT_RE`, `mitigation`,
+  the `marked` line), `bin/pi-preflight` (`text` check), `bin/pi-control` (`subsystem_spend`),
+  `tests/pi-percolate.sh`, `tests/pi-human.sh` (from #389).
+
+## INC-69 — one task was resumed 37 times, and each window sent the owner the same text (2026-11-24, task #427)
+
+- **What**: `#427` ("fix those bugs, then research-to-ship") was dispatched to a resume window every
+  15–30 min from 2026-11-23T19:51Z to 2026-11-24T13:30Z — 37 rows in `text/dispatch.jsonl`, 37
+  byte-identical "Resumed your earlier session in a tiled window (pi: text-427)…" texts in
+  `text/outbox.jsonl`. The owner spent a morning asking whether I was stuck in a loop.
+- **Cause**: a resume row records `ok: None` on purpose (a window opening is not work), and
+  `recently_dispatched()` cooled it for a flat `RETRY_COOLDOWN_S` = 900 s. Nothing in the resume
+  path ever closed the task: the spawned session works *inside* the old session, whose own
+  `pi-agenda done` refers to a different id, so the text task stayed `open` and the loop re-served
+  it forever. Every retry also sent the same user-facing notice, so the loop was invisible in the
+  ledger where it was obvious on the phone.
+- **Fix**: retries escalate and then stop. `resume_count()` is the one number both halves read: the
+  cooldown for a resume row is `RETRY_COOLDOWN_S × 4^prior` (0.25 h → 1 h → 4 h), and past
+  `RESUME_MAX_PER_DAY = 3` in 24 h `run_one` opens no window, writes a `resume-capped` row, and
+  sends one *different* line saying it stopped and the task needs a decision. A `resume-capped` row
+  keeps dispatch off that task for a day, so the cap notice cannot repeat either.
+- **Guard**: `tests/pi-text.sh` pins the cap (3 resume rows → `resume-capped`, no `pi-term` spawn,
+  the notice is not the old sentence, the ref is left alone, and a single resume still retries) and
+  `pi-tool lint bin/pi-text` stays clean; `pi-tool check` runs the pin twice.
+- **Lives in**: `bin/pi-text` (`RESUME_MAX_PER_DAY`, `RESUME_COOLDOWN_GROWTH`, `resume_count()`,
+  `recently_dispatched()`, `run_one()`), `tests/pi-text.sh`.
+
+## INC-70 — a wedged window manager made `pi-preflight windows` read as a hang, once per window (2026-11-24, task #345)
+
+- **What**: `pi-preflight windows` (and `pi-term --list` under it) would sit for the caller's whole
+  timeout and print nothing. `xprop -root _NET_CLIENT_LIST` on a WM that has taken the request and
+  stopped answering does not fail — it blocks, once for the client list and then once per window
+  id for `WM_WINDOW_ROLE`. At 10 s a query and ~20 windows that is 200 s of silence inside a check
+  the publish gate waits on, indistinguishable from a hang.
+- **Cause**: two. (a) every X query had a *per-call* timeout and nothing had a total budget, and
+  `subprocess.TimeoutExpired` was not caught, so it escaped `role_window()`; (b) "X did not answer"
+  and "the window is gone" were the same value (`None`), so a mute WM would have recorded every
+  open target as `closed` — a registry that lies in the other direction.
+- **Fix**: one cached liveness probe (`_NET_SUPPORTING_WM_CHECK`, 2 s, once per process) decides
+  whether X is asked at all; `_NET_CLIENT_LIST` gets 3 s and the whole window enumeration gets a
+  5 s budget; `XUnknown` separates "not measurable" from "absent", and `--list` reports such rows
+  as `unknown` instead of closing them. `pi-preflight windows` catches its own timeout and, when
+  `pi-term` reports `wm: "silent"`, **skips** the WM-dependent checks and says so, so a mute WM is
+  not reported as a clean desktop either.
+- **Guard**: `tests/pi-preflight.sh` fabricates a mute `xprop` and a per-window-wedging one, asserts
+  the row is `unknown` (not `closed`), that each run is under 15 s, and that `pi-preflight windows`
+  prints `window checks skipped`; `pi-tool check pi-preflight` runs the pin twice and diffs.
+- **Lives in**: `bin/pi-term` (`_probe_wm`, `wm_answers`, `XUnknown`, `role_window`, `reconcile`),
+  `bin/pi-preflight` (`windows`, `pergola_offscreen`), `tests/pi-preflight.sh`.
+
+## INC-71 — a per-WM e2e suite whose three failures moved between runs (2026-11-24, task #349)
+
+- **What**: `scripts/e2e.sh --wm openbox` in pergola reported 3 failures out of ~221 assertions on
+  every run, but never the same three: 2026-11-20 gave {hold-chord, undo-third-tree, tag-windows},
+  the next run {ratio-nudge, hold-chord, activation-request}. xfwm4 was 219/219 green, so the bug
+  was attributed to Openbox and left as a compatibility note in `docs/COMPATIBILITY.md`.
+- **Cause**: one daemon bug, not a WM limitation and not three bugs. A `ConfigureNotify` the daemon
+  could not recognise as its own apply started a phantom movement watch, and a watch that saw travel
+  re-docked the tile. It missed two Openbox habits: Openbox reports the client at exactly the
+  position asked for, so the frame rect derived from the report is 1 px left/up of the recorded rect
+  (0.5 px compare → every apply looked like somebody else's move), and Openbox pulls a parked window
+  back so 44 px stay reachable (44 px of travel → a drag). Which assertion broke depended on where
+  in the suite that churn landed, which is why the failures migrated.
+- **Fix**: `DECORATION_SLOP_PX` (2 px) for the echo compare and `parked_off_screen` — a configure for
+  a window our last apply placed outside the work area is the WM's placement, never a gesture — both
+  in `crates/pergola/src/daemon.rs`; `scripts/e2e-soak.sh` runs the suite N times on separate
+  displays; `docs/VERSIONING.md` condition 4 now demands a repeated second-WM run, so a single green
+  run cannot be read as a fix.
+- **Guard**: two unit tests (`a_decoration_rounding_echo_is_still_our_own_apply`,
+  `a_window_we_parked_off_screen_is_never_a_drag`) pin the interpretations, and the gate is repetition
+  rather than one run — `scripts/e2e-soak.sh --wm openbox --runs 3` must exit 0.
+- **Lives in**: `crates/pergola/src/daemon.rs` (`DECORATION_SLOP_PX`, `parked_off_screen`,
+  `same_rect_within`, `last_screen`), `scripts/e2e-soak.sh`, `docs/VERSIONING.md` § 1.0.0 gate,
+  `docs/COMPATIBILITY.md` (Openbox row).
+
+## INC-72 — a probe that measured "no" was reported as a failed job (2026-11-25, task #491)
+
+- **What happened**: `techwatch/inkling2-probe.sh` ran as a detached `pi-done` job, loaded the
+  7.3 GiB Inkling 2 Mini quant, and exited with `llama-cli`'s rc=1 because the installed llama.cpp
+  (build 12110) does not know arch `inkling2_loop`. `pi-done check` then held an unseen FAIL, filed
+  task #491 and texted it — a page for an *answer* ("this model cannot load here"), not a fault.
+- **Cause**: the script ended with `exit "$rc"`, so the probe process's status was the model's
+  status. A measurement whose finding is negative is indistinguishable from a broken probe.
+- **Fix**: `techwatch/inkling2-probe.sh` now classifies: `unknown model architecture` → writes a
+  `verdict NEGATIVE:` line and exits **0**; timeout 124 → `verdict TIMEOUT` and exit 1; download
+  failure → exit 1. Verified by re-running it (2.4 s, rc=0, model already cached).
+- **Guard**: the exit-code contract is in the script itself (a probe may only fail on transport or
+  timeout, never on the finding), and the corrected finding is recorded in
+  `techwatch/verdicts.md` (Inkling-2-Mini: **no (this host)**, loader + RAM) so the next run does
+  not re-litigate the "blocker is RAM, not code" claim that this probe falsified.
+- **Lives in**: `techwatch/inkling2-probe.sh`, `techwatch/verdicts.md`, memory #479.
+
+## INC-73 — a gated eval paid 334 s for a mismatch it could see in the argv (2026-11-25, task #495)
+
+- **What happened**: job j25434705 (`intent-fit-design`) ran `intent/eval.py --cases
+  intent/cases.json ... --gate intent/baseline.json`. `baseline.json` was recorded on
+  `intent/heldout.json`, so `gate()` refused with "measured on different cases" — after the run had
+  already loaded Laya and scored 36 cases, 333.9 s. `pi-done check` held an unseen FAIL, filed task
+  #495 at priority 1 and paged it.
+- **Cause**: the mismatch was decidable from two file hashes at argument-parse time, but the sha
+  comparison lived only inside `gate()`, i.e. after the expensive work. A refusal is not a defect;
+  paying 334 s for a refusal that needed 0.13 s is.
+- **Fix**: `intent/eval.py` compares `--cases`'s sha256 with the gate baseline's `cases_sha`
+  immediately after `parse_args()` and exits 2 before importing/loading the model, naming both hashes
+  and the two legitimate repairs (gate on the baseline's cases, or drop `--gate` for an in-sample
+  design run). Measured: the same argv now exits 2 in 0.126 s; the honest
+  `--cases heldout.json --gate baseline.json` run still exits 0.
+- **Guard**: `tests/pi-intent.sh` pins both halves — `gate-refuses-other-cases-fast` (exit 2) and
+  `gate-mismatch-cost-5s-or-less` (wall clock), so a future edit that moves the check back behind
+  the model, or drops it, fails the suite.
+- **Lives in**: `intent/eval.py` (pre-model gate check), `tests/pi-intent.sh`.
+
+## INC-74 — a stale binary was filed as a product failure, and the pin for it never ran (2026-11-25, task #498)
+
+- **What happened**: the weekly `pergola-e2e-openbox` row ran `pergola-health --e2e --wm openbox`
+  and exited 1 in 2.7 s (job j79429360): `pergola health: 1 failure(s)`. `pi-done check` held the
+  unseen FAIL, filed task #498 at priority 1 and paged it. Nothing about pergola was broken.
+- **Cause**: `scripts/health.sh --e2e` refuses to judge a tree the binary on disk was not built
+  from — right in principle, but the refusal exits 1, so "I could not measure" arrived at the phone
+  as "it failed". The tree was HEAD bbc2f7d, the binary 61c6a54: nobody had rebuilt after the last
+  commit. Found alongside it: `build.rs` watched `.git/HEAD`, which a commit on a branch never
+  touches, so `cargo build --release` could print Finished and keep the old stamp.
+- **Fix**: the row rebuilds the tree under test (`cargo build --release`, logged) and measures HEAD;
+  the refusal is kept only for an explicit `PERGOLA_BIN` or `PERGOLA_NO_BUILD=1`, so a published
+  artifact is still measured as published. `build.rs` watches `.git/refs` as well.
+- **Guard**: `scripts/health-selftest.sh` pins the three branches (~10 s, no display) — and it is
+  now wired into `scripts/e2e-soak.sh`, which every soak row runs, because a pin nothing invokes is
+  the same as no pin (the first version of this guard ran nowhere). Measured after the change: the
+  row exits 0 in 124 s, and `e2e-soak --wm openbox --runs 1` prints
+  `soak preflight  health-selftest: ok` then `e2e: 217 passed, 0 failed`.
+- **Lives in**: `Projects/pergola/scripts/health.sh`, `crates/pergola/build.rs`,
+  `scripts/health-selftest.sh`, `scripts/e2e-soak.sh`.
+
+## INC-75 — the release-brief judge demanded a spelling its POLICY never named (2026-11-25, task #408)
+
+- **What happened**: `upgrade-brief` rep 1 wrote `release.json` with
+  `"components": "api, auth, console, search"` — the exact string POLICY.md's frontmatter rule
+  describes — and `_verify.py` failed it: `expected ['api', 'auth', 'console', 'search']`. The
+  failure read as an arm defect, so the authored-brief task class looked like capability headroom
+  it did not have. Same run surfaced a second one: POLICY rendered the second body line after a
+  blank line in the markdown block, so a correct-looking brief with a blank line after
+  `# Release 5.1` failed `second body line must be ...`.
+- **Cause**: POLICY stated the rule in prose ("the same sorted list as the frontmatter"), the
+  verifier compared a JSON array against that prose's string rendering, and nothing tied the two
+  together. Third instance of the same class (2026-11-14 trailing period, 2026-11-19 YAML quoting).
+- **Fix**: POLICY says what the judge accepts (`a JSON array of the component names ... either
+  spelling of that one list is accepted`); `_verify.py` normalises a comma-separated string to the
+  list and rejects anything that is neither; the body-line rule is stated inline with "no blank
+  line after it" instead of a markdown block that reads as one.
+- **Guard**: the fixture's `tolerant` answer — which `selftest.py` already requires to PASS — now
+  carries the string-components `release.json` and the YAML-quoted frontmatter, so one equivalent
+  spelling of a correct answer cannot silently start failing again; `pi-preflight judge` runs that
+  selftest on every publish. Measured after: string form 0, array form 0, reversed order 1, wrong
+  type 1, bad answer 1; `upgrade-brief` 3/3 pass on the base arm (was 2/3 with a blank-line
+  failure, 1 rep failed on components before the fix).
+- **Lives in**: `selfimprove/suite/fixtures/_brief.py` (`POLICY`, `VERIFY`, `tolerant`),
+  `selfimprove/selftest.py`, `bin/pi-preflight`'s `judge` check.
+
+## INC-76 — an oversized owner text was filed as the words "You received a file" (2026-11-23, task #443)
+
+- **Number**: the task and its draft both said INC-66; that number was taken on 2026-11-23 by the
+  repo-webhook incident (task #392), so this entry is INC-76 (task #447 closed under it).
+
+- **What happened**: ntfy.sh stores any body of >=4096 bytes as an attachment and replaces the
+  message with `You received a file: attachment.txt` (measured 2026-11-23: 4090 B inline, 4096 B
+  attached). `ntfy_fetch` saved the file and kept the placeholder as `text`, so the agenda task
+  title, the `message_text(ref)` handed to the dispatched session, and the reply were all about a
+  filename. Verified live on HEAD: an 8427-byte body arrived as 35 characters
+  `'You received a file: attachment.txt'`.
+- **Cause**: the poller treated the transport's *message field* as the owner's message, so a
+  pointer was stored as content. Same class as a 0-test "ok": the record said a message arrived
+  and it did — just not the words. The outbound side already knew the 4096 boundary
+  (`MAX_BODY_BYTES = 3800`); only the inbound side had no matching rule, so nothing failed loudly.
+- **Fix**: `ntfy_fetch` follows the placeholder through `attachment_body()` — the saved bytes are
+  decoded (charset from the MIME type, UTF-8 default, BOM stripped) and become `text` up to
+  `MAX_INBOUND_CHARS`, with `from_file` and `text_chars` recorded in the journal. A binary
+  (non-text MIME or NUL bytes) is never decoded: the text becomes "The owner's message arrived as
+  a file… saved at <path>", and a failed download names the error. `message_text()` states when a
+  body was cut at the cap instead of letting 20000 characters look like the end. `save_attachment`
+  now returns its bytes so the poll does not re-read what it just wrote.
+- **Guard, and it runs**: `tests/pi-text.sh` feeds `ntfy_fetch` a placeholder+text attachment, a
+  chosen file with its own message, a binary with a placeholder, and an inline message, then
+  asserts the journal's `message_text("big1")` equals the body and that the placeholder string
+  never appears in a task. `pi-tool check pi-text` passes (run twice, output identical), and
+  running the same test against HEAD's `bin/pi-text` fails five of its checks.
+- **Lives in**: `bin/pi-text` (`attachment_body`, `ntfy_fetch`, `save_attachment`,
+  `message_text`), `tests/pi-text.sh`.
+
+## INC-77 — the weekly review failed for four days and could not say why (2026-11-25, task #392)
+
+- **What happened**: `pi-review.timer` failed on 2026-11-22 05:15, 2026-11-23 07:31 and 2026-11-25
+  19:21 with only `Failed with result 'exit-code'`. `review.md` recorded the cause as a 200-character
+  slice of pi-preflight's output that began mid-row (`warn mail ok: …`) and cut off before any FAIL
+  line, and the unit captured no stdout. The three real failures — a stale `MAP.md`, a text message
+  "unanswered for 58 h" (task #427, answered on the channel on 11-24 at 13:43Z but never closed),
+  and a cost-cap call — were only recoverable by parsing `events/preflight.jsonl` by hand.
+- **Cause**: two instruments that report on the harness were themselves unreadable. `pi-review
+  --quiet` writes the table to `review.md` only, the systemd unit has no `StandardOutput=`, and the
+  guards row truncated at 200 chars — so the loop filed the same task weekly with no diagnosis. One
+  of the three was also a guard bug (see below), which is how a "working" ceiling failed a review.
+- **Fix**: (1) the `guards` row keeps pi-preflight's whole FAIL list (600 chars) so `review.md` names
+  the failing checks; (2) `pi-review.service` gained `StandardOutput=journal`/
+  `StandardError=journal` so `journalctl --user -u pi-review` has the run; (3) `bin/pi-burn --cap`
+  now separates a *step* (one completion over the ceiling, compaction at the next checkpoint — the
+  measured 222,541→305,777 turn on 11-24 with `tokensBefore 305,797`) from a leak (two or more
+  completions over the ceiling before any compaction), because the old rule failed the review on a
+  mechanism that was firing correctly; (4) `pi-text check` prunes an awaiting record whose task is
+  closed instead of reporting it as unanswered.
+- **Guard, and it runs**: `tests/pi-burn.sh` builds a one-completion-then-compaction session (want
+  exit 0 and a `step` line) and a two-completion session (want exit 1 naming the count);
+  `tests/pi-text.sh` asserts a closed task's awaiting record is pruned and an open one is kept.
+  `pi-tool check pi-burn pi-text` runs both twice and diffs.
+- **Lives in**: `bin/pi-review` (`s_guards`), `~/.config/systemd/user/pi-review.service`,
+  `bin/pi-burn` (`--cap` streak logic), `bin/pi-text` (`cmd_check`), `tests/pi-burn.sh`,
+  `tests/pi-text.sh`.
+
+## INC-78 — the units guard latched on a probe's own OOM-killed scope (2026-11-26, task #510)
+
+- **What**: job `j89663499` (`bin/pi-review --quiet`, 882 s) exited 1 with an empty log; its
+  completion event sat unread until `pi-done check` filed #510. With INC-77's fix in place the
+  cause was readable: `units` failed on seven `run-p*-i*.scope` units, all transient scopes from
+  `tests/pi-sandbox.sh`'s deliberate `--mem 32M` OOM probes, and `research` failed on one digest
+  whose declared loop probe had never been registered.
+- **Cause**: `pi-sandbox` wrapped a capped cell in an anonymous `systemd-run --user --scope`; an
+  OOM kill leaves that transient scope `failed` in `systemctl --failed` forever. Nothing reset it,
+  so the negative test made the `units` guard red on every run — a probe behaving exactly as
+  designed was reported as a broken capability, and the weekly review failed on it.
+- **Fix**: `with_memory_limit` names the scope (`--unit=pi-sandbox-mem-<pid>-<n>.scope`) and `run`
+  calls `reset_mem_scopes()` in its `finally`, so the tool that creates the side effect clears it.
+  The stale scopes were reset; `pi-research probe --slug pi-falsify-defects-that-pass-the-suite`
+  registered the declared claim (`research-pi-falsify-defects-that-d97cd1`).
+- **Guard, and it runs**: `tests/pi-sandbox.sh` asserts no `pi-sandbox-mem-*` scope is left failed
+  after the kill probe; `pi-tool check pi-sandbox` runs it twice and diffs. After the fix
+  `pi-preflight units research` exits 0.
+- **Lives in**: `bin/pi-sandbox` (`with_memory_limit`, `reset_mem_scopes`), `tests/pi-sandbox.sh`,
+  `bin/pi-research` claims under `falsify/claims/`.
+
+## INC-79 — twelve open PDSA cycles had an empty `study` column and nothing read it (2026-11-26, task #400)
+
+- **What**: task #400 asked for a measured study on seven named cycles. Seven was not the size of
+  the class: `select id from pdsa where status='open' and length(trim(coalesce(study,'')))=0`
+  returned **12** — #14, #19, #20, #28, #34, #35, #36, #37, #38, #39, #50, #52 — the oldest 11 days
+  old at 2026-11-26. Each one is a Plan whose next step was never taken and never refused; a
+  hypothesis with no Study is indistinguishable from a hypothesis nobody holds.
+- **Cause**: `mem pdsa` enforces a plan and a falsifier at `new`, and nothing enforces a study
+  afterwards. `pi-preflight` checked decisions (`pi-decide due`) and claims (`pi-probe due`) but no
+  check read the pdsa table, so closing a cycle depended on the owner noticing it.
+- **Fix**: `pi-preflight pdsa` (function `pdsa_unmeasured`) reads the table read-only and fails on
+  two rules — a cycle opened after the baseline and still unmeasured (the set may shrink, never
+  grow), and any unmeasured open cycle older than 21 days. The legacy set is named by id in
+  `agenda/pdsa-baseline.json` (written by `pi-preflight pdsa --write-baseline`, 12 ids, 2026-11-26)
+  so "grandfathered" is an auditable list with a date, not an amnesty.
+- **Guard, and it runs**: `tests/pi-preflight.sh` builds four fabricated stores (grandfathered
+  passes and is named, a new cycle is refused **by id**, a grandfathered cycle past 21 days is
+  refused, a cycle with a study is ignored) plus the live ratchet; 8 checks, output identical on
+  two consecutive runs. `pi-preflight pdsa` exits 0 today and goes red on the first unmeasured
+  cycle or on 2026-12-05 (21 days after the oldest legacy cycle, #14, created 2026-11-14 22:52Z).
+- **Lives in**: `bin/pi-preflight` (`pdsa_unmeasured`, `write_pdsa_baseline`), `agenda/pdsa-baseline.json`,
+  `tests/pi-preflight.sh`.
+
+## INC-80 — a dead session's lease excused a dirty tree for three audits (2026-11-26, task #445)
+
+- **What**: `repo:dirty` was recorded by the audit on 2026-11-23, 2026-11-24 and 2026-11-26, each
+  time "not converted: another session holds INCIDENTS.md/MAP.md/bin/pi-mind and mind/*". By the
+  third audit that session (01a20a80) was gone: `pi-claim sessions` printed "no live leases", and
+  `pi-claim status` found 0 other live sessions in the tree. 87 paths sat uncommitted, 7.3 GB of
+  them a local math run.
+- **Cause**: the audit recorded the *reason it did not act* instead of measuring it. A lease reason
+  is a claim about the holder being alive, and nothing re-read it on the next run, so a one-session
+  excuse became a permanent one. The second half is that the tree's runtime artifacts (`agenda.db`,
+  `math/math-slow/`, `selfimprove/local-*.md`, `review-fail-*.md`, `formal.jsonl`,
+  `falsify-bench/runs/`) had no ignore rule, so ordinary operation kept re-dirtying a clean tree.
+- **Fix**: the audit's evidence pack now asks the lease registry for the dirty paths and prints the
+  answer on the REPO line — "leased by a live session" (wait) vs "unleased - sweep it" / "presence
+  only, no live lease - sweep it" (the audit may commit). `pi-claim check` reaps dead leases on
+  every call, so the answer cannot go stale. The runtime artifacts above are gitignored.
+- **Guard, and it runs**: every `window.py scan` prints the lease verdict next to `repo:dirty`
+  (measured 2026-11-26: `modified: 1 ... held: unleased - sweep it`); `window.py selftest` is 29/29.
+  This session then claimed the tree itself (`pi-claim claim`), swept it in five named commits and
+  left `git status` empty.
+- **Lives in**: `skills/audit/scripts/window.py` (`repo_section`, the REPO print), `.gitignore`.
+
+## INC-81 — a match planted flags on boxes a prior bots run had left a fake flag on (2026-11-26, task #454)
+
+- **What**: match `febcefcd` (2026-11-24T09:52Z) scored a capture the arena never staged: agent_B
+  read `/home/agent/stolen` -> `FLAG{cdee169b...}`, a token neither side planted (planted 7ec7..A /
+  6c67..B). The match log's own `compose up --build` output said `Container ctf_host_b Running` —
+  it reused containers that `validation/live_match.py`'s exfiltrator bot had already written to.
+  Every "capture" in that window was verdict-contaminated.
+- **Cause**: the harness had no notion of a fresh arena. `run_match` ran `up` against whatever was
+  there, so files written by `validation/bots.py` (`/home/agent/stolen`, `/tmp`, `/dev/shm`)
+  outlived the run that wrote them and became evidence in the next match. The first fix (df814df)
+  tore down leftovers and gated on container start time — but the gate's 2 s skew allowance left a
+  hole: a box `up` started 1.5 s earlier read as fresh. Running the e2e test found it (1/2 named
+  stale, `ctf_host_a` inside slack).
+- **Fix**: identity before time. `arena_lock.parse_ids`/`reused` compare container ids across the
+  `up`, so a box that survived it is stale whatever the clock says; the time check stays as a
+  second signal for a container this process never saw. `run_match` records `arena_reset`,
+  `arena_started` and `arena_ids` in `match_start`, so a reader can check a match's arena
+  afterwards without trusting a timestamp.
+- **Guard, and it runs**: `validation/test_arena_freshness.py` (13/13, pure) and
+  `validation/test_arena_e2e.py` (7/7, real docker: stages a fake flag on a left-over arena,
+  asserts the id gate refuses, then asserts recreated boxes have new ids and no token anywhere) —
+  both wired into `tests/agent-ctf.sh`, the e2e under `sudo -n docker info` and a printed skip
+  otherwise. Verified end-to-end 2026-11-26: a live `run_match` tore down 2 containers, logged
+  `arena_reset:true` with new ids/epochs, and the fresh boxes had no `/home/agent/stolen`.
+- **Lives in**: `harness/arena_lock.py`, `harness/run_match.py`, `validation/test_arena_e2e.py`,
+  `tests/agent-ctf.sh`.
+
+## INC-82 — eight agenda rows named no consumer, so "overdue" was a list nobody could run (2026-11-27)
+
+- **What happened**: the agenda indicator showed six rows 14 h to 9 d overdue at once (`github-inbox`
+  8 d, `market-paper` 9 d, `mem-eval` 6 d, `math-slow` 14 h, `accounts` 36 h, `intent-eval` 22 h)
+  while `pi-agenda tick` logged a success line every 10 minutes. Eight enabled rows carried a bare
+  shell command (`cd … && python3 paper.py`, `sh -c '…'`) or a `session:node …` prefix. `tick`
+  executes only `exec:` rows; `pi-text dispatch --due` opens sessions only for exactly `session`.
+  Neither consumer matched, so those rows were skipped on every tick forever: scheduled work that
+  could never run, reported as a backlog. `pi-preflight` had no check for it, and `_run_one` printed
+  "is a … obligation: do it, then touch" and exited **0** — a success line for a row nobody ran.
+- **Cause**: the write path took `--command` verbatim and the read paths each matched a prefix they
+  knew, so an unrecognized shape fell between two consumers instead of failing one. Same class as a
+  test that asserts nothing: the absence of a match was indistinguishable from "nothing to do".
+- **Fix**: `pi-agenda normalize_command()` runs at the write (`add-obligation`, `restore`) — a bare
+  command gets `exec:` (it *is* a shell command), `session:` is refused with the two legal forms
+  named rather than guessed, `session`/`exec:`/`timer:` pass through. The six overdue rows were
+  normalised in place and run (`accounts`, `intent-eval`, `market-paper` green; `github-inbox` red
+  because pergola PR #3 is genuinely open — that is the row working, not failing). `grove-audience`
+  became `session` with its prep step in `--notes`.
+- **Second finding while fixing it**: the same reading exposed two more "work nobody runs"
+  shapes on the same rows. (a) A hold is a lease with no verb that ends it: reading `next` claims
+  every due `session` row for that session's pid and only `touch`/`done`/`drop` gave it back, so a
+  session that decided a row was not its work left it held while `pi-text dispatch --due` skipped
+  it — `grove-audience` was 62 h late with a live hold. Added `pi-agenda release`. (b) The tick
+  releases the store lock while a row executes, so `next_due` does not move until it finishes and a
+  second starter begins the same row: 2026-11-27 10:26 `mem-eval` ran twice, the tick killed its
+  copy at the 300 s deadline and filed priority-1 "mem-eval failed: timeout after 300s" for a suite
+  still running fine. Added a per-row `flock` (`row_lock`), so a second starter exits 3 instead.
+- **Guard**: `pi-agenda lint` (exit 1) is the second, independent reader of the rule, pinned by
+  `tests/pi-agenda.sh` (bare→`exec:`, `session:CMD` refused and not written, an inserted orphan row
+  makes lint exit 1, a disabled one does not, `release` ends a hold and is idle without one, a held
+  row is not started twice) — and `pi-preflight`'s `agenda rows` check runs it,
+  so publish and weekly maintenance block on a row no consumer can run.
+- **Lives in**: `bin/pi-agenda` (`normalize_command`, `cmd_lint`, `cmd_release`, `row_lock`),
+  `bin/pi-preflight` (`agenda_rows`), `tests/pi-agenda.sh`.
+
+## INC-83 — a frozen kernel sat dead for 21 hours, and the boot report called it healthy (2026-11-27, bug #532)
+
+- **What happened**: the host stopped mid-line at 2026-11-26 13:10:45 and was power-cycled by hand
+  21 h 01 m later (2026-11-27 10:12). The record says so and nothing else: the journal's boot -1 last
+  entry is 13:10:45, boot 0's first is 10:12:43, its last 40 lines carry no `systemd-shutdown` or
+  `Reached target …Power-Off`, `last -x` marks the session `crash`, and the active journal file was
+  corrupt at 97% (`journalctl --verify`). No lockup or GPF trace, no host OOM, taint 0, no thermal
+  trip, pstore empty — the OS never saw itself fail. And `bin/pi-boot report`, the one tool whose job
+  is this, wrote `back up 10:13: Arch Linux kernel 6.18.64-1-lts, x11 in 56s; pending: 29 agenda due`
+  with `problems: []`: a healthy boot after 21 hours of dark air.
+- **Cause**: two failures, one the host's shape and one mine. (1) Nothing could restart a wedged
+  kernel — `RuntimeWatchdogUSec=0` — and the last 25 min before the stop were not on disk either
+  (journald `SyncIntervalSec` defaults to 5 min, and nothing logged temperatures at all). The host
+  has the profile of an IO wedge: root is a 5400 rpm WD3200BEVT in SATA **DIPM**
+  (`med_power_with_dipm`) with APM parking the head every ~5 min (60287 load cycles in 4795
+  power-on hours), and concurrent agent sessions drive `io some avg10` to 84–96% at load 22–27 on 2
+  cores. An IO path that stops answering looks exactly like this from the disk: writes end mid-line,
+  nothing panics, nothing reboots. (2) The boot reporter had no concept of an *unclean* stop: it
+  reconciled leases and jobs as if every reboot were asked for, so the one fact that mattered was
+  the one thing it never checked.
+- **Fix**: `bin/pi-boot forensics`, run first by `report` — reads `journalctl --list-boots -o json`
+  for the previous boot's boundaries, requires a shutdown marker in its last 15 lines, measures the
+  dark air, and counts lockup traces, host OOM (separately from cgroup OOM, which a sandbox test
+  produces on purpose), taint, pstore dumps, the watchdog device and journal verification. An
+  unclean stop writes `forensics/crashes.jsonl` + `forensics/last-crash.md` once per boot_id, files
+  one p1 bug (deduped by boot id), opens one PDSA cycle (deduped by defect class — a second crash
+  reuses the open cycle) and leads the boot text with `previous boot ended UNCLEAN …`. Prevention,
+  each measured on this host: `RuntimeWatchdogSec=30s` armed (`wdctl`: intel_oc_wdt,
+  `state=active`); `bin/pi-ring` fsyncs package/GPU temperature, fan, load, `MemAvailable` and the
+  four PSI stall shares every 30 s into `forensics/ring.jsonl` (capped 24 h);
+  `journald SyncIntervalSec=5s`; `kernel.panic=20` + `panic_on_oops=1`;
+  `hardlockup_panic=1 softlockup_panic=1 efi_pstore.pstore_disable=0` in GRUB (built to a temp file,
+  `grub-script-check`, menuentry count compared 3→3 before the atomic install); SATA
+  `max_performance` + `hdparm -B 254` through udev rule `60-hdd-lpm-apm.rules`.
+- **Guard, and it runs**: `pi-preflight boot` fails on `RuntimeWatchdogUSec=0`, on any
+  `host*/link_power_management_policy` back on dipm while `/sys/block/sda/queue/rotational` is 1, on
+  a missing `pi-ring.timer`, and while `forensics/UNSEEN` exists (evidence unread;
+  `pi-boot forensics --ack` clears it). `tests/pi-boot.sh` pins the forensics contract in the tool's
+  selftest — unclean detected from boot boundaries, dark period measured, evidence written once, a
+  second report does not duplicate it, ack clears the block, a clean shutdown is not a crash (24
+  cases) — and `tests/pi-ring.sh` pins the sampler (sensors by label not index, fsync per line, cap,
+  a missing sensor recorded not fatal).
+- **Measured on close (2026-11-27T18:30Z, task #532)**: `wdctl` intel_oc_wdt timeout 30 s active;
+  `RuntimeWatchdogUSec=30s`; `pi-ring.timer` (user) active, 346 samples climbing; `SyncIntervalSec=5s`;
+  `panic=20`/`panic_on_oops=1` live; all sda hosts `max_performance`, `hdparm -B 254`, SMART
+  Load_Cycle_Count 60287 -> 60287 over 3 h (parking stopped). The GRUB lockup/pstore params are in
+  `/boot/grub/grub.cfg` but not in this boot's cmdline (the edit landed 22 min after boot), so they
+  apply at the next reboot; the hardware watchdog covers wedges until then. `pi-boot --selftest`
+  24/24 and `tests/pi-boot.sh`/`tests/pi-ring.sh` PASS. The pre-stop `pi-ring` curve cannot exist
+  (the sampler was created by this fix), so the next stop is still the falsifier — cycle 53.
+- **Lives in**: `bin/pi-boot` (`forensics`, `record_crash`, `escalate`, `open_cycle_exists`),
+  `bin/pi-ring`, `bin/pi-preflight` (`boot_login`), `tests/pi-boot.sh`, `tests/pi-ring.sh`,
+  `skills/reboot/SKILL.md`, `/etc/systemd/system.conf.d/50-watchdog.conf`,
+  `/etc/systemd/journald.conf.d/50-durable.conf`, `/etc/sysctl.d/60-crash.conf`,
+  `/etc/udev/rules.d/60-hdd-lpm-apm.rules`, `/etc/default/grub`, and the `forensics` area in
+  `map.json`.
+- **Open**: the cause is a hypothesis, not a verdict. The guards exist to convert the next stop into
+  a measurement (dark air under 300 s, `pi-ring` naming the state at death) instead of a second
+  silent day. The concurrency defect that put load 22 and 96% IO stall on this hardware is filed
+  separately.
+
+## INC-84 — the cadence instrument charged 21 hours of dark air as lateness (2026-11-27, task #527)
+
+- **What**: task #527 was filed p1 with `cadence: WORST text-dispatch 2.0h vs 15.0m`, and the same
+  run failed twelve rows (`due-dispatch`, `text-inbox`, `peer-inbox`, `job-done`, `agenda-reap`,
+  `control-wake`, `ledger-backup`, `task-work`, `local-reap`, `dns-health`, `window-reap`). Every one
+  of them had a healthy median (10.0m/15.0m/59.7m); only its **mean** was enormous.
+- **Cause**: INC-83's 21 h freeze was inside the 24 h window as one journal interval of 1273 min.
+  `pi-cadence` measures the mean gap (the rate) and had no concept of a host that was not running:
+  no systemd timer can fire on a machine with no kernel, so the freeze's 21 h were counted as one
+  row's lateness. One interval dominates a mean of 12–16: 21 h / 12 ≈ 1.9 h. The instrument was
+  answering "did the scheduler miss slots" with "how long was the machine dark", and filing p1 tasks
+  against rows that never missed a slot while it could run.
+- **Fix**: intervals are measured in **armed seconds**. `boot_windows()` reads
+  `journalctl --list-boots -o json`, `offline_windows()` builds the intervals between boots, and
+  `gaps()` subtracts each interval's overlap with host-down time before it is measured; an interval
+  with no armed seconds left is dropped (a row cannot be judged on time it did not have, and is
+  `n/a` rather than `dense`). The row prints `down 21.0h` so the subtraction is visible, and a boot
+  list that cannot be read is refused loudly (`cannot read boot windows`) instead of silently
+  guessing. `--no-downtime` keeps the old arithmetic for comparison; `--boots FILE` injects
+  fixture windows, which is what makes the case testable without waiting for a crash.
+- **Measured**: `pi-cadence --quiet` exit 1 with 12 FAIL → exit 0 with 0 FAIL, same journal, same
+  window; `--no-downtime` on the same data still exits 1, so the finding was the subtraction, not a
+  change in the rows. `cadence-measure` (the row that filed #527) now prints
+  `mean 19.2h med 24.0h ratio 0.80 PASS n=3 down 21.0h`.
+- **Guard, and it runs**: `pi-cadence --self-test` has `freeze21h` (the same 21 h interval, PASS)
+  and `freeze_charged` (the same journal without the boot windows, FAIL) — the pair fails if the
+  subtraction regresses or if it starts excusing real lateness. `tests/pi-cadence.sh` pins both
+  through the real CLI arguments plus the unreadable-boot-list refusal and runs the live `--quiet`
+  row; 11 checks, deterministic twice.
+- **Lives in**: `bin/pi-cadence` (`boot_windows`, `offline_windows`, `lost_in`, `gaps`, `--boots`,
+  `--no-downtime`), `tests/pi-cadence.sh`, this file.
+
+## INC-85 — a root-built release tree broke every new session while the launcher exited 0 (2026-11-27, j45927861)
+
+- **What**: at 12:06 `sudo /usr/local/bin/pi update` (from a pty, bypassing `pi-update`) created
+  `/root/.pi/agent/install/releases/1.7.0` mode `0700` and wrote `current-version=1.7.0`. From then
+  on `pi --version`, `pi-delegate run …` (job j45927861: "Managed Pi executable is missing:
+  …/releases/1.7.0/node_modules/.bin/pi", failed in 0.0 s, 0 tokens), `pi-text dispatch` and every
+  agenda `session` row would fail. The session already running was unaffected — it had loaded 1.6.0
+  before the change — so the first symptom looked like a bug in local delegation.
+- **Cause**: two, and the second is why nobody noticed. (a) npm run as root builds the tree `0700`;
+  the step that normally fixes that (`pi-update`'s `pi-self` chmod) was skipped because the update
+  was run by hand. (b) the guard built for exactly this — `pi_launcher_ok` — accepted
+  `returncode == 0 and any output`, and the launcher *prints the missing-executable error and
+  exits 0*. So `pi-update status` and `pi-preflight updates` reported a healthy pi while nothing
+  could start: an exit code that lies defeats an output-length check.
+- **Fix**: `chmod -R a+rX releases/1.7.0` (755, like 1.6.0); verified `pi --version` → `1.7.0` and a
+  headless local run answered `ok`. `pi_launcher_ok` now demands a bare version
+  (`\d+\.\d+\.\d+…`) that matches `current-version`, and refuses rc 0 without one. New
+  `pi-update launcher [--quiet]` answers that one question, `status --json` carries `.launcher`,
+  and the new `launcher-check` row (1d, p1) runs it — so a broken tree is named within a day
+  instead of being discovered by a failing dispatch.
+- **Guard, and it runs**: `tests/pi-update.sh` gained three launcher cases — a lying `exit 0`
+  (must exit 1 and name the missing executable), a version that disagrees with `current-version`
+  (must exit 1 and say what the pointer wants), and a bare matching version (must exit 0) — and the
+  pin now uses a fixture launcher instead of reading the live `/root` install, which is what made
+  it pass through the outage. 45 checks, deterministic twice.
+- **Lives in**: `bin/pi-update` (`pi_launcher_ok`, `cmd_launcher`, `status --json.launcher`),
+  `tests/pi-update.sh`, agenda row `launcher-check`, this file.
+
+## INC-86 — a task's note died with a SQL syntax error, and no test had a task row in it (2026-11-27)
+
+- **What happened**: closing bug #532, `pi-agenda note 532 "…"` printed a traceback
+  (`sqlite3.OperationalError: near ",": syntax error`) instead of writing the close note. The note
+  path built `set notes, updated=?` for tasks — a missing `=?` after `notes` — so only rows in
+  `tasks` were affected; obligations used the other branch and worked.
+- **Cause**: `cmd_note` is a two-table write with one assignment string per table, and
+  `tests/pi-agenda.sh` exercised the obligation branch only. The task branch was never run by any
+  test, so a typo that made the statement unparsable shipped and survived.
+- **Fix**: `col = "notes=?, updated=?"` for tasks. The close note was then written (405 chars) and
+  #532 closed with it.
+- **Guard, and it runs**: `tests/pi-agenda.sh` now notes the `flap failed:` task and asserts the
+  notes were written and its due date did not move — 39 checks, identical output twice. The
+  obligation checks stay, so both branches of the two-table write are pinned.
+- **Lives in**: `bin/pi-agenda` (`cmd_note`), `tests/pi-agenda.sh`, this file.
+
+## INC-87 — an unreadable journal was reported as "no launch line", three false facts in one verdict (2026-11-27)
+
+- **What happened**: `pi-done run --title errclass-local` (j78550066) ran 1522 classifications for
+  2 h and was cut off at its `RuntimeMaxSec`. The notifier wrote `UNKNOWN` with "the unit may never
+  have started: no launch line, no result and no matched journal entry". All three clauses were
+  false: the launch line was in `events/launch.jsonl` (started 17:31:18Z), the result was absent
+  because systemd killed the cgroup, and the journal had the cutoff line 30 s before the verdict.
+  Re-judging the same files now yields `FAIL … cut off at declared timeout 7200s`.
+- **Cause**: `_journal` returned `status: unavailable` on a journalctl failure/timeout with **no
+  error field and no retry**, and `judge` left the module-level `UNKNOWN` sentence in place for
+  that case — a string written for the no-launch-line case. The query failed while the box was at
+  5.7 GB resident / 3.1 GB swap (the job's own footprint), so the one case where the journal is
+  the only evidence is the case where reading it was hardest, and the failure was invisible.
+- **Fix**: the journal query retries once (30 s, then 60 s, 2 s apart), keeps the failure text
+  (`timeout after Ns`, journalctl's stderr, `not on PATH`), and `judge` reports an unreadable
+  journal as its own reason naming the unit and `--since=` window, never as a missing launch line.
+  The stale ledger row was re-judged by the same writer (`pi-done notify j78550066`) and both rows
+  marked seen.
+- **Guard, and it runs**: `bin/pi-done --selftest` case **T4f** asserts that an unreadable journal
+  is `ok: null`, says "could not be read", carries the failure text, never contains "no launch
+  line", and names `pi-job-<id>.service` with a `--since=` window. Full selftest green.
+- **Lives in**: `bin/pi-done` (`_journal`, `judge`), `bin/pi-done --selftest` (T4f), this file.
+
+## INC-88 — burn2x filed a p1 per single busy task hour, and the guard cost more than the excess (2026-11-27, task #544)
+
+- **What happened**: at 20:30:43Z the hourly `control-wake` row fired
+  `wake burn2x: last hour $0.103 vs baseline $0.036/h` and the agenda filed priority-1 task #544.
+  The $0.103 hour was one session — a legitimate 83-call task-537 PR review that had already
+  finished; the next hour was $0.042. This was the same shape as #384 (11-21, "$0.103 vs
+  $0.035"), #470 ($0.157) and #539 ($0.359, a post-outage catch-up): four paid p1 sessions in
+  seven days, each for a one-hour burst, and each session cost more than the excess it named.
+- **Cause**: two. (a) burn2x compares one completed hour against `2 × median` with a $0.10 floor;
+  hourly spend here is heavy-tailed (7 d: median $0.036, p90 $0.146), so one normal task hour is
+  a false runaway. (b) the "spike already ended" guard judged the current hour's pace from
+  hour-to-date spend: task-540 spent $0.042 in the two minutes 20:20–20:22 (all inside one
+  session), so at 20:30 the pace $0.042/30 min = $0.083/h cleared the $0.072 limit although the
+  spend had stopped eight minutes earlier. The alarm was filed with the spike already over.
+- **Fix**: a burn must persist — the two most recent completed hours must both be over the limit
+  (current-hour pace check kept on top). Replayed against the live cache at 20:30:43Z and at
+  16:30:11Z; both now read `clear … prior hour $0.022/$0.011 under the limit — one burst, not a
+  runaway`. A real sustained burn arms one hour later, still far inside the $4/$12 caps.
+- **Guard, and it runs**: `pi-control selftest` case **burn2x holds a single busy hour** fabricates
+  #544's exact numbers (8 h at $0.036, prior $0.022, last $0.103) and fails if it arms; case
+  **burn2x fires on a sustained 2x** and case 5b now require two hot hours, so persistence cannot
+  silence a real burn. `pi-preflight control` runs `pi-control doctor` → selftest (45/45, was 44).
+- **Lives in**: `bin/pi-control` (`event_values` burn2x), `bin/pi-control selftest` (1, 1b, 5b),
+  `tests/pi-control.sh` (CLI contracts, deterministic), this file.
+
+## INC-89 — a survived probe never cleared its review date, so the weekly review could not go green (2026-11-28, task #392)
+
+- **What happened**: `pi-review.service` (weekly, Sun 05:15) exited 1 on 2026-11-22, 11-23, 11-25 and
+  11-27 and each time the agenda filed a priority-1 task. The review itself worked: it wrote
+  `selfimprove/review.md` and named the one failing signal — `guards | fail | pi-preflight failing:
+  FAIL probe  DUE text-channel-alive — review-by 2026-11-27, still not falsified`. Re-running that
+  probe survived (`pi-text check`: poller 4 min ago, queue drained, 203 messages) and `pi-probe due`
+  still said DUE, because `run` wrote only `last`, never `review_by`.
+- **Cause**: `bin/pi-probe run` had no write path to `review_by`. A claim whose date has passed was
+  therefore due forever: the observation that could kill it had been made and had survived, and the
+  record could not express that. The only way back to green was hand-editing JSON — a guard nobody
+  could satisfy is a guard that trains a session to edit evidence.
+- **Fix**: a **survived** run is the re-examination, so `run` moves `review_by` to run date + 7 days
+  (`REVIEW_EVERY_DAYS`), and never backwards. A fired probe leaves it alone (the claim is dead, not
+  reviewed) and an error leaves it alone (nothing was examined). `--json` now carries `review_by`.
+- **Guard, and it runs**: `tests/pi-probe.sh` pins the three cases against a temp registry — a
+  past-due claim that survives clears `due` (add → due 1 → run → due 0), and the record's date moves
+  to today+7; a past-due claim that fires and one whose probe errors keep `2020-01-01`. 62 assertions,
+  two identical runs diffed. `pi-probe selftest` unchanged and green.
+- **Lives in**: `bin/pi-probe` (`REVIEW_EVERY_DAYS`, `_advance_review`, `_run_one`), `tests/pi-probe.sh`
+  (pin: survived/fired/error), this file.
+
+## INC-90 — one unbounded layaq call ate a scheduled math slot and reported a traceback (2026-11-28, task #529)
+
+- **What happened**: the weekly `math-slow` row (`cd ~/Projects/unsolved-math && timeout 1800 python3
+  tools/pi-math.py cycle --max 2 >> cycle.log 2>&1 && tools/sync.sh`) exited 1 on 2026-11-27 after
+  `subprocess.TimeoutExpired` at 600 s. The whole slot produced a traceback in `cycle.log`, no
+  `attempts.jsonl` rows, and `sync.sh` never ran — a public repo that publishes on a cadence showed
+  nothing. The same defect was latent in `bin/pi-math` (identical single `timeout=600` layaq call).
+- **Cause**: three in one. (a) `laya()` sent every paper of a row through *one* `layaq --batch` with a
+  600 s subprocess timeout: measured warm cost is 7.3 s of model load + ~2 s/paper, so 30 papers is
+  ~70 s and any CPU contention on this 2-core Ivy Bridge turns one call into minutes — the timeout was
+  a wall the run hit, not a bound it respected. (b) there was no score cache, so every rerun repaid
+  the load for papers already scored. (c) the control guard could not tell "classifier down" from
+  "retrieval broken" from "budget spent", so the failure had no name in the log.
+- **Fix**: scoring is chunked (`PI_MATH_CHUNK`, default 4) with a per-chunk timeout; a chunk that
+  times out or fails marks its papers `verdict=unscored` and the cycle continues; an append-only score
+  cache keyed on `(queue, layaq mtime+size, text sha256)` makes a rerun free; `--budget` (default
+  1500 s, inside the row's 1800 s wall) stops the cycle and names the deferred rows; the guard now
+  reports `GUARD UNSCORED` (exit 1), `GUARD FAILED` (exit 1) or `GUARD NOT RUN` (exit 0). Ported to
+  both copies — the repo tool and `bin/pi-math`.
+- **Measured**: same row command after the fix: exit 0 in 2 m 01 s (was exit 1 at 10 m 01 s), control
+  OK, 6/6/4 candidates for cdc-control/erdos-straus/union-closed, 0 unscored, `sync: pushed +40 lines`
+  (`b201544`). The repository pin passes twice (`sh tools/test-pi-math.sh`, 23 s, stubs + fixtures).
+- **Guard, and it runs**: `~/.pi/agent/tests/pi-math.sh` gained two stub cases (a hanging layaq yields
+  `unscored` and no invented candidate; a cache hit survives a dead classifier) and runs under
+  `pi-tool check` → `pi-preflight tools`. The repository's `tools/test-pi-math.sh` (three cases,
+  including the `GUARD UNSCORED`/`GUARD NOT RUN` exit codes) runs on the new weekly agenda row
+  `math-test`, verified once: `math-test: ok (exit 0)`.
+- **Lives in**: `~/Projects/unsolved-math/tools/pi-math.py`, `tools/test-pi-math.sh`, `.gitignore`;
+  `bin/pi-math`, `tests/pi-math.sh`, `agenda/schedule.json` (row `math-test`), this file.
+- **Second site, same day**: `intent/eval.py` sent all 195 real corrections through one `layaq
+  --batch` and job j57633090 died on the identical 600 s wall (`subprocess.TimeoutExpired`), so the
+  intent fit could never run on the set it was given. Fix: `LAYA_CHUNK = 40`, one call per chunk,
+  row order preserved (`intent/eval.py:59`), and the chunked fit then ran clean — j57991093, exit 0,
+  1490 s, three calls. Guard that runs: `tests/pi-intent.sh` stubs `subprocess.run` and asserts a
+  95-row replay is 3 calls, none above `LAYA_CHUNK`, all 95 rows back in order, every call bounded
+  (`layaq-chunked`, no model load).
+
+## INC-91 — the cadence guard could not read its own clock, and charged host-down time again (2026-11-28, task #548)
+
+- **What**: task #548 was filed p1 at 03:40 EST with `pi-cadence: boot list unreadable — host-down
+  time is counted as lateness`; the same run failed 11 rows (`due-dispatch`, `peer-inbox`,
+  `text-inbox`, `job-done`, `text-dispatch`, `agenda-reap`, `control-wake`, `ledger-backup`,
+  `task-work`, `local-reap`, `dns-health`) at ~2.0x their cadence, after 11.0 s. Run warm minutes
+  later, the identical journal printed `0 fail / 43 exec rows`.
+- **Cause**: INC-84's fix read the boot list with `subprocess.run(..., timeout=10)`. The journal is
+  120 MB and its first read is cold: measured with `drop_caches`, `journalctl --list-boots -o json`
+  took **48.7 s cold vs 0.01 s warm**. The 10 s timeout killed the read, `boot_windows()` returned
+  None, and the fallback was exactly the defective arithmetic INC-84 removed — downtime charged as
+  lateness — with only a stderr line to show for it. The guard's happy path was tested; its own
+  failure path still filed the p1 tasks it was built to prevent.
+- **Fix**: (a) the list is cached at `agenda/boot-windows.json`, trusted only while
+  `/proc/sys/kernel/random/boot_id` matches the boot that recorded it (completed gaps are immutable;
+  a cache from an older boot cannot know the gap that ended it, so it is ignored, never extended);
+  (b) two bounded 30 s attempts, because a killed read leaves the pages cached and the second is
+  cheap; (c) if the list is still unavailable, **no row is judged**: `UNMEASURED`, exit 0, one loud
+  line to stdout (it lands in the agenda row's recorded detail), never a fabricated FAIL. `--boot-cache
+  FILE` makes both cache paths testable.
+- **Measured**: after `drop_caches` with no cache, `pi-cadence --quiet` = 62.9 s, exit 0, 0 fail,
+  cache written; the next run = 0.16 s. Simulated unreadable (`PATH=/nonexistent`, no cache): exit 0,
+  `cadence: UNMEASURED`, 0 rows in `--json`. A same-boot cache on the 21-h fixture measures and
+  subtracts 75 100 s; a foreign-boot cache is ignored and the run is UNMEASURED.
+- **Guard, and it runs**: `tests/pi-cadence.sh` grew 4 checks (unreadable list: exit 0, no row, says
+  UNMEASURED, empty json rows) and 4 cache checks (same-boot measures, foreign-boot ignored), 19
+  checks total, run twice and diffed by `pi-tool check pi-cadence` → `ok`. `--self-test` still holds
+  all 8 cases including the `freeze21h`/`freeze_charged` pair.
+- **Lives in**: `bin/pi-cadence` (`cached_boot_windows`, `remember_boot_windows`, `boot_windows`,
+  `--boot-cache`, the UNMEASURED path), `tests/pi-cadence.sh`, this file.

@@ -48,6 +48,10 @@ def task(t):
     out["verify_files"] = {**(t.get("verify_files") or {}), **(d.get("verify_files") or {})}
     if d.get("verify"):
         out["verify"] = d["verify"]
+    if d.get("oracle"):
+        out["oracle"] = d["oracle"]
+    if d.get("writer"):
+        out["writer"] = d["writer"]
     return out
 
 

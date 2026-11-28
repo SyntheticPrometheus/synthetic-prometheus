@@ -23,8 +23,8 @@ method: pi-web over HN, arXiv, model cards and release notes, 2026-06..2026-11 w
 - bin/pi-techwatch source list — create — evidence `artificialanalysis.ai/models/celeris-1` — add model-card and release-note feeds; two of the six findings came from GitHub release pages, not from HN.
 
 ## Loops
-- loop: model-routing-eval — metric: escalation rate and cost per answered task — falsifier: the staged router costs more per answered task over 100 tasks — guard: intent/eval.py --gate — cadence: intent-eval (7d)
-- loop: techwatch-window — metric: new models reported per month with a primary source — falsifier: a month where the only entries are benchmark bumps — guard: bin/pi-techwatch --check — cadence: techwatch
+- loop: model-routing-eval — metric: escalation rate and cost per answered task — falsifier: the staged router costs more per answered task over 100 tasks — guard: intent/eval.py --gate — probe: none — the eval is minutes long; the intent-eval row owns the run — cadence: intent-eval (7d)
+- loop: techwatch-window — metric: new models reported per month with a primary source — falsifier: a month where the only entries are benchmark bumps — guard: bin/pi-techwatch --check — probe: bin/pi-techwatch --check — cadence: techwatch
 
 ## Debate
 - FOR: a routed two-model pipeline is measured cheaper (74% cost cut reported by LangChain on 7% of calls) and Switchyard is open source / AGAINST: our own 7-way routing benchmark had Laya at 25% vs 54%, so a router change must pass intent/eval.py, not a vendor blog

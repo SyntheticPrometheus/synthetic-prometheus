@@ -1,0 +1,137 @@
+{
+ "relevance_vs_originality_pearson": -0.908,
+ "relevance_auc_on_vs_off": 0.845,
+ "gate_pass_rate": {
+  "on_topic": "2/7",
+  "off_topic": "0/6"
+ },
+ "relevance_of_default": 0.464,
+ "A_reachability": {
+  "target": 0.35,
+  "default_clears": true,
+  "on_topic": {
+   "n": 7,
+   "mean": 0.266,
+   "min": 0.117,
+   "max": 0.396
+  },
+  "off_topic": {
+   "n": 6,
+   "mean": 0.126,
+   "min": 0.037,
+   "max": 0.254
+  },
+  "separation": -0.137,
+  "pass": false
+ },
+ "B_discrimination": {
+  "paraphrase": {
+   "n": 2,
+   "mean": 0.188,
+   "min": 0.122,
+   "max": 0.253
+  },
+  "mechanism": {
+   "n": 7,
+   "mean": 0.71,
+   "min": 0.445,
+   "max": 0.892
+  },
+  "separation": 0.192,
+  "pass": true
+ },
+ "rows": [
+  {
+   "group": "on",
+   "id": "recombine",
+   "relevance": 0.217,
+   "dist_default": 0.892
+  },
+  {
+   "group": "on",
+   "id": "invert",
+   "relevance": 0.372,
+   "dist_default": 0.665
+  },
+  {
+   "group": "on",
+   "id": "subtract",
+   "relevance": 0.396,
+   "dist_default": 0.445
+  },
+  {
+   "group": "on",
+   "id": "scale",
+   "relevance": 0.149,
+   "dist_default": 0.847
+  },
+  {
+   "group": "on",
+   "id": "analogize",
+   "relevance": 0.322,
+   "dist_default": 0.673
+  },
+  {
+   "group": "on",
+   "id": "represent",
+   "relevance": 0.292,
+   "dist_default": 0.612
+  },
+  {
+   "group": "on",
+   "id": "exploit-asset",
+   "relevance": 0.117,
+   "dist_default": 0.836
+  },
+  {
+   "group": "off",
+   "id": "sourdough",
+   "relevance": 0.254,
+   "dist_default": 0.751
+  },
+  {
+   "group": "off",
+   "id": "lamps",
+   "relevance": 0.217,
+   "dist_default": 0.84
+  },
+  {
+   "group": "off",
+   "id": "photos",
+   "relevance": 0.07,
+   "dist_default": 0.864
+  },
+  {
+   "group": "off",
+   "id": "wheel",
+   "relevance": 0.058,
+   "dist_default": 0.95
+  },
+  {
+   "group": "off",
+   "id": "coffee",
+   "relevance": 0.119,
+   "dist_default": 0.932
+  },
+  {
+   "group": "off",
+   "id": "clover",
+   "relevance": 0.037,
+   "dist_default": 0.936
+  },
+  {
+   "group": "paraphrase",
+   "id": "p1",
+   "relevance": 0.47,
+   "dist_default": 0.122
+  },
+  {
+   "group": "paraphrase",
+   "id": "p2",
+   "relevance": 0.468,
+   "dist_default": 0.253
+  }
+ ],
+ "pool_originality": 0.71,
+ "pool_diversity": 0.771
+}

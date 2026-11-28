@@ -360,3 +360,28 @@ python3 signals.py        # which signal predicts a wrong answer (cross-model: 1
 
 Both scripts unload other models first and print the table above; `signals.py` writes
 `signals.json` beside the script with every answer if you need to re-grade differently.
+
+## Daily shift practice (owner 2026-11-27)
+
+Standing instruction: spend time every day trying to move as much work as possible onto local
+models. It is an agenda row (`local-shift`, 1d, session), not a memory — the notes carry the
+protocol, and two guards make it real:
+
+1. **Measure first, from logs.** `bin/pi-model-share --days 14` says where the cloud turns are
+   (interactive sessions 59%, `pi-text` answer sessions 20%, delegated child sessions 20%); there is
+   no point guessing. Baseline 2026-11-27: **5.53%** of inference units local, 0.14% of generated
+   tokens, $0.
+2. **Move one job a day, acceptance first.** Pick a bulk/batch-shaped job from that day's queue and
+   take it local: `local-batch`/`laya-label` with the agreement gate for labelling,
+   `pi-delegate run --allow-local` for narrow verifier/worker contracts (CLAIM + ACCEPTANCE). A run
+   counts only when a check passes or the cloud answer is reproduced; the residue escalates to cloud.
+   Never route a whole session through a local model.
+3. **Guards that run.** `local-shift-drift` (1d, p1) runs `bin/pi-model-share --check`: it keeps the
+   best-seen share in `model-share/state.json` and exits 1 when the last 14 days fall >20% below it,
+   so a shift once made cannot quietly disappear. Goal `local-share`: 25% of inference units in 90
+   days.
+
+Constraints measured while doing this: the router serves one model at a time (`--models-max 1`), so
+two pipelines on different GGUFs serialise; a 3B verifier contract with a 3.2k prompt is minutes,
+not seconds; and `earlyoom` prefers `llama-server`, so a batch under memory pressure is killed and
+resumed from `-o` rather than completed in one go.

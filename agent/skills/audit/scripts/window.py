@@ -244,6 +244,9 @@ def money_section(days: float) -> dict:
         # opened before the current reserve is cost history, and the audit must not rank it as a
         # live driver. Older two-column output still parses because the tag is optional.
         top = re.findall(r"^\s*([\d.]+)\s+([\d.]+)%\s+(?:(live|sunk)\s+)?(/.*)$", text, re.M)
+        # (name, share): the order is pinned by a selftest case, because the printer once unpacked
+        # this as (share, name) and died formatting a str with :.1f — which killed the pack after
+        # MONEY, so SCHEDULE/GUARDS/DELEGATION never printed and the window was never recorded.
         out["top_sessions"] = [((t[2] or "live") + ":" + t[3].split("/")[-1][:44], float(t[1]))
                                for t in top[:3]]
     else:
@@ -354,6 +357,11 @@ def delegation_section() -> dict:
     if m:
         out.update(dispatches=int(m.group(1)), verified=int(m.group(2)),
                    unverified=int(m.group(3)))
+        # `expire` bounds how long an unverified dispatch can sit (pi-delegate expire --days N),
+        # so a plain unverified count is a routine number, not a finding: the older-than-7d figure
+        # is the one that means nothing is bounding it. None = the report did not say.
+        m7 = re.search(r"unverified \d+ \((\d+) older than 7d\)", text)
+        out["unverified_stale"] = int(m7.group(1)) if m7 else None
     roster = {p.stem for p in (AGENT / "agents").glob("*.md")}
     used = set(re.findall(r"^\s*(\w+)\s+n=", text, re.M))
     # on failure `used` is empty and every agent looked never-dispatched, which fired a
@@ -417,7 +425,25 @@ def repo_section(since: float) -> dict:
     # prefix, not substring: `my-percolation/real.py` is not a generated path
     real = [l for l in lines if not any(l[3:].lstrip().startswith(g) for g in gen)]
     size = sum(p.stat().st_size for p in SESSIONS.glob("*/*.jsonl"))
-    return {"modified": len(real), "examples": [l[:70] for l in real[:6]], "sessions_gb": size / 1e9}
+    # Who is the dirt? `repo:dirty` was recorded "not converted: another session holds these
+    # paths" for three consecutive audits (2026-11-23..26) and the holder was already dead by the
+    # third; a lease nobody re-checks is a permanent excuse (task #445). Ask the registry each
+    # time: exit 2 = a *live* session owns a path, 3 = presence only, 0 = free. Dead leases are
+    # reaped by the check itself, so the answer cannot go stale.
+    held = ""
+    if real:
+        paths = [l[3:].strip() for l in real if len(l) > 3][:100]
+        rc, _out = run([str(AGENT / "bin" / "pi-claim"), "check", str(AGENT), *paths], 90)
+        if rc == 2:
+            held = "leased by a live session"
+        elif rc == 3:
+            held = "presence only, no live lease - sweep it"
+        elif rc == 0:
+            held = "unleased - sweep it"
+        else:
+            held = f"lease check failed (exit {rc})"
+    return {"modified": len(real), "examples": [l[:70] for l in real[:6]],
+            "sessions_gb": size / 1e9, "held": held}
 
 
 def suite_section() -> dict:
@@ -504,7 +530,10 @@ def scan(args) -> int:
     # treating "4 of 10 lessons shown" as a suspect made every audit re-open it (2026-11-20).
     if mem.get("pinned_dropped"):
         suspects.append("memory:pinned-dropped")
-    if deleg.get("unverified"):
+    stale = deleg.get("unverified_stale")
+    # None means the flow report did not carry the age, so fall back to the raw count rather than
+    # reading silence as "all fresh" — the same rule as an unreadable instrument.
+    if (stale if stale is not None else deleg.get("unverified")):
         suspects.append("delegation:unverified")
     if deleg.get("never_dispatched"):
         suspects.append("delegation:unused-roster")
@@ -539,7 +568,7 @@ def scan(args) -> int:
           f" · sample {money.get('burn_sample_age_h', '?')}h old")
     for band, share in money.get("bands") or []:
         print(f"  context band {band:<10} {share:5.1f}% of spend")
-    for share, name in money.get("top_sessions") or []:
+    for name, share in money.get("top_sessions") or []:
         print(f"  top session {share:5.1f}% {name}")
     if cap:
         print(f"  ceiling {cap.get('ceiling', 0):,} · above {cap.get('above_calls', 0)} call(s) "
@@ -581,7 +610,8 @@ def scan(args) -> int:
           + (f" · pinned dropped {mem['pinned_dropped']}" if mem.get("pinned_dropped") else "")
           + (f" · cut: {', '.join(mem.get('drops') or [])}" if mem.get("drops") else ""))
     print(f"\n## REPO  {repo.get('modified', '?')} uncommitted path(s) outside generated files · "
-          f"sessions {repo.get('sessions_gb', 0):.2f} GB")
+          f"sessions {repo.get('sessions_gb', 0):.2f} GB"
+          + (f" · {repo['held']}" if repo.get("held") else ""))
     for e in repo.get("examples") or []:
         print(f"  {e}")
     print(f"\n## SUITE  {suite.get('covered_tags', '?')}/{suite.get('suite_tasks', '?')} tasks "
@@ -807,6 +837,46 @@ def selftest() -> int:
         money = money_section(1.0)
         check("cap-failure-is-error-not-fail", (money["cap"]["fail"], money["cap"].get("error")),
               ([], "burn: no settings"))
+        # 4b. a working --drivers prints: the pair is (name, share) and the pack must survive the
+        # top-session lines. Regression 2026-11-24: the printer unpacked them the other way, a
+        # ValueError killed scan() after MONEY, and an audit row ran unrecorded.
+        import io
+        outputs["pi-burn"] = (0, "= $1.11/day\n  <10k   0.19   16.8%\n"
+                                 "      0.06   5.4% live /sessions/a.jsonl\n")
+        buf, old = io.StringIO(), sys.stdout
+        sys.stdout = buf
+        try:
+            rc = scan(argparse.Namespace(since="1h", fast=True, record=False, json=False))
+        except Exception as exc:
+            rc, buf = f"crash {type(exc).__name__}: {exc}", io.StringIO()
+        finally:
+            sys.stdout = old
+        # assert the share *and* the name: pinning only "top session" would pass for a printer
+        # that dropped the number the crash was in.
+        check("scan-prints-top-session",
+              (rc in (0, 1),
+               bool(re.search(r"top session\s+5\.4% live:a\.jsonl", buf.getvalue()))),
+              (True, True))
+        outputs["pi-burn"] = (1, "burn: no settings")
+        # 4c. an unverified count is routine when `expire` bounds it; only dispatches older than
+        # 7d mean nothing is bounding them, and a report that does not say keeps the old rule.
+        def pack_with(flow: str) -> str:
+            outputs["pi-delegate"] = (0, flow)
+            b, old = io.StringIO(), sys.stdout
+            sys.stdout = b
+            try:
+                scan(argparse.Namespace(since="1h", fast=True, record=False, json=False))
+            finally:
+                sys.stdout = old
+            return b.getvalue()
+
+        fresh = pack_with("dispatches 9 | verified 3 | unverified 6 (0 older than 7d) | expired 0")
+        stale = pack_with("dispatches 9 | verified 3 | unverified 6 (4 older than 7d) | expired 0")
+        silent = pack_with("dispatches 9 | verified 3 | unverified 6")
+        check("delegation-fresh-is-not-a-suspect",
+              ("delegation:unverified" in fresh, "delegation:unverified" in stale,
+               "delegation:unverified" in silent), (False, True, True))
+        outputs["pi-delegate"] = (125, "timeout")
         check("guards-timeout-not-green",
               (guards_section(False)["rc"], guards_section(False)["error"]), (125, "timed out"))
 

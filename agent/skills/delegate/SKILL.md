@@ -5,7 +5,7 @@ description: Decide whether, what, to whom and in what order to delegate — par
 
 # Delegating work
 
-Policy of record: `~/.pi/agent/delegation/policy.md` (v3). Contracts: `delegation/contracts.md`.
+Policy of record: `~/.pi/agent/delegation/policy.md` (v4). Contracts: `delegation/contracts.md`.
 Ledger: `delegation/ledger.jsonl`. Roster: `~/.pi/agent/agents/*.md`. This file is the *procedure*.
 
 One line: **delegate for context isolation, a verified partition, or independence — never for
@@ -168,7 +168,11 @@ pi-delegate verdict fail --last --note "digest missed the socket writer in proxy
 ```sh
 pi-delegate flow  --days 30          # throughput, cycle time, first-pass yield, rework, $/verified pass
 pi-delegate report                   # per agent×bucket posterior + KEEP/DROP/MEASURE
+pi-delegate backlog --days 30        # rows nobody judged; --file-task opens one agenda task while N>0
 ```
+
+The weekly `delegation-backlog` row runs `backlog --quiet --file-task`; close a row with a verdict,
+never with a bulk `expire` (it needs `--force` because it erases the evidence).
 
 - KEEP / DROP / MEASURE per cell; a cell with mostly unverified rows is MEASURE, never success.
 - A policy change needs evidence: `selfimprove/run.py --subagent --arm arms/deleg-par.md --reps 3`

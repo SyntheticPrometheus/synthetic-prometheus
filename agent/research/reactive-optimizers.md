@@ -189,3 +189,29 @@ apply → retry no-op → expired token dropped with its journal line, and agend
 while exit 2 files exactly one p1 task that a re-tick re-annotates instead of duplicating. Before this,
 the whole controller was covered only by its own in-process `selftest` (31/31) — green mechanism,
 unproven wiring, which is the precise shape of the failure it was written to prevent.
+
+## Wired, second pass (2026-11-24, tasks #132 → #372)
+
+The gap above was not a mechanism defect, it was a missing consumer. The two places on this host
+that pick a plan once and then apply it minutes later are the session dispatchers:
+
+- `pi-text dispatch --due` plans the whole overdue set at t0 (`due_work()`), then runs one session per
+  row, up to 900 s each — so the plan for the third row can be 15 min old when it starts.
+- `pi-text dispatch --tasks` (the hourly `task-work` row) picks candidates once, then runs one session
+  per task with the same 900 s ceiling, on tasks another session may have claimed meanwhile.
+
+Both now mint a token at plan time (`due_propose()` / `task_propose()`, keys `due-<id>` / `task-<id>`,
+`DUE_TTL = TASK_TTL = 900` s = one session) and start the session only through
+`pi-control act TOKEN -- pi-text due-one|task-one --item '<json>'`. Exit 4 is a dropped plan: the
+dispatcher writes `route: due-dropped|task-dropped` to `text/dispatch.jsonl` and the row waits for the
+next tick instead of a session acting on a moved state. If `pi-control` itself is unusable the session
+still runs (a due row is more urgent than a missing token) but is recorded as `*-planless`, and
+`pi-preflight`'s `control consumer` check fails on it — plus on any session that started without a
+minted token at all, in the window since `bin/pi-text` last changed.
+
+`act` also stopped holding `control/lock` across the command it runs: it validates and claims under the
+lock, runs outside it, then records. With a 900 s session behind the token, the old shape would have
+frozen every other propose/act and the hourly `control-wake` row for the length of a session.
+`tests/pi-control.sh` pins that with a timeout, not a duration (a second `propose` must land while a 3 s
+`act` is still applying); `tests/pi-text.sh` drives both loops through a sandboxed real `pi-control` and
+asserts `journal: propose,apply` plus the drop path (`due-dropped`, no session started).

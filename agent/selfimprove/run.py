@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -29,6 +30,10 @@ RUNS = HERE / "runs"
 PI = shutil.which("pi") or "/usr/bin/pi"
 AGENT_DIR = Path(os.environ.get("PI_AGENT_DIR", str(Path.home() / ".pi" / "agent")))
 SUBAGENT_EXT = AGENT_DIR / "extensions" / "subagent" / "index.ts"
+# The invocation is part of the frozen evaluation contract (contract.py), so it lives here once
+# and is read, never copied: a flag added inline would otherwise escape the contract hash.
+AGENT_FLAGS = ["--no-session", "-ne", "-ns", "-nc", "-np", "--no-mcp"]
+DEFAULT_TOOLS = "read,bash,edit,write"
 
 
 def suite_sha(root=None, suite_path=None):
@@ -155,57 +160,196 @@ def budget_labels(timed_out, verifier_timed_out, cost, cost_limit):
     return labels
 
 
+def answer_sha(files):
+    """The public commitment for a held-out task's judge files."""
+    return hashlib.sha256(json.dumps(files or {}, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def check_commitment(task, entry):
+    """Refuse a sealed entry that does not hash to the commitment frozen before the candidate ran.
+    The entry is {verify_files, selftest}; committing to the known-good answer too means a later
+    edit to what "correct" means is caught, not just an edit to the judge files."""
+    want = task.get("answer_commit")
+    got = answer_sha(entry)
+    if want and got != want:
+        raise SystemExit(f"REFUSE: sealed answers for {task['id']} do not match the frozen "
+                         f"answer_commit ({got[:12]} != {want[:12]})")
+    return entry
+
+
 def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False, model=None,
-             mem_guard_mb=1200, mem_cap_mb=2500, verify_timeout=60, cost_limit=None):
+             mem_guard_mb=1200, mem_cap_mb=2500, verify_timeout=60, cost_limit=None, answers=None):
     workdir.mkdir(parents=True, exist_ok=True)
     task = fixtures.task(task)          # expand large generated inputs, judge files, verifier
     for name, content in task.get("files", {}).items():
         (workdir / name).parent.mkdir(parents=True, exist_ok=True)
         (workdir / name).write_text(content)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PI_")}
-    tools = "read,bash,edit,write"
-    cmd = [PI, "--no-session", "-ne", "-ns", "-nc", "-np", "--no-mcp"]
+    tools = DEFAULT_TOOLS
+    base_cmd = [PI, *AGENT_FLAGS]
     if subagent:
         # delegation arm: the only enabled extension is the subagent tool + the agents/ roster
         tools += ",subagent"
-        cmd += ["-e", str(SUBAGENT_EXT)]
+        base_cmd += ["-e", str(SUBAGENT_EXT)]
     if model:                      # --model local/<gguf> runs the suite offline ($0)
-        cmd += ["--model", model]
-    cmd += ["--tools", tools, "--mode", "json" if usage_mode else "text",
-            "--append-system-prompt", arm_text, task["prompt"]]
-    # memory guard: a global OOM on this 7.8 GB box killed the X session once (2026-11-14).
-    # Refuse to start a run that cannot fit, and cap the child's cgroup when systemd-run exists.
-    if mem_available_mb() < mem_guard_mb:
-        return {"id": task["id"], "pass": False, "verify_rc": -1,
-                "verify_err": f"skipped: only {mem_available_mb()} MB available "
-                              f"(guard {mem_guard_mb} MB)",
-                "agent_rc": -1, "wall_s": 0.0, "reply": "", "usage": {}, "files": [],
+        base_cmd += ["--model", model]
+    base_cmd += ["--tools", tools, "--mode", "json" if usage_mode else "text",
+                 "--append-system-prompt", arm_text]
+    # An interactive task carries a judge-owned oracle program. It is written OUTSIDE the workdir,
+    # so the arm can neither read nor edit it between turns; {oracle} in the probe/verify commands
+    # is replaced with its path. Without an oracle this is exactly the single-turn runner.
+    oracle = task.get("oracle")
+    oracle_dir = Path(tempfile.mkdtemp(prefix="oracle-")) if oracle else None
+    if oracle:
+        judge = oracle_dir / "judge.py"
+        judge.write_text(oracle["code"])
+        judge.chmod(0o600)
+    # A task may also start a judge-owned *shipper* before the arm, which appends to the workdir
+    # while the arm works (the held-out/stochastic class, cycle 20). Its waves arrive on stdin, so
+    # the shards it has not written yet exist nowhere on the arm's filesystem: the arm can wait for
+    # the lock or be stale, but it cannot read ahead. The runner waits for it to exit before the
+    # verifier runs, so the verifier folds a settled directory.
+    writer = task.get("writer")
+    writer_dir = Path(tempfile.mkdtemp(prefix="writer-")) if writer else None
+    writer_proc, writer_t0, writer_state = None, 0.0, {}
+
+    def start_writer():
+        nonlocal writer_proc, writer_t0
+        wpath = writer_dir / "writer.py"
+        wpath.write_text(writer["code"])
+        wpath.chmod(0o600)
+        writer_t0 = time.time()
+        p = subprocess.Popen([sys.executable, str(wpath)], cwd=workdir, env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+        p.stdin.write(json.dumps(writer.get("waves") or []))
+        p.stdin.close()
+        # handshake: start the arm only once the shipper holds the lock, so "the shipper is
+        # running" is true on the arm's first look rather than a race it could win by being fast
+        ready = workdir / "logs" / ".shipper.pid"
+        deadline = time.time() + int(writer.get("ready_timeout_s", 15))
+        while time.time() < deadline and p.poll() is None and not ready.exists():
+            time.sleep(0.05)
+        writer_proc = p
+        return p.poll() is None
+
+    def stop_writer():
+        """Wait for the shipper to finish, then reap it. A shipper that never exits is killed by
+        group and labelled a budget hit, exactly like any other bounded child."""
+        if not writer_proc:
+            return
+        timed_out = False
+        try:
+            writer_proc.wait(timeout=int(writer.get("timeout_s", 120)))
+        except subprocess.TimeoutExpired:
+            _kill_group(writer_proc)
+            try:
+                writer_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            timed_out = True
+        writer_state.update({"rc": None if timed_out else writer_proc.returncode,
+                             "wall_s": round(time.time() - writer_t0, 1),
+                             "timed_out": timed_out})
+        shutil.rmtree(writer_dir, ignore_errors=True)
+
+    def judge_path(cmd):
+        return cmd.replace("{oracle}", str(oracle_dir / "judge.py")) if "{oracle}" in cmd else cmd
+
+    def arm_call(prompt):
+        cmd = list(base_cmd) + [prompt]
+        # memory guard: a global OOM on this 7.8 GB box killed the X session once (2026-11-14).
+        # Refuse to start a run that cannot fit, and cap the child's cgroup when systemd-run exists.
+        if mem_available_mb() < mem_guard_mb:
+            return None, f"only {mem_available_mb()} MB available (guard {mem_guard_mb} MB)"
+        if shutil.which("systemd-run"):
+            cmd = ["systemd-run", "--user", "--scope", "--quiet",
+                   "-p", f"MemoryMax={mem_cap_mb}M", "-p", "MemorySwapMax=1G", "--"] + cmd
+        out, err, rc, timed_out = run_bounded(cmd, cwd=workdir, env=env, timeout=timeout)
+        if usage_mode:
+            text, use, ident = parse_json_stream(out)
+        else:
+            text, use, ident = out.strip(), {"input": 0, "output": 0, "cost": 0.0, "turns": 0}, {}
+        return {"text": text, "usage": use, "ident": ident, "rc": rc,
+                "timed_out": timed_out, "err": err}, None
+
+    max_turns = int((oracle or {}).get("max_turns", 1)) if oracle else 1
+    feedback = ""
+    turns = []
+    if writer:
+        start_writer()
+    t0 = time.time()
+    for turn in range(1, max_turns + 1):
+        prompt = task["prompt"] if turn == 1 else (
+            task["prompt"] + "\n\n## Oracle feedback (revision turn " + str(turn) + ")\n"
+            "A deterministic probe ran your artifact and it failed:\n\n" + feedback[:3000] +
+            "\n\nYour files persist in this directory. Re-read the spec and your script, fix the "
+            "cause (do not special-case one input), and leave the artifact in place.")
+        res, skipped = arm_call(prompt)
+        if skipped:
+            turns.append({"turn": turn, "skipped": skipped})
+            break
+        turns.append({"turn": turn, "agent_rc": res["rc"], "timed_out": res["timed_out"],
+                      "usage": res["usage"], "ident": res["ident"],
+                      "reply": res["text"][:400]})
+        if res["timed_out"] or res["rc"] != 0 or not oracle:
+            break
+        probe_timeout = int(oracle.get("timeout_s", verify_timeout))
+        pout, perr, prc, pto = run_bounded(["bash", "-c", judge_path(oracle["cmd"])],
+                                          cwd=workdir, timeout=probe_timeout)
+        turns[-1]["oracle_rc"] = prc
+        turns[-1]["oracle_timed_out"] = pto
+        if prc == 0 and not pto:
+            break
+        feedback = (perr or pout).strip() or f"probe exited {prc}"
+    wall = round(time.time() - t0, 1)
+    stop_writer()
+    last = turns[-1] if turns else {}
+    tum = last.get("reply", "")
+    tusage = {"input": sum((t.get("usage") or {}).get("input", 0) for t in turns),
+              "output": sum((t.get("usage") or {}).get("output", 0) for t in turns),
+              "cost": sum((t.get("usage") or {}).get("cost", 0.0) for t in turns),
+              "turns": sum((t.get("usage") or {}).get("turns", 0) for t in turns)}
+    tident = next((t["ident"] for t in turns if t.get("ident")), {})
+    rc = last.get("agent_rc", -1)
+    timed_out = any(t.get("timed_out") for t in turns)
+    if last.get("skipped"):             # the arm never ran; the verifier says nothing about it
+        if oracle_dir:
+            shutil.rmtree(oracle_dir, ignore_errors=True)
+        return {"id": task["id"], "pass": False, "verify_rc": -1, "writer": writer_state,
+                "verify_err": f"skipped: {last['skipped']}", "agent_rc": -1,
+                "wall_s": 0.0, "reply": "", "usage": {}, "files": [],
+                "turns": turns, "interactive": bool(oracle),
                 "budget": ["memory"], "budget_exceeded": True, "timed_out": False,
                 "verify_timed_out": False, "cost_over_limit": False}
-    if shutil.which("systemd-run"):
-        cmd = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={mem_cap_mb}M",
-               "-p", "MemorySwapMax=1G", "--"] + cmd
-    t0 = time.time()
-    out, err, rc, timed_out = run_bounded(cmd, cwd=workdir, env=env, timeout=timeout)
-    wall = round(time.time() - t0, 1)
-    if usage_mode:
-        tum, tusage, tident = parse_json_stream(out)
+    # judge-owned verifier files are (re)written AFTER the arm runs, so an arm cannot tamper with them.
+    # A confirmation family publishes only answer_commit; the sealed material is revealed here and
+    # must hash to the commitment frozen before the candidate ran (contract.py / confirm.py).
+    if answers is not None:
+        if task["id"] not in answers:
+            raise SystemExit(f"REFUSE: sealed answers have no entry for {task['id']}")
+        verify_files = check_commitment(task, answers[task["id"]])["verify_files"]
     else:
-        tum, tusage, tident = out.strip(), {"input": 0, "output": 0, "cost": 0.0, "turns": 0}, {}
-    # judge-owned verifier files are (re)written AFTER the arm runs, so an arm cannot tamper with them
-    for name, content in task.get("verify_files", {}).items():
+        verify_files = task.get("verify_files", {})
+    for name, content in verify_files.items():
         (workdir / name).parent.mkdir(parents=True, exist_ok=True)
         (workdir / name).write_text(content)
     # A verifier is a subprocess like any other: it gets a bound and the same group kill, and a
     # hung one is a budget outcome, not a task failure (it tells us nothing about the arm).
-    _, verr, vrc, vto = run_bounded(["bash", "-c", task["verify"]], cwd=workdir,
+    _, verr, vrc, vto = run_bounded(["bash", "-c", judge_path(task["verify"])], cwd=workdir,
                                     timeout=verify_timeout)
     verr = verr.strip()
     timed_out = timed_out or rc == 124   # pi's own wall guard exits 124 too
+    if oracle_dir:
+        shutil.rmtree(oracle_dir, ignore_errors=True)
     cost = float((tusage or {}).get("cost") or 0.0)
+    if writer_state.get("timed_out"):
+        vto = True                 # a hung shipper invalidates the judged state, not the arm
     labels = budget_labels(timed_out, vto, cost, cost_limit)
     return {
         "id": task["id"],
+        "writer": writer_state,
         "pass": vrc == 0 and not timed_out,
         "verify_rc": vrc,
         "verify_err": verr[:300],
@@ -214,6 +358,8 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
         "reply": tum[:400],
         "usage": tusage,
         "model_ident": tident,
+        "turns": turns,
+        "interactive": bool(oracle),
         "timed_out": timed_out,
         "verify_timed_out": vto,
         "cost_usd": round(cost, 6),
@@ -237,6 +383,9 @@ def main():
                     help="confirmation seed from the freeze manifest (provenance, never a verdict)")
     ap.add_argument("--confirm-sha", default="",
                     help="confirm.py manifest sha this run belongs to")
+    ap.add_argument("--answers", default="",
+                    help="sealed answers JSON for a held-out family; revealed after the arm run and "
+                         "checked against each task's answer_commit (default: inline verify_files)")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--tag", default="")
     ap.add_argument("--parent", default="",
@@ -262,6 +411,7 @@ def main():
 
     suite_path = Path(a.suite).resolve() if a.suite else SUITE
     suite = json.loads(suite_path.read_text())
+    answers = json.loads(Path(a.answers).read_text()) if a.answers else None
     arm = Path(a.arm).resolve()
     arm_text = arm.read_text()
     ids = [t for t in a.tasks.split(",") if t]
@@ -281,7 +431,8 @@ def main():
             r = run_task(t, outdir / f"{t['id']}-r{rep+1}", arm_text, a.timeout,
                          subagent=a.subagent, usage_mode=a.usage, model=a.model or None,
                          mem_guard_mb=mem_guard_mb, mem_cap_mb=mem_cap_mb,
-                         verify_timeout=verify_timeout, cost_limit=cost_limit)
+                         verify_timeout=verify_timeout, cost_limit=cost_limit,
+                         answers=answers)
             r["rep"] = rep + 1
             print(f"{arm_name:16s} {t['id']:16s} r{rep+1} {'PASS' if r['pass'] else 'FAIL'} "
                   f"{r['wall_s']:6.1f}s", flush=True)

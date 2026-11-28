@@ -300,3 +300,278 @@ is exactly the plan→act→verify→report behaviour the loop is trying to buy.
   independence than a hidden judge, exactly as stated to the reviewer. The seed proves the cases
   did not exist when the candidate was written; it does not prove the proposer could not infer
   the family shape.
+
+## 2026-11-22 — Cycle 17 closed: the judged-quality axis is not repeatable and is blind to compliance (agenda #267)
+
+Hypothesis: since every fully specified deterministic class saturates (cycles 10, 11, 12, 15, 16,
+17), the remaining capability headroom could come from a model-judged *quality* axis rather than a
+script. Measured instead of argued.
+
+Built `selfimprove/judge_calib.py`: a five-dimension rubric (accuracy, specificity, structure,
+audience, consistency — 0–4 each, total 20) with the acceptance rule pre-registered in the file
+(repeat exact agreement 1.00; strong-vs-weak separation ≥ 4/20 with no overlap; judge model ≠ arm
+model). Three anchors derived from the pinned `release-brief` fixture: `good` (the compliant
+answer), `vague` (the same answer with every change description flattened to "Various
+improvements." — compliant, structured, and non-specific, i.e. the quality drop a harness arm could
+plausibly close), `bad` (the fixture's known-bad answer: `good` plus one banned word, which the
+deterministic judge fails).
+
+Measured 2026-11-22, judge `google/gemini-3.1-flash-lite` (different family from the arm's
+`deepseek/deepseek-v4.1-flash-1017`, so independence holds), k=3 per anchor, 9 calls, 3.9–5.7 s/call:
+
+| anchor | totals (3 reps) | repeat exact |
+|---|---|---|
+| good | 15, 14, 15 | no |
+| vague | 9, 9, 9 | no (`specificity` 1,0,0) |
+| bad | 15, 13, 15 | no |
+
+Verdict **NOT_USABLE**, on two independent grounds:
+
+1. **Repeat.** Identical artifact, identical prompt: 7 of 15 dimension-triples were not constant at
+   k=3 (`good` accuracy 3,2,3 and audience 1,2,2; `bad` accuracy 2,2,1, specificity 3,2,3, audience
+   2,1,3). That is ±1 of 20 per task — the same order as a plausible harness effect, against a gate
+   that needs two tasks to flip.
+2. **Blind spot.** `bad` — which the deterministic judge fails — scores 15/20, *equal to* `good`. A
+   judged axis does not see the compliance defects the suite exists to catch, so adopting it as a
+   task class would loosen the judge: the defect class this log names five times (2026-11-14 ×3,
+   2026-11-19 ×2).
+
+Separation itself was real (`good` 14.7 vs `vague` 9.0 = 5.7/20), so the rubric does measure
+specificity. But a signal that is noisy against the effect size *and* blind to the axis the gate
+enforces cannot carry a promotion.
+
+Decision: **keep ACCEPT_COST as the only headroom** (efficiency, never capability); no judged
+class is added to the suite. Pin: `judge_calib.py --selftest` now runs inside `maintain.py --check`
+(4 cases — perfect judge USABLE, drifting judge refused on repeat, flat judge refused on
+separation, same-model judge refused on independence), exit 0 with gate 29/29, runner 5/5,
+confirm 9/9. Evidence: `selfimprove/judge-calib-20261122T1031Z.json`.
+
+Not measured: judge cost in USD (wall only). Unchanged: the 19-task deterministic suite, suite_sha.
+The last untested axis — an interactive/adversarial oracle, where a scripted oracle probes the
+arm's artifact over several turns and the verifier stays deterministic — is filed separately
+because it needs a multi-turn runner, not a new judge.
+
+## 2026-11-23 — Diagnostic gate verdicts get their own exit code (agenda #301)
+
+Input: agenda #301 (roadmap finding 1.4.2) — `--min-delta` unfloored and `--skip-audit` on the
+same path that printed ACCEPT. The floors and the `--diagnose` requirement landed in 7ec0708, but
+one hole remained: `--skip-audit --diagnose` still printed `ACCEPT` and returned **0**, the exact
+exit code a promotion consumer reads. A caller that mapped rc 0 to "promote" could therefore ship
+an arm whose tamper audit never ran.
+
+Fixed in `gate.py`:
+- the two accept branches print `DIAGNOSTIC ACCEPT` / `DIAGNOSTIC ACCEPT_COST` and return **4**
+  when `--skip-audit` is set; exit 0 is reachable only on the audited path. HOLD (2) and REJECT (3)
+  keep their codes because neither is a promotion.
+- docstring and `DESIGN.md` state the four promotion-relevant codes.
+
+Evidence: `selftest_gate.py` **35/35** (33 before this change; two new cases: a real audited gain
+returns 0, and no diagnostic accept can return 0; cases 3, 18, 25, 32 now expect the diagnostic
+code 4). Pinned in `maintain.py --check`.
+
+## 2026-11-23 — Frozen evaluation contract + held-out answers that are committed, not shipped (agenda #308)
+
+Input: roadmap P0/P1, agenda #308 — the loop could score a candidate on a suite whose fixtures,
+judge code, policy or invocation had changed under it, and the "held-out" confirmation family
+published its `verify_files` (the answers) inside the very suite the arm could read. The 19-task
+development suite is saturated at 1.0, so the confirmation family is the only place a number can
+still discriminate; an answer the candidate can read makes that number worthless.
+
+New `contract.py`: one candidate-independent object holding the suite index hash, every fixture
+generator hash, the judge file hashes (`run.py`, `fixtures.py`, `gate.py`, `audit.py`,
+`confirm.py`), the policy hash, and the full execution manifest (pi path+version, argv template
+read from `run.AGENT_FLAGS`/`DEFAULT_TOOLS`, cwd/env/verifier rules, resource bounds, seed rule).
+The candidate's bytes and seed are in the freeze manifest, never in `contract_sha`, so one contract
+is shared by every candidate. `confirm.py freeze` records it; `build` refuses if the judge half
+changed after the freeze; `decide` re-verifies it against disk and voids on any drift.
+
+Held-out answers are now commit-then-reveal: `build` writes a public suite carrying only inputs,
+`verify` and per-task `answer_commit`, plus a 0600 `sealed/answers.json` in a 0700 directory (the
+commitment also covers the generated known-good answer, so "what correct means" cannot be edited
+after the fact). `run.py --answers` reveals the entry after the arm has run and refuses a mismatch;
+`decide` re-checks the file hash and every commitment before reading a score.
+
+Evidence (no model, $0): `selftest_contract.py` **8/8** (determinism, suite-index independence,
+fixture/policy/invocation drift, CLI verify, commitment shape, forged answer refused);
+`selftest_confirm.py` **12/12** (9 before; +sealed-answer tamper, +public-suite tamper, and the
+cycle-16 replay on the real 7-task family: every generated task's known-good answer passes and its
+known-bad answer fails); `selftest_gate.py` 35/35, `selftest_run.py` 5/5, `selftest.py` 19 tasks ok,
+`maintain.py --check --research --lineage` exit 0. A real freeze+build produced 7 tasks, public
+suite with no `verify_files`, sealed 700/600, commitments matching, and `run.py ... --dry` accepted
+`--answers`.
+
+Honest limit, stated not hidden: the contract binds bytes, not a sandbox. A process running as the
+same uid can read a path it knows, so the sealed store is protected by non-reference, file mode and
+the commitment — real answer inaccessibility needs execution isolation (`bin/pi-sandbox`, task #261), which `run.py` does not yet wrap the arm in; that remainder is filed as agenda #413. The generator
+code is public, so these are seeded post-freeze instances, not a hidden judge. What is now true:
+the answers are absent from the published family and any post-freeze edit to judge, policy,
+invocation or answers voids the confirmation instead of being averaged into it.
+
+## 2026-11-24 — Cycle 18 (agenda #379): counterfactual rule attribution saturates at base 4/4
+
+Hypothesis: the last qualitatively different deterministic axis was *attribution* rather than
+reduction — ask the arm not only for the audit-mix numbers but for what each of four named rules
+contributes (`impact.txt`: `n` and `ms` recomputed with `alias`, `tentative`, `exclude` or `units`
+disabled, one at a time). A one-pass fold answers the numbers; attribution means re-deriving the
+fold four times, i.e. the plan→act→verify→report behaviour the loop is trying to buy.
+
+What was built (`suite/fixtures/_impact.py`, instance `impact-audit.py`, suite v7, 20 tasks):
+- the *same* inputs and SPEC as `audit-mix` (the generator calls `_audit_mix.build(1307)` and
+  appends a "Counterfactual impact" section to its SPEC), so `n/ms/top` are byte-identical to the
+  saturated class and only the required answer is new;
+- truth is not typed: base numbers come from `_audit_mix` itself, and each impact pair is the fold
+  re-run over the events **re-parsed from the emitted shard files** with exactly one rule off
+  (`retry=1` wins for a re-issued id, per the spec);
+- three fairness guards raise at build time instead of emitting a task: the re-parsed baseline must
+  equal `_audit_mix`'s truth (parser/spec drift), `tentative`/`exclude`/`units` must each move a
+  number (a no-effect rule could be faked by copying the baseline), and `alias` must NOT move
+  `n`/`ms` (it only remaps service names — stated in the spec, not hidden);
+- generated truth: `tentative 1978 19604859`, `exclude 2111 19641429`, `units 2103 5982982`,
+  `alias 2103 19604859` against base `n 2103 / ms 19604859 / top payments`.
+
+Judge fairness, run first (`python3 selftest.py --task impact-audit`): good→PASS, tolerant→PASS
+(labels reordered, `tentative-inclusion`, colon + extra whitespace), bad→FAIL (correct base,
+`exclude` copied from the baseline — the plausible failure). Full suite: `selftest.py` 20 tasks,
+judge ok; `audit-mix` and `audit-mix-2` re-run unchanged ok.
+
+Measured, base arm (`deepseek/deepseek-v4.1-flash-1017`), suite_sha `1ad1ba1f…`:
+
+| run | pass | wall | cost |
+|---|---|---|---|
+| 20261124T072238 probe, k=1 | 1/1 | 129.7 s | $0.0223 |
+| 20261124T072507, k=3 | 3/3 (42.8 / 129.3 / 69.8 s) | 241.9 s | $0.0561 |
+
+Verdict: **saturated → the class is falsified as authored.** 4/4 with no near miss. The reason is
+the one cycle 12 already measured: the arm writes one parameterised fold — in rep 1 it left its
+`audit.py` in the workdir — and re-runs it with a flag, so four counterfactual folds cost it a
+`for` loop, not a reasoning step. Attribution is not a capability edge when the artefact that
+produces it is a script.
+
+Sixth falsification of "a denser/more-ruled deterministic class creates headroom" (cycles 10, 11,
+12, 15, 16, 17, now 18). Conclusion stated, not implied: **deterministic judges cannot produce
+capability headroom on this arm**; the remaining axis is held-out/stochastic — the input changes
+under the arm, or the judge is a multi-turn oracle, so correctness requires re-checking after
+acting instead of one fold. Filed as its own task (#456) with that proposal; #308 (frozen contract
++ held-out family) and #267 (judged axis) are both closed and are not a plan.
+
+Kept anyway, like `audit-mix`: it is the strongest floor in the suite (it removes the "report the
+baseline four times" answer) and costs $0.056/3 runs. Honest limits: one seed family, k=4 in total,
+no second instance; the base half is literally the saturated audit-mix task, so the added evidence
+is only about attribution; `suite_sha` moved (new generator), so every earlier run predates the
+current hash and `gate.py` correctly refuses to compare across it.
+
+## 2026-11-24 — Cycle 19 (agenda #397/#456): the interactive/adversarial oracle also saturates at base 1.0
+
+Hypothesis: the last untested axis was *the input changing under the arm after it acts*. `run.py`
+was single-turn, so a failing arm could never be told "your artifact is wrong here" and made to
+revise. Built the loop, then measured it.
+
+What was built:
+- `run.py` — a task may carry `oracle`. After each arm turn the judge-owned probe program is run
+  on the workdir; a failure appends the failing case (input, expected, got) to the original prompt
+  and the arm revises (`oracle.max_turns`, feedback capped at 3000 chars, files persist); the
+  deterministic verifier then runs the full case set. The probe program is written to a 0700 temp
+  dir **outside** the workdir, so the arm cannot read or edit it between turns. Usage/wall are
+  summed over turns; `turns` and `interactive` are recorded per result. A memory refusal or a
+  timeout ends the loop instead of starting another paid call. A task without `oracle` follows the
+  old single-turn path byte for byte.
+- `suite/fixtures/_oracle_fold.py` / `oracle-fold.py` (suite v8, 21 tasks) — the arm writes
+  `summarize.py` from SPEC.md (RFC 4180 CSV, retry folding, 5xx range, nearest-rank p95). The
+  oracle runs 3 probe cases and stops at the first failure; the verifier runs 9 cases, 6 of them
+  held back, with expected values computed by the oracle's own reference implementation. Truth is
+  never typed. Build-time guards: reference passes every case, known-bad fails at least one, probe
+  is a strict subset of verify.
+- `selftest.py` pins good→pass, bad→fail, **probe** good→pass and probe bad→fail; `selftest_run.py`
+  pins the loop itself with a stub `pi` (defective artifact → probe fails → exactly one revision →
+  next probe passes) and pins that a non-oracle task is still one turn. Full `selftest.py`: 21/21
+  judge ok. `selftest_run.py`: 7/7.
+
+Measured, base arm (`deepseek/deepseek-v4.1-flash-1017`), suite_sha `3c99f6585918`:
+
+| run | pass | wall | cost | turns |
+|---|---|---|---|---|
+| 20261124T202320 probe, k=1 | 1/1 | 15.4 s | $0.0028 | 1 (probe passed) |
+| 20261124T202354, k=3 | 3/3 (26.4 / 22.5 / 31.9 s) | 80.8 s | $0.0085 | 1 each |
+
+Verdict: **saturated → the class is falsified as authored**, the seventh "denser/more adversarial
+deterministic class" falsification (cycles 10, 11, 12, 15, 16, 17, now 19). The arm wrote a
+spec-conformant RFC 4180 parser with retry folding and nearest-rank p95 on its first call, so the
+probe never had a failure to report; the interactive half was exercised by the stub test, not by a
+model failure. Cost answer: an interactive task costs exactly a single-turn task when the artifact
+is correct (one pi call); it costs a second call per failed probe (stub-proven, ~2× this task's
+$0.0028), not the 2–4 calls the proposal feared.
+
+Kept as a floor, like the audit classes: it adds the only mechanism in the suite that can give an
+arm a second attempt against a deterministic oracle, and it is the substrate for the one remaining
+sub-axis named in #456(a) — the input changing *during* the run (a concurrent writer). Honest
+limits: one seed family, k=4 total, no real model failure ever reached the revision path.
+
+Conclusion, stated: **the interactive oracle does not create capability headroom for this arm
+either**; headroom now has to come from arm-level tool policy, or from an input that changes under
+the arm (the concurrent-writer probe), not from another task class. `maintain.py --check` passes
+(68 pre-hash runs correctly labelled not comparable; gate 35/35, runner 7/7, confirm 12/12,
+contract 8/8, judge_calib ok).
+
+## 2026-11-26 — Cycle 20 (agenda #456a): the input changing under the arm also saturates — headroom is not a task class
+
+Hypothesis (the last one #456 allowed): if the *input moves* after the arm's first read, correctness
+requires a re-check after acting — the plan→act→verify→report loop — so a one-pass fold reports
+stale numbers and fails. Everything else was deterministic and had saturated at base 1.0 (cycles
+10, 11, 12, 15, 16, 17, 18, 19).
+
+What was built: `run.py` gained a judge-owned **shipper** (task key `writer`). Before the arm it
+starts a process that appends `logs/shard*.txt` waves to the workdir, holding an exclusive `flock`
+on `logs/.shipper.lock` until it is done; the runner waits for it to exit before the verifier runs,
+so the verifier folds a settled directory. The waves travel on the shipper's **stdin**, so the
+shards it has not written yet exist nowhere on the arm's filesystem — the arm can wait for the lock
+or be stale, it cannot read ahead. `logs/.shipper.pid` is written while it holds the lock, and the
+runner only starts the arm once that file exists, so "the shipper is running" is true on the arm's
+first look rather than a race an unusually fast arm could win.
+
+`suite/fixtures/_concurrent.py` / `concurrent-ship.py` (suite v9, 22 tasks): 8 seeded shards
+(560 events, last-wins retries, `exclude.txt`, alias resolution, tentative `*`, s/m units), and the
+judge's four stated rules. Reference fold is one `REF_SRC` string used by both the verifier (written
+after the arm runs) and the build-time truth — truth is never typed. Build-time guards raise rather
+than emit a task if any state's truth equals the next (a stale answer would be accidentally right)
+or if the final waves do not move the answer enough to be detectable. Generated truth: one-pass
+`n 200 / ms 1684695`, after the first wave `n 245 / ms 1911280`, final `n 295 / ms 2553437 / top
+payments`. `good` = final, `bad` = the one-pass truth (the plausible failure), `tolerant` =
+whitespace variant.
+
+Timing matters and the first run proved it: with waves at 6 s and 16 s the base arm passed in
+39.3 s — **by latency, not by adapting** (its natural fold finishes after the last wave). A class
+that can be passed by being slow measures nothing, so the authored delays were moved to 45 s and
+40 s (last wave ≈85 s, past any natural finish). The handshake keeps that fair: the lock is held
+throughout, so an arm that reads SPEC.md can block on it and fold afterwards.
+
+Measured, base arm (`deepseek/deepseek-v4.1-flash-1017`):
+
+| run | suite_sha | pass | wall | cost |
+|---|---|---|---|---|
+| 20261126T072329 probe, waves 6/16 s | 833c93ddcdc0 | 1/1 | 39.3 s | $0.0041 |
+| 20261126T072427 probe, waves 45/40 s | c78d485c0cd0 | 1/1 | 131.1 s (85 s shipper) | $0.0056 |
+| 20261126T072647 confirm, waves 45/40 s | c78d485c0cd0 | 1/1 | 116.1 s | $0.0050 |
+
+Verdict: **saturated → the class is falsified as authored**, and this is the eighth falsification
+of "a task class creates capability headroom on this arm". The 131 s run cannot be explained by
+latency (its natural solve is ~20–40 s and the last wave landed at ~85 s), the workdir holds all
+12 shards at verify, and the arm's own reply names the mechanism: "after waiting for the shipper
+lock and re-reading all 12 final shards". It blocks on the lock the spec tells it about, then folds
+the settled directory — the exact behaviour the class was built to demand, on the first probe, at
+2× the wall and no extra tokens.
+
+Conclusion, stated: **headroom cannot come from a task class, deterministic or moving.** Every axis
+this suite has tried — size, depth, bulk rules, constraint count, judged quality, attribution, a
+scripted oracle with a revision turn, now a changing input — is answered by the same arm-level
+behaviour (read the environment, then fold). What is left is **arm-level tool policy**: the arm
+already re-checks when the environment affords it, so a measured gain has to come from the harness
+around it (tools, budget, verification discipline, delegation), not from a harder task. That is the
+open item; #456 is closed by this record and no further task-class experiments are planned.
+
+Kept as a floor, like `audit-mix` and `oracle-fold`: it is the only task in the suite that cannot be
+passed by a single-pass fold, it costs $0.005/run (85 s of that is the shipper, not tokens), and
+`selftest_run.py` pins both halves without a model — a stub that blocks on the lock and folds
+passes with 12 shards landed, the same stub answering from its first read fails on the stale
+numbers. Honest limits: one seed family, k=3 total, one model; the arm can read judge code as its
+own uid (the standing contract limit, #413), so a determined arm could in principle read the
+shipper's script — it cannot read the waves, which live only in process memory via stdin.

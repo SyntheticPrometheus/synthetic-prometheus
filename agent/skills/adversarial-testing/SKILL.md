@@ -35,6 +35,15 @@ Assign each tester a **disjoint row**. Two testers on one row is a duplicate, no
 Technique catalogue with concrete probes: `research/tester-diversity.md` §7. Use it as a checklist,
 not as a script — the value is in picking the row the author did not think about.
 
+**A security tester starts with the wall, then the feature.** A denylist fails 69–98% of the time
+(arxiv:2607.05743), so what a tester must attack is isolation, and the escape attempt is the first
+probe, not the last. `bin/pi-sandbox selftest` is that battery (16 attempts: ssh key, `auth.json`,
+`pass` store, `/etc` and `/usr` writes, mount, host pid 1, direct egress, DNS, unlisted host through
+the proxy) and it belongs in `pi-preflight`, so a regression fails a publish instead of a review.
+The in-TUI `codemode` tool is a QuickJS isolate with no filesystem, no network and no process
+control — it can compute, not reach; the shells it and a worker call out to are the sandbox's job
+(`pi-falsify scan --sandbox`, `bin/pi-sandbox --net off`).
+
 ## Panel protocol
 
 - **Size**: 2 testers for a normal change, 3–4 for auth/money/data-loss surfaces. Four is a cap,

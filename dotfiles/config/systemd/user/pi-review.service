@@ -5,4 +5,6 @@ Description=Weekly reflection pass over the harness (writes selfimprove/review.m
 Type=oneshot
 WorkingDirectory=%h
 ExecStart=%h/.pi/agent/bin/pi-review --quiet
-TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=2400
