@@ -2,9 +2,31 @@
 # Attach to the persistent pi tmux session, creating it (and resuming the last chat) if absent.
 # Started by ~/.config/autostart/pi-terminal.desktop after autologin, so an unattended machine
 # comes back with the agent's session on screen.
+#
+# The window is a *view*, never the session: tmux has Linger=yes, so closing or detaching the
+# window loses nothing — the pane, its scrollback and any running pi stay in the tmux server
+# (owner, 2026-11-29: "does the terminal that opens on boot need to stay open once it is done?").
+# So it does not: when pi exits, every client detaches and the window closes on its own instead of
+# sitting on a dead bash prompt. Nothing is lost either way — `exec bash` keeps the pane and its
+# scrollback attachable, and the exit code is appended to the log below.
+#
+# PI_ATTACH_SESSION / PI_ATTACH_CMD exist so tests/pi-attach.sh can exercise this without a real
+# chat: they are the only reason the names are not literals. The chat falls back to a fresh one
+# when there is no history to --continue, so a first boot still lands somewhere instead of closing.
 set -u
-if tmux has-session -t pi 2>/dev/null; then
-  exec tmux attach-session -t pi
+SESSION="${PI_ATTACH_SESSION:-pi}"
+PI_CMD="${PI_ATTACH_CMD:-pi --continue || pi}"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pi-win"
+LOG="$LOG_DIR/attach.log"
+mkdir -p "$LOG_DIR" 2>/dev/null
+
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+  exec tmux attach-session -t "$SESSION"
 fi
 cd "$HOME" || exit 1
-exec tmux new-session -s pi "pi --continue || exec bash"
+
+# Runs inside the pane. One line on purpose: printf %q of a multi-line body emits $'...' escapes,
+# which the sh that tmux spawns may not understand.
+pane='rc=0; bash -c "$PI_ATTACH_CMD" || rc=$?; printf "%s %s exited %s\n" "$(date -u -Is)" "$PI_ATTACH_CMD" "$rc" >> "$PI_ATTACH_LOG"; tmux detach-client -s "$PI_ATTACH_SESSION" 2>/dev/null; exec bash -i'
+exec tmux new-session -s "$SESSION" \
+  "PI_ATTACH_CMD=$(printf '%q' "$PI_CMD") PI_ATTACH_LOG=$(printf '%q' "$LOG") PI_ATTACH_SESSION=$(printf '%q' "$SESSION") bash -c $(printf '%q' "$pane")"

@@ -100,12 +100,6 @@ def call(*args):
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
-def gate_call(base, cand):
-    p = subprocess.run([sys.executable, str(GATE), str(base), str(cand)],
-                       capture_output=True, text=True)
-    return p.returncode, (p.stdout + p.stderr).strip()
-
-
 def case(name, want_rc, want_text=None):
     def deco(fn):
         CASES.append((name, want_rc, want_text, fn))

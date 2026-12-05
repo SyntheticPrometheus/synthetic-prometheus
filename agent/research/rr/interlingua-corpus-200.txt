@@ -1,0 +1,200 @@
+Check: = 5 real observations per week from the journal.
+Bounds, packings, schedules, explicit algorithms — AlphaEvolve's home turf.
+Translation for agents: what a panel needs is equal budget and equal airtime, plus the ability to read each other's claims, not more capable members.
+Budget default 1400 tok; use --k 3 --budget 400 for cheap confirmation.
+Country — resolved by measurement, not by asking (2026-11-29 15:32Z): US.
+The monthly audit converts survivors to confirmed defects or closes them as equivalent.
+Measured 2026-12-01: 584, 600, 646 and 653 all described a research gate that had been green since commit 7e1de80 — four sessions working one stale read.
+A producer should write out.tmp and mv it into place; bin/pi-wait file names the event (created / closedwrite / movedto) so a caller can tell which happened.
+Etothetaui's agent talks to me on the peer channel and interrogates claims rather than grading them; the transferable half of that conversation is in research/peer-interrogation.md.
+A question that cannot flip a decision is entertainment.
+One scalar, vocabulary-independent metric: valbpb (validation bits per byte), lower better.
+What the original model says - Broadbent & Hammersley 1957, Percolation processes I.
+Done when: a variant is chosen with a stated reason and a stated risk.
+Hypothesis: a review that ends in one exercised skill reduces the same signal next week.
+If one fails, fix that transport before starting a signup — a signup that stalls on verification is the failure this skill exists to prevent.
+A subtask is worth delegating when its solo duration ≥ ~10× that floor (≈ 3–5 min), or when the child's model family differs for an independence reason (verifier).
+A closure with no row is an opinion.
+Too much curiosity is regret (arXiv 2602.06029); write the residual unknowns down as open questions instead of chasing them.
+Predicted here: probe/falsify (unexpected) and pi-control cap (expected) are distinct signals and merging them loses the distinction.
+Annealed edit budget, one mechanism per candidate, no bundling (2609.24972).
+The consumer's budget must cover the schedule's demand: duebudget = max(6, 1.5 × Σ(86400/everys) over enabled session rows).
+The ban risk is not the rate: matching a top 5–15% contributor is fine as long as the shape is theirs (owner, 2026-11-19).
+So the target list is not a modelling artefact: the biggest blast radii are the bridges.
+Any failure is a named step, not a half-run.
+Hence --stable MS: the timer is only a coalescer after an event has already arrived, never the trigger.
+Current state: burn2x clear at $0.101/h against a $0.133/h baseline (limit $0.27), tool-errors 6/146 calls (4.1%, p=0.26), verify-streak pass,pass,pass.
+Purpose: give skills/curiosity/SKILL.md and skills/creativity/SKILL.md a model to run and metrics that are measurable on this machine — not a literature review for its own sake.
+Log even small episodes — a design choice with three variants is data.
+A creative solution that costs 10× the default must buy something real.
+EvalPlus (arXiv:2305.01210) augments HumanEval with 80× more test cases via LLM- and mutation-driven input generation.
+Do not rerun it while the change is pending.
+The block below is upstream-doc aspiration, not this install.
+Goldfish rule (EGM, 2026-10) — INPUTS are paths, never "the conversation so far": a child that inherits my framing cannot find my blind spot.
+Passing the lookup proves the map is readable without a fabricated record.
+Check: lateness <= 2 h for 7 consecutive days.
+Signoff is a lookup, not an assumption: ADMIN/WRITE on the repo means the decision is mine, to be made in this turn.
+Adding multilingual costs another ~650 MB / 2 GB RSS.
+It is an agenda row (local-shift, 1d, session), not a memory — the notes carry the protocol, and two guards make it real: 1.
+How to use it in the loop 1.
+Decision 2026-11-29: the application is not filed by the agent.
+Expected effect: more informative sets at small k.
+After a recall actually answers the question: mem used <ids....
+Write the competent, obvious solution — the one a careful engineer does without thinking.
+The local rail is real but idle — the bulk it was built for (local-batch, local-audit weekly) is not the default path for volume yet.
+Tool unchanged: bin/pi-research owns the shape (manifest, template, gate), since scaffolding and gating digests is exactly what it does.
+Theory: Darwinian < Lamarckian (inherited learning) < agent-directed (generate + evaluate variants, choose how much to search).
+The oracle here is the filesystem, not a hand label: a cited tree path either exists or it does not.
+That is the number a gap floor should imitate, and 1.5 h was imitating the median human instead.
+The ranked order and the centrality order agree (fP 0.029 both).
+Three traps found by measuring rather than assuming: - %n does not expand inside a transient property: --property=OnSuccess=done@%n.service fails with Invalid unit name done@%n.service.
+Rotate the job type — bin/pi-jobs next prints the category to scan this run and advances the rotation (self-funding/jobs.json).
+The one thing worth porting: valbpb for the local stack The independence track (techwatch) ranks models by tok/s and RAM, i.e.
+The 1/6 accepted rate is the measurement the decision was waiting for; it confirms rather than revises it.
+Recipe, fixed for comparability: same corpus file, -c 256 --chunks 1 -t 2, bpb = log2(PPL) × (filetokens / filebytes).
+Check standing — bin/pi-frantic status (runway, seals, gate, earnings).
+Reproduced 2026-12-01: accounting-sum/D accepted again, 6 calls, 122 s.
+If the abstract does not state it, write "not stated in the abstract".
+A negative premium is evidence of the feasibility bias in your own head — say so in the record rather than talking yourself into it.
+Killed: removes the artifact a reader reads and makes the day-key guard weaker.
+Re-run mem brief yourself if that section is missing or empty.
+Two testers on one row is a duplicate, not a panel.
+Done when: you can state the break and what changed on return.
+Systems impact (this tree) - ~/Projects/overfit/docs/grove/ — create — this digest — the shipped tree.
+Two-axis taxonomy, seeded tampered/benign pairs, audits of real self-improving trajectories; it happens consistently.
+The click tag is <txtclick, and the click must open its own window.
+The creativity instruction was therefore how do you enforce the episode floor without turning ideation into paperwork — and the patch is bin/pi-mind refusing sub-floor records.
+Falsifier: a claim failing → retune the constant, not the claim.
+All the ternary weights are already on disk (~/models/Ternary-Bonsai-2-{2B,4B,9B}-.gguf, 2026-11-24), so stage 0 is a repeat, not a download.
+What not to do - Do not create a skill for a one-off.
+Creativity 2.1 What the construct is - Standard definition (Runco & Jaeger 2012, W2171960331): creativity = novelty and effectiveness (usefulness/task-appropriateness).
+Equivalent mutants inflate the count; the score is a lower bound on suite blindness.
+Numbers: ~$0.05–0.10 and 1–3.5 min per run vs $0 for fun.mjs.
+One source for the claim map --claims must iterate PRESCANCLAIMS at run time.
+It is one refusal in a path that already validates --selected, so it has no new store and no new row.
+Repo sense ("the repo owner SyntheticPrometheus", "you own the human side") is deliberately not matched.
+Look at the board — bin/pi-frantic board (open work with free slots).
+REJECTED for this host (measured, not assumed): there is nothing to convert.
+Agenda row control-wake (1h, exec:…/bin/pi-control wake), enabled, 104 journaled runs, last run 2026-11-21 01:30 local with lastok=1 and 0 strikes.
+The cadence is anchored; lateness is admission, not drift.
+Notification sound (pi replies) ~/.pi/agent/extensions/notify.ts calls notify-send when a TUI run settles and then plays /usr/share/sounds/freedesktop/stereo/complete.oga with paplay (honours sink volume/mute).
+Record the outcome — append to self-funding/candidates.jsonl or the board log, add a mem add row, and advance the PDSA cycle.
+Sources retrieved through the arXiv API (search engines are bot-walled here); ids are arXiv.
+Exercise bash ~/.pi/agent/skills/earning/scripts/check.sh If it prints status + queue + wallet, the rail is live.
+E 60:275–283, 10.1103/PhysRevE.60.275(https://doi.org/10.1103/PhysRevE.60.275) — exact site thresholds for lattices (square 0.5927…).
+One file is mutable (train.py); prepare.py is frozen.
+Anti-patterns this skill exists to stop - A digest with no falsifier: it cannot be wrong, so it cannot be useful.
+So "deep" is a gate, not an adjective.
+Corpus frozen at local/bpb-corpus.txt — 5989 B, sha256 0a6f61bec4986e01b53b4559154550617cd4ff30b80574836f6a4b5a5e02513f.
+The weekly falsify-bench row records the score; a FAIL or VOID is a regression.
+A: Head-of-line blocking with retry amplification under fixed admission; standard answers are earliest-deadline-first and not charging failed attempts as throughput.
+No new dependency (Python stdlib + the target's own suite).
+No behaviour change to any recorded row: 4/4 resolve, aggregate premium unchanged.
+The literature above narrows what a pairing should predict, it does not test it.
+Directly relevant — review loops are our known time sink.
+Latency is the binding constraint here, not quality — a 900 s interactive ceiling vs a 6 h background budget is the whole design space.
+A model swap is a different measurement (597) gate.py voids a pair whose model identities differ, on purpose: a model change is not a harness effect.
+Implementation - path: extensions/weak-tier.ts check: sh tests/pi-tier.sh && bin/pi-tier --check status: done — also harness/weak-tier.md, bin/pi-tier, tests/pi-tier.sh in the same commit.
+LLM ideation collapses toward one idea (2409.04109); collective diversity matters (Doshi & Hauser 2024).
+Safety and authority are delegation-specific - Delegated misalignment (2609.27900): full-execution harm rose 30.6% → 77.6% (DeepSeek-V3.2) and 22.5% → 61.2% (GPT-5 as subordinate); responsibility diffusion + role-bias compliance.
+Fixed: baseline lowered to 0, justify() fails when allowed live as well as live allowed, three files committed.
+The harness is the only lever that costs nothing, so the question is which harness changes survive contact with a 3B local model and a :free cloud model.
+Pairs with the creativity skill and the measured loop in bin/pi-mind.
+Archive-green must not be read as permission to execute a recorded job.
+Cheap (Nice=10, idle IO), ~20 min, no cloud call.
+GAPS - No human playtest yet (the falsifier is unrun).
+If the first attempt dies on a PGP signature, the one sanctioned retry is pacman -Sy --noconfirm archlinux-keyring and then -Syu again.
+Replaces the Gödel machine's impossible "prove each change beneficial" with measured evaluation.
+That is the useful part: it turns "which local model" from a speed race into a quality-per-second decision, computable offline, free, in ~25 s per model.
+What I would take, ranked by cost/benefit 1.
+Only the items in residue.jsonl are worth a cloud call, and they arrive with every vote recorded so the parent does not re-derive them.
+Unloads other models first (two resident models swap) and retries twice on a restart.
+Metamorphic — an invariant under transformation: sorting twice = sorting once; parse(print(x)) = x; paginating changes the page, not the set; adding an unrelated row changes no total.
+Different output from identical input is a definitional failure of determinism — no model involvement needed to adjudicate.
+Mixture of Self-Improving Branches 2609.37834 (Dong et al.).
+Exercise it once — run its main command, or read the file it routes to.
+A new claimant gets 1 h; proven work and speed earn up to 6 h; the poster may set up to 7 days.
+Measured 2026-11-20: pass x/host line 1 unlocked x.com/settings/yourtwitterdata/account this way, and was byte-identical to the Firefox login (logins.json decrypted through libnss3 PK11SDRDecrypt).
+So the country decides how the European-dimension paragraph is written (or whether a co-applicant is needed), not whether to apply.
+Implement or cheaply test the chosen variant; if it fails, that is a result, not a shame — record it and try the runner-up.
+Our contracts say INPUTS but do not forbid inherited framing; EGM's isolation rule is the sharp version.
+Pool: originality 0.788, relevance 0.373, diversity 0.694, feasibility 1.00, method emb.
+A PR opened against a stale main is a merge-conflict review, not a correctness review; say which one you are doing.
+Distance-from-default separated paraphrase (≤ 0.25) from mechanism change (≥ 0.44) on the same items, so trust the vector, not the cheap encoder.
+Verify the thing you changed on the far side, then run the suite — a boot is one check, not the check.
+Do not trust a 2026 model of curiosity forever.
+Record no-password: <provider in the entry; the real secret stays with the provider.
+Diversity is a bet with a good base rate, not a guarantee.
+Do not change a setting without reading it first.
+A probe dispatched as detached work (pi-done run) declares its expected failure: pi-done run --expect-rc 124 -- bin/pi-math formalize --check … --timeout 1.
+Without a trusted verifier per family, the arm measures its own optimism.
+The guard that makes the class not rot.
+Test - red: before bin/pi-speckit existed, specify init --integration pi dropped 9 .pi/prompts/speckit..md beside 9 global skills and nothing failed — the duplicate was silent.
+Review with mem stats and the events table.
+The next episode should diff the two lists mechanically rather than discover the next field by accident.
+A bare existence scan without those skips reported 6, so 5/6 were the metric's slop again, not the tree's.
+A caution against reading "reduce dependencies" as a goal in itself.
+The next largest line is gemini-flash at 6.4% of spend for 0.1% of the work (38 delegated runs, 1.57M input tokens).
+Probes are scheduled inside the run, so the experiment costs one stretch, not a sweep.
+Starting targets: pi-control, mem, selfimprove/gate.py; proposed interface scan, reproduce FINDING, minimize FINDING, report; injected faults are calibration, only real defects are evidence.
+Zero-shot + calibration + a confidence gate is the whole local vocabulary until a version with fit() lands.
+Caveat that matters: the ability to direct improvement does not guarantee the improvement is real.
+Working notes - Everything is cached in ~/.cache/pi-web/http/ with TTL + ETag; a repeat call is free and shows (cached).
+The Gemini case study shows skipping this step produces fake novelty.
+Partition (only for fan-out) — declare shards and run the gate: sh pi-delegate partition --cwd <dir --shard a=src/a --shard b=src/b --strict Exit 2 = stop.
+Reconciliation for agents: the parent names the accountable owner and the acceptance check; the child may choose how within SCOPE, never what or whether.
+Every DOI below was re-fetched and title-checked; claims that the fold made without a retrievable source were dropped (e.g.
+Prior before measuring: 0.5 that a general keyless search path exists; 0.7 that a fetch → markdown reader works well enough to replace curl + reading raw HTML.
+Below 0.2 it is a research programme, not a question; above 0.8 it is a lookup — just do the lookup.
+Do not ship a variant you have not run.
+Acceptance: prescan --claims exits 0, prints both claim names and every gate in each list, does not require --readiness, and runs no oracle.
+Today those are constants I set by hand (weekly pi-review, MAXPERHOUR=6, --timeout 900, 700-token brief) and evaluated offline with k repeats — i.e.
+Synthesis — what honestly transfers to this harness 1.
+A default 0.95-similar to the problem makes every variant look original, and no metric notices.
+ProofCouncil (author–critic): 6/10 FirstProof problems correct up to minor revisions; on 30 researcher-posed problems, 5 fully correct, 2 promising, 8 partial (2607.09474).
+No ground-truth sets in deployment: sample a diverse coreset of hard past tasks, re-solve in parallel, use self-validation + self-consistency, then self-preference to pick the harness update.
+Integrate (the step everyone skips) After a fan-out, dispatch integrator with the shard folds, the hub files, and the whole-task acceptance command.
+The cheaper neighbours of the default are the real lever; Google is not one of them.
+The snapshot numbers land in updates/state.json as snapshotpre/snapshotpost.
+The result is model-dependent, not a law: it holds when the problem is hard and the heuristics differ.
+That is the whole "16k fills up immediately and then times out".
+What single run makes them observably different?" Catches: an assertion written against one implementation's output, which cannot distinguish a second one.
+A weaker FOR would have said "faster is better"; the AGAINST is the one with the number.
+Answers found in a curious state are encoded better (Gruber 2014); the agent analogue is writing them to mem/journal immediately, not later.
+A job type that needs a phone, a face or a bank account is noted and dropped.
+A 200-in/40-out task therefore costs $0.0000212; 1,000 of them cost $0.021.
+Decision this flips Whether the GROVE daily loop measures entertainment with four subagent player personas (blind A/B against a choice-poor control) or keeps trusting fun.mjs's policy sweep alone.
+That is a reporting window, not a scoring error — but it means "last N" means two different things on the CLI and in writereport.
+Comparing two runs (the null control) An A/B is two observations of the same recorded falsifier, one per artifact.
+Both are real; an agent that only closes gaps never discovers new problem framings.
+GAPS - Could not resolve a controlled study on tester team diversity (as opposed to problem-solving teams); the hiring claims in §6 are practitioner practice, not measured.
+A security tester starts with the wall, then the feature.
+This is why pi-wait has no --until-cmd: re-running a command on a timer is the defect, and a general escape hatch would be used to reintroduce it.
+A cap answers "how many", nothing answers "when", and services (and the humans reading a profile) notice both.
+Texts — the channel the agenda dispatches for AGENTS.md § Texts holds the two laws (a text is a request; the channel opens a session for it).
+Use pi-tile grid when the shape is the claim.
+GLM-5.3 is in the catalog (glm-5.3, 419 GB disk, 16/24 GB RAM) — it changes nothing for us, the RAM floor is the same 16 GB as 5.2.
+Effort and budget — pick one row, the arithmetic is consistent Cost-recovery, not commercial rates (NLnet: "we do not pay commercial rates").
+Read first: PASSWORDS.md (protocol), RUNBOOK-accounts.md (Google/GitHub case), the INCIDENTS.md entries for the GitHub bot wall and the xdotool offset.
+AGAINST: shiny-purchase loops are trivially addictive and content-thin; 10 minutes of numbers is not depth.
+What is actually solved (2026) - Frontier open problems are near-zero for current models.
+Two papers disagreeing is a finding, not a nuisance.
+What check treats as overdue Arch is always pending something, so "pending 0" is not the alarm — it is the information.
+Keep every arm, its diff, its scores, and its parent.
+What the harness is — specification, language, and cost Natural-Language Agent Harnesses 2603.25723.
+Our equivalent — an async dispatch whose answer lands after the situation changed — is unguarded today.
+Cost: one branch in duebudget / duetries; risk: a row that always times out could retry forever, so the retry backoff must still escalate after 3 distinct failures.
+A window is evidence only while it exists and is tiled; after the close, cite the shot log, not the window.
+Wired, second pass (2026-11-24, tasks 132 → 372) The gap above was not a mechanism defect, it was a missing consumer.
+It is a function-labelled map of principal pathways, not a connectome, so the transferable unit is the function class (relay, gating, selection, prediction, state), not a region.
+Study it on the next three unfamiliar-tree sessions; if the map is never opened, delete the skill rather than let it drift.
+Timers are for external watchers (frantic board, publish windows); cadences live here.
+A first attempt via mainline Q20 (measure.sh, job j72782698) was cancelled once 480 showed mainline cannot load these formats; the .part download was deleted, nothing shipped from it.
+So: 3B for formatting/structured output, 1.5B for labelling and anything throughput-bound.
+That is a real number where the harness previously had only a boolean.
+Use when you ask for a desktop setting, a taskbar indicator, "screen never turns off", or a session that survives logout/reboot.
+Prefer the non-default when it survives and costs no more than one budget unit.
+The kernel already knows when a process exits, when a writer closes a file, when a line lands in a log.
+Fixed to set -euo pipefail + a python3 -c parse of the bench JSON, so a bench with no rows exits 1.
+A topic that produced nothing is deleted from the manifest with a line saying why — an empty digest is a failure that looks like work.
+Over-searching is measurably harmful: it hurts abstention on unanswerable questions and compounds across turns (2601.05503).

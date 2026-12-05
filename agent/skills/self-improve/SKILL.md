@@ -8,6 +8,10 @@ description: Run and maintain the measured self-improvement loop over this agent
 Research base: `~/.pi/agent/research/self-improving-harnesses.md` (mem #32–#40). Design:
 `~/.pi/agent/selfimprove/DESIGN.md`.
 
+Dead code is not a variant: `bin/pi-slop` counts copied bodies, definitions nothing names and bin/
+tools nothing calls, and `pi-preflight slop` ratchets the total against
+`tests/slop-baseline.json` (a raise is a publish block; lower it only by deleting).
+
 The genome is the prose harness (AGENTS.md / skills / prompt templates / tool policy). The loop is
 `arm → suite → gate → archive → memory`, and the loop's own proposer and thresholds are also
 editable — but only through a diff, never silently.
@@ -25,6 +29,18 @@ python3 maintain.py --check --research                    # integrity + persiste
 Exit codes: 0 accept (archive the arm into `arms/archive/<name>-vN.md`, add the ledger `parent`,
 record a `mem` decision), 2 hold (rerun with more reps, or the effect is too small to be worth it),
 3 reject (a task regressed — no silent trade-offs).
+
+### A model swap is a different measurement (#597)
+
+`gate.py` voids a pair whose model identities differ, on purpose: a model change is not a harness
+effect. Gate a *default model* on the same suite, at k≥3 and with the same judge, using
+`modelgate.py` — pre-registered rule: ACCEPT (0) only if the candidate's pass count is not lower,
+there is no task where base passed every rep and cand none, and measured `cost_usd` is lower;
+HOLD (2) on a one-pass deficit (inside k=3 run noise); REJECT (3) at `gate.min_delta` or a hard
+break. `selftest_modelgate.py` pins those nine cases. The flip itself is
+`modelgate_apply.py` (backup, rewrite `defaultModel`, re-read JSON, live `pi -p` probe on the new
+model, restore on failure, `selfimprove/decisions.md` row); run it detached via `pi-done` so the
+~30 min measurement does not sit in a session.
 
 ## Rules that are not negotiable (each has a paper behind it)
 

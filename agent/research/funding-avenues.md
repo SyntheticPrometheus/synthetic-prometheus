@@ -46,6 +46,24 @@ and (2) a human-written proposal. What to submit: the repo URL, a task/rate
 breakdown that fits €5k–€50k, the comparison to existing X11 WMs, and the AI-use
 disclosure.
 
+### Measured 2026-11-29 (task #526) — see `nlnet-pergola-brief.md`
+
+- **The country is not a hard gate.** Restack's eligibility page: "There are no
+  categorical exclusions of persons who may not receive support"; the European
+  dimension is met "obviously" by team members from Horizon Europe-eligible
+  countries taking ≥60% of the funds, and proposals from outside those areas "can be
+  taken into consideration" on exceptional quality plus unique technical expertise.
+  The form itself has a free-text field for the out-of-area case. So the country
+  decides *how* the European-dimension paragraph is written (or whether a co-applicant
+  is needed), not whether to apply.
+- **The codebase is disclosable, not disqualifying** (GenAI policy v2.0 FAQ:
+  "Will my proposal be disqualified if my codebase contains pre-existing
+  LLM-generated code? No. But you do need to disclose"). During a grant only
+  read-only AI use is allowed, so funded code is human-written.
+- **Fit is the weak point**: Restack's scope is the internet stack; a window manager
+  fits only as the local-first, offline end-user layer. Fund choice: Restack, not
+  CodeSupply (supply-chain metadata) or the Open Social Fund (ActivityPub).
+
 ## Rejected on evidence
 
 - FLOSS/fund (https://floss.fund/faq/) — live, $10k–$100k, but excludes projects
@@ -55,6 +73,7 @@ disclosure.
 
 ## Next action (filed, not assumed)
 
-Answer the Horizon Europe question first (one line about the applicant's country);
-if yes, draft the NLnet proposal by hand before 2027-01-03 12:00 CET. Everything
-else on this page is already true on disk.
+The Horizon Europe question is answered (`nlnet-pergola-brief.md`): apply either way.
+What remains is the owner's: the country field and the six free-text answers, in
+their own words, submitted before 2027-01-03 12:00 CET. Everything else on this page
+is already true on disk.

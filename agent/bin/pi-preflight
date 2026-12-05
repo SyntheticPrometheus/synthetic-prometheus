@@ -20,6 +20,19 @@ Each check exists because something went wrong once (see INCIDENTS.md):
   panel        the owner's panel indicators exist, emit valid genmon XML, and a click actually fires
   updates      the machine and pi must be current: a stale apply, an aging reboot marker, an
                unmerged .pacnew, or a missing/disabled `updates` row (the protocol is not wired)
+  slop         the three deletable code-smells (copied body, definition named nowhere, bin tool
+               nothing calls) must not grow: pi-slop's count is ratcheted against a baseline
+  references   a path cited in AGENTS.md or a SKILL.md as the evidence for a rule must exist, or
+               the rule is prose a reader follows into nothing
+  docs         a path, `bin/` subcommand or registered inventory count cited by a skill or a
+               delegation policy must match the tree (`bin/pi-docs-drift`, research/egm.md item 4)
+  justify      a comment that asserts behaviour (safe because, idempotent, ...) must be backed by
+               a test that names the subject and the predicate, or the comment is the only evidence
+  speckit      every repo .specify/ tree is coherent — templates, scripts, no duplicate prompts,
+               no CLI/scaffold skew (`bin/pi-speckit check`, blocking)
+  models       every GGUF the local llama-router advertises must have an architecture its own
+               binary knows, read from the header — an advertised model that cannot load is a
+               lie in `/v1/models` (task #697, INC-131)
   boot         a reboot must reach the desktop without a human: the firmware's first boot entry
                must be a UEFI loader that exists on the ESP, and lightdm's autologin user must
                satisfy the PAM group it is gated on
@@ -48,8 +61,17 @@ OSI = ("MIT License", "Apache License", "BSD", "GNU GENERAL PUBLIC LICENSE", "Mo
 # header-like phrases only: a bare "proprietary" in prose (e.g. this repo's own policy text) is not a license
 PROPRIETARY = re.compile(r"(?i)(all rights reserved|proprietary and confidential|"
                          r"do not distribute|internal use only|confidential —)")
-SECRETS = [r"sk-[A-Za-z0-9_-]{20,}", r"gh[pousr]_[A-Za-z0-9]{20,}", r"github_pat_[A-Za-z0-9_]{20,}",
-           r"xox[baprs]-[A-Za-z0-9-]{10,}", r"AKIA[0-9A-Z]{16}", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"]
+# The leading lookbehind on `sk-` is load-bearing, and the same one lives in bin/pi-publish's
+# SECRETS: without it a markdown anchor slug such as `...-task-391-measured-...` matches `sk-` +
+# 20 word chars. pi-publish fixed that on 2026-11-29 (job j58439663) and this third copy did not,
+# so `pi-preflight secrets` stayed red on a string that is not a key — caught by the
+# incidents-audit row (2026-11-29) and pinned by tests/pi-preflight.sh.
+SECRETS = [r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}", r"gh[pousr]_[A-Za-z0-9]{20,}",
+           r"github_pat_[A-Za-z0-9_]{20,}",
+           r"xox[baprs]-[A-Za-z0-9-]{10,}", r"AKIA[0-9A-Z]{16}", r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+           # Groq (free rail 2, added 2026-11-30): keys are gsk_ + 52 chars, which the sk- pattern
+           # cannot match — an underscore after the prefix, so a leaked Groq key read as clean.
+           r"(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{20,}"]
 
 results = []
 
@@ -430,6 +452,25 @@ def units():
     return True, "no failed units, no stray test units"
 
 
+def units_restore():
+    """~/.config/systemd/user must have a restore path that is fresh, complete and off-host.
+
+    Task #505 / percolation audit 2026-11-28: snapper configures `root` on `@` only and `@home`
+    is a separate subvolume, so no snapshot on this machine contains a unit. 27 hand-written
+    pi-* units/timers, their drop-ins and their .wants enablement symlinks existed in exactly one
+    place; `pi-percolate` named the directory an unmitigated single point of failure. This check
+    is what stops the copy going stale: it fails on drift since the last `pi-units backup`, on an
+    unpushed commit (a copy in @home does not survive losing @home) and on a copy older than 30 d.
+    The failure names one command, so it cannot latch the way `units` once did.
+    """
+    r = subprocess.run([str(AGENT / "bin" / "pi-units"), "check", "--quiet"],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode == 0:
+        return True, "systemd --user tree mirrored locally and off-host (pi-units)"
+    lines = [l.strip() for l in (r.stdout + r.stderr).splitlines() if l.strip()]
+    return False, "; ".join(lines[:2]) or f"pi-units check exited {r.returncode}"
+
+
 def cgroup():
     """INC-53: `KillMode=process` lets a tick's children outlive the unit, and nothing but the
     reaper emptied that cgroup — 2.01 GB of swap sat in an inactive unit for 43 h. The tick's
@@ -487,6 +528,9 @@ def windows():
     wm = wm_singleton()
     if wm:
         return False, wm
+    stale_ids = stale_window_ids()
+    if stale_ids:
+        return False, stale_ids
     off = pergola_offscreen()
     if off:
         return False, off
@@ -499,12 +543,38 @@ def windows():
                   f"{notifications()} notification window(s){tail}")
 
 
+def stale_window_ids() -> str | None:
+    """A dead id in _NET_CLIENT_LIST breaks every `wmctrl` listing on this box.
+
+    2026-11-30: a browser's X client was killed during a close, xfwm4 kept the id, and from then on
+    `wmctrl -l/-lp` died at the first XGetProperty with BadWindow and printed nothing — so the next
+    session could not list, focus or close a window, and pi-shot/pi-tile went blind with it. The
+    window tooling now reads the list itself (`bin/pi-win`), and this check makes the residue
+    visible and names the repair instead of letting it sit on the desktop unnoticed.
+    """
+    if not os.environ.get("DISPLAY"):
+        return None
+    try:
+        r = subprocess.run([str(AGENT / "bin" / "pi-win"), "check"],
+                           capture_output=True, text=True, timeout=20)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if r.returncode == 2:
+        ids = re.findall(r"0x[0-9a-fA-F]+", r.stderr) or ["?"]
+        return (f"stale window id(s) in _NET_CLIENT_LIST ({', '.join(ids)})"
+                f" — wmctrl -l/-lp prints nothing while they are there; run `bin/pi-win scrub`")
+    return None
+
+
 def notifications() -> int:
     """How many notification popups are open right now (0 when there is no display)."""
     if not os.environ.get("DISPLAY"):
         return 0
+    # pi-win, not `wmctrl -l`: a stale window id makes wmctrl print nothing at all (BadWindow), and
+    # a count of 0 popups read as "no storm" while the screen was covered (measured 2026-11-30).
     try:
-        r = subprocess.run(["wmctrl", "-l"], capture_output=True, text=True, timeout=15)
+        r = subprocess.run([str(AGENT / "bin" / "pi-win"), "--short", "list"],
+                           capture_output=True, text=True, timeout=15)
     except (subprocess.SubprocessError, OSError):
         return 0
     return sum(1 for ln in (r.stdout or "").splitlines() if ln.split()[3:4] == ["xfce4-notifyd"])
@@ -706,14 +776,29 @@ def laya_vml():
     The workaround is MKL_ENABLE_INSTRUCTIONS=SSE4_2 (mcp.json + bin/layaq). This check does not
     prove that dispatch choice, but it fails the run if the flag is missing or the exact VML call
     (rotary tables: 8192x32 float cos/sin) crashes in the laya venv.
+
+    bin/laya-label was the launcher without it and died rc 132 on this file plan (#681); its guard
+    must also sit above `import laya`, or torch has already chosen a kernel before it is set.
     """
     flag = "MKL_ENABLE_INSTRUCTIONS"
+    # A comment that names the flag is not the guard: require the assignment itself, since that is
+    # what changes dispatch (a mention-only check passed while the line was deleted).
+    assign = re.compile(r"os\.environ(?:\.setdefault)?\(\s*['\"]" + flag +
+                        r"['\"]\s*,\s*['\"]SSE4_2['\"]|os\.environ\[\s*['\"]" + flag +
+                        r"['\"]\s*\]\s*=\s*['\"]SSE4_2['\"]|\"" + flag +
+                        r"\"\s*:\s*\"SSE4_2\"")
     missing = []
-    for f in (AGENT / "mcp.json", AGENT / "bin" / "layaq"):
-        if flag not in f.read_text(errors="replace"):
+    for f in (AGENT / "mcp.json", AGENT / "bin" / "layaq", AGENT / "bin" / "laya-label"):
+        if assign.search(f.read_text(errors="replace")) is None:
             missing.append(f.name)
     if missing:
-        return False, f"{flag} guard absent from {', '.join(missing)}"
+        return False, f"{flag}=SSE4_2 not set in {', '.join(missing)}"
+    src = (AGENT / "bin" / "laya-label").read_text(errors="replace").splitlines()
+    guard = next((i for i, l in enumerate(src) if assign.search(l)), None)
+    first_import = next((i for i, l in enumerate(src) if l.strip() in ("import laya", "from laya")),
+                        None)
+    if guard is None or first_import is None or guard > first_import:
+        return False, f"{flag} set after `import laya` in laya-label (no effect on dispatch)"
     py = AGENT / "laya" / ".venv" / "bin" / "python"
     code = "import torch;torch.set_num_threads(2);p=torch.arange(8192.).float();i=torch.randn(32)*.01;" \
            "f=torch.outer(p,i);print(float((f.cos()+f.sin()).sum()))"
@@ -1015,6 +1100,51 @@ def audit_pack():
         else f"{max(len(cases) - 1, 0)} boundary case(s) re-proved"
 
 
+def no_decision_asks():
+    """A decision handed back to the owner is the defect class, and this reads the sent texts.
+
+    2026-11-29 19:00 EST the owner said, verbatim: "Stop asking for decisions from me ... I will never
+    ever ever ever make a decision for you." The rule lives in AGENTS.md (Operating mandate) and a
+    pinned memory row; prose is not a guard, so this scans `text/outbox.jsonl` for the phrases that
+    hand a fork back ("needs a decision from you", "your call", "want me to", "should I", "let me
+    know which") and fails on the first one sent after the rule was written. Rows older than the
+    effective date are history, not a live defect, so the check passes here and blocks from now on.
+    Quoted and backticked spans are stripped first: a message that cites the phrase (as this guard's
+    own announcement did) is not handing a decision back.
+    """
+    outbox = AGENT / "text" / "outbox.jsonl"
+    if not outbox.exists():
+        return True, "no outbox yet"
+    effective = "2026-11-30T00:00:00Z"
+    asked = re.compile(
+        r"(needs? (a )?decision from you|your call|want me to|should i |should we |"
+        r"let me know (which|whether|if you want|what you)|tell me what to do)", re.I)
+    hits = []
+    with outbox.open() as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            ts = str(row.get("ts") or "")
+            if ts < effective:
+                continue
+            body = str(row.get("text") or "")
+            # A phrase inside quotes or backticks is being *cited*, not said to the owner: the
+            # message that announced this guard quoted "needs a decision from you" as its own
+            # pattern, and the check failed on itself on its first live run (2026-11-30 00:02Z).
+            body = re.sub(r'"[^"]*"|“[^”]*”|`[^`]*`', " ", body)
+            m = asked.search(body)
+            if m:
+                hits.append(ts + " " + m.group(0).lower())
+    if hits:
+        return False, "; ".join(h[:80] for h in hits[-3:])
+    return True, "no decision handed back since " + effective[:10]
+
+
 def decisions():
     """A decision past its review date is a decision nobody re-measured.
 
@@ -1059,8 +1189,13 @@ def pdsa_unmeasured():
     thing that ever closed them was the owner noticing. Two rules make the class impossible to
     leave silently: a cycle opened after the baseline date and still unmeasured is a FAIL (the
     ratchet cannot grow), and any unmeasured open cycle older than 21 days is a FAIL (the legacy
-    set is grandfathered by id in `agenda/pdsa-baseline.json`, not by age forever). The check
-    names ids, so the fix is a study or a close, never a prose promise.
+    set is grandfathered by id in `agenda/pdsa-baseline.json`, not by age forever).
+
+    2026-11-28: task #503 found eighteen open cycles whose `study` was prose with no number in it
+    ("measured… 14/14" was a study; "we looked at it" was not). The empty-column rule read those
+    as measured, so they never aged out. A study now counts only if it contains a digit — a
+    hypothesis with no number is the same defect one level quieter. The check names ids, so the
+    fix is a study with a number or a close, never a prose promise.
     """
     import sqlite3
     db = Path(os.environ.get("PI_PDSA_DB") or AGENT / "memory" / "memory.db")
@@ -1084,9 +1219,11 @@ def pdsa_unmeasured():
     now = time.time()
     grown, stale = [], []
     for cid, study, plan, created in rows:
-        if study.strip():
+        if study.strip() and any(ch.isdigit() for ch in study):
             continue
         title = " ".join(plan.split())[:48] or "(no plan text)"
+        if study.strip():
+            title += " (study has no number)"
         if cid not in grandfathered:
             grown.append(f"#{cid} {title}")
         age = (now - float(created or 0)) / 86400.0
@@ -1110,12 +1247,13 @@ def write_pdsa_baseline():
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     ids = [r[0] for r in con.execute(
         "select id from pdsa where coalesce(status,'open')='open' "
-        "and length(trim(coalesce(study,''))) = 0 order by id").fetchall()]
+        "and not (length(trim(coalesce(study,''))) > 0 "
+        "and coalesce(study,'') glob '*[0-9]*') order by id").fetchall()]
     con.close()
     out = AGENT / "agenda" / "pdsa-baseline.json"
     out.write_text(json.dumps({
         "written": time.strftime("%Y-%m-%d", time.gmtime()),
-        "why": "open PDSA cycles with no study, grandfathered so the set may shrink but never grow",
+        "why": "open PDSA cycles with no study or a study with no number, grandfathered so the set may shrink but never grow",
         "max_age_days": 21,
         "ids": ids}, indent=2) + "\n")
     return ids
@@ -1174,13 +1312,35 @@ def agenda_rows():
         return False, "bin/pi-agenda missing"
     r = subprocess.run([str(tool), "lint", "--json"], capture_output=True, text=True, timeout=60)
     try:
-        bad = json.loads(r.stdout or "{}").get("unrunnable") or []
+        report = json.loads(r.stdout or "{}")
     except ValueError:
         return False, "pi-agenda lint --json is unparseable"
+    bad = report.get("unrunnable") or []
+    missing = report.get("missing") or []
+    stale = report.get("stale") or []
     if bad:
         return False, (f"{len(bad)} enabled row(s) no consumer runs (tick takes `exec:`, due-dispatch "
                        f"`session`): " + "; ".join(f"{b['id']}" for b in bad[:6]))
-    return True, "every enabled row names a consumer"
+    if missing:
+        # The `tier-check` class (task #595): the row kind was right and the program was not
+        # there, so it filed a p1 task every day while `lint` reported clean.
+        return False, (f"{len(missing)} enabled `exec:` row(s) name a program nothing can run: "
+                       + "; ".join(f"{m['id']} → {m['missing']}" for m in missing[:4]))
+    if stale:
+        # The `stale links` class for a local ref (INC-121): a task filed because a command failed,
+        # where that command now exits 0, is work nobody has to do. It is not late work — it is a
+        # session spent re-verifying a fix that already shipped.
+        return False, (f"{len(stale)} open task(s) name a `gate:` command that passes now — "
+                       f"`pi-agenda done N` once verified: "
+                       + "; ".join(f"#{s['id']} ({s['ref']})" for s in stale[:3]))
+    noted = report.get("stale_notes") or []
+    if noted:
+        # The note is pasted into every dispatch prompt, so one that predates the row's own run is
+        # stale context (2026-12-04: creative-daily said "next episode 2026-12-01" after three runs).
+        return False, (f"{len(noted)} session row(s) carry a note older than their last run — "
+                       + "; ".join(f"{n['id']} (note {n['note']}, ran {n['run']})" for n in noted[:3])
+                       + "; rewrite with `pi-agenda note ID '…'`")
+    return True, "every enabled row names a consumer, its program resolves, no task's gate passes"
 
 
 def stale_links():
@@ -1291,6 +1451,240 @@ def tools():
         return False, "; ".join(bad[:3])[:200] or "pin ratchet failed"
     return True, (f"{n} pinned tool(s) green, no polling loop, pin ratchet holds"
                   + (f" (suite budget {budget}s)" if budget != 600 else ""))
+
+
+def model_registry():
+    """An advertised model that cannot load is a lie the router repeats every hour.
+
+    INC-131 (task #697): `~/models/Inkling-2-Mini-UD-IQ1_S.gguf` was advertised by `/v1/models`
+    from 24 Nov to 2 Dec while `llama-cli -m …` refused it in 0.2 s (`unknown model architecture:
+    'inkling2_loop'`). Moving the file into `~/models/unloadable/` did not fix the class — the
+    router scans `--models-dir` recursively, so it kept advertising it as id `unloadable` — and
+    the same sweep found `raon-1-nano-Q4_K_M.gguf` had never been loadable either. `bin/pi-models
+    check` reads `general.architecture` from each header and compares it with the architecture
+    names the running server's own libllama was compiled with, so it costs milliseconds and it
+    tracks the binary instead of a list here. PI_MODELS_DIR / PI_MODELS_SERVER override the
+    discovery (tests/pi-preflight.sh points it at an unloadable fixture).
+    """
+    tool = AGENT / "bin" / "pi-models"
+    if not tool.is_file():
+        return False, "bin/pi-models missing — nothing asks whether an advertised model loads"
+    env = dict(os.environ)
+    r = subprocess.run([str(tool), "check"], capture_output=True, text=True, timeout=120, env=env)
+    out = (r.stdout + r.stderr).strip().splitlines()
+    if r.returncode == 2:
+        return False, "; ".join(x[:110] for x in out[:2]) or "pi-models cannot answer"
+    if r.returncode != 0:
+        bad = [x for x in out if x.startswith("FAIL ") and ": " in x]
+        return False, "; ".join(x[:110] for x in bad[:3]) or "pi-models check failed"
+    okline = [x for x in out if x.startswith("ok ")]
+    return True, (okline[-1][5:] if okline else "every advertised model is loadable")
+
+
+def speckit():
+    """A .specify/ scaffold drifts the moment nobody rereads it.
+
+    research/rr/when-to-use-spec-kit.md measured the cost: `specify init --integration pi`
+    dropped 30 files / 312K, 148K of it nine `.pi/prompts/speckit.*.md` duplicating the nine
+    global skills. A deleted template, a script with a syntax error, a duplicate prompt set or
+    a CLI/scaffold version skew all leave a tree that looks scaffolded and is not, and the
+    repo's own `specify` commands then run against it. `bin/pi-speckit check` names all four
+    defects; this makes it a blocking gate instead of a command someone remembers. Root is
+    ~/Projects by default, PI_SPECKIT_PROJECTS overrides it (tests/pi-preflight.sh points it at
+    a broken fixture, so the guard is proven to fail rather than assumed to).
+    """
+    tool = AGENT / "bin" / "pi-speckit"
+    if not tool.is_file():
+        return False, "bin/pi-speckit missing — no repo's .specify/ tree is checked"
+    r = subprocess.run([str(tool), "check"], capture_output=True, text=True, timeout=120)
+    out = (r.stdout + r.stderr).strip().splitlines()
+    if r.returncode != 0:
+        bad = [x for x in out if x.startswith("FAIL")]
+        return False, "; ".join(x[:110] for x in bad[:3]) or "pi-speckit check failed"
+    ok = [x for x in out if x.startswith("ok")]
+    root = os.environ.get("PI_SPECKIT_PROJECTS", "~/Projects")
+    if not ok:
+        return True, f"no .specify/ tree under {root} — nothing to drift"
+    return True, f"{len(ok)} .specify/ tree(s) coherent under {root}, no duplicate prompts"
+
+
+def slop():
+    """Code nobody would delete, because nobody looks for it.
+
+    Lauren Tan, "All Code Is Slop (Except Mine)" (2026-11-16): when an agent writes most of the
+    tree, "it looks right" is not a signal, and the only defence left is an invariant that runs.
+    pi-slop counts three classes a reader can delete (copied body, definition named nowhere, a
+    bin/ tool no test/doc/row names); this gate is the ratchet: the number may fall, not rise.
+    Measured on 2026-11-30 before the guard: 3 real findings (skill_roots, gate_call, acc2) — all
+    removed, so the baseline is 0 and any new one fails here.
+    """
+    tool = AGENT / "bin" / "pi-slop"
+    base = AGENT / "tests" / "slop-baseline.json"
+    if not tool.exists() or not base.exists():
+        return False, "bin/pi-slop or tests/slop-baseline.json missing"
+    try:
+        allowed = json.loads(base.read_text())["total"]
+    except (ValueError, KeyError):
+        return False, "tests/slop-baseline.json is not {\"total\": N}"
+    r = subprocess.run([sys.executable, str(tool), str(AGENT), "--json"],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        return False, f"pi-slop exited {r.returncode}: {(r.stderr or '').strip()[:120]}"
+    try:
+        now = json.loads(r.stdout)
+    except ValueError:
+        return False, "pi-slop --json did not parse"
+    if now["total"] > allowed:
+        return False, (f"slop {allowed} -> {now['total']} (dup {now['dup']}, dead {now['dead']}, "
+                       f"orphan {now['orphan']}): delete it or pin it, never raise the baseline")
+    return True, (f"{now['total']}/{allowed} (dup {now['dup']}, dead {now['dead']}, "
+                  f"orphan {now['orphan']})")
+
+
+# Written by a running machine, absent on a quiet one: citing them is correct, not stale.
+REF_RUNTIME = ("updates/", "forensics/", "events/", "logs/", "rail/")
+
+
+def guards():
+    """An incident whose guard no longer exists is a guard that stopped running.
+
+    2026-11-30: the 14-day `incidents-audit` row timed out twice at 900 s reading 175 entries
+    (rc=124 at 23:05Z and 23:46Z); its own last answer (INC-104) counted 462 path refs by hand.
+    `bin/pi-guardclass` answers the same question lexically in 0.2 s — and the first run found
+    INC-100 citing `bin/pi-offline` and `tests/pi-offline.sh` after commit 49d20e8 renamed the tool
+    to `bin/pi-rail`, so the entry named a guard that could not run. A rule that is not a path in
+    the tree is prose, which is what failed the first time.
+    """
+    g = AGENT / "bin" / "pi-guardclass"
+    if not g.is_file():
+        return True, "no pi-guardclass"
+    r = subprocess.run([str(g), "--check"], capture_output=True, text=True, timeout=60)
+    out = (r.stdout + r.stderr).strip().splitlines()
+    if r.returncode != 0:
+        return False, f"INCIDENTS.md guard check failed: {'; '.join(out[:4])}"
+    return True, out[-1] if out else "guards ok"
+
+
+def comments():
+    """A comment that repeats the code, or names what is gone, is debt the ratchet must not grow.
+
+    Matt Pocock, 2026-11-30 ("Prompt of the day", x.com/mattpocockuk/status/2123798388227403983):
+    sort every comment into tautology / excuse / stale / decision, delete the first three, move the
+    last into a record, then ratchet so the count can only fall. pi-justify already scores the
+    excuse class against the test that would prove it; bin/pi-comments finds the mechanical two
+    (tautology, stale) and holds the number. Measured 2026-12-01: 4 sheddable comments in the tree,
+    all deleted, baseline 0; decisions (182) are reported only — this tree's rationale is the
+    product, so the ratchet covers what can be deleted without judgement.
+    """
+    tool = AGENT / "bin" / "pi-comments"
+    base = AGENT / "tests" / "comments-baseline.json"
+    if not tool.exists() or not base.exists():
+        return False, "bin/pi-comments or tests/comments-baseline.json missing"
+    r = subprocess.run([sys.executable, str(tool), str(AGENT), "--check", str(base)],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        return False, ((r.stderr or r.stdout).strip()[:160]
+                       or f"pi-comments exited {r.returncode}")
+    return True, (r.stdout or "comments ok").strip()[:60]
+
+
+def justify():
+    """A comment that asserts behaviour and no test names it is a claim with no evidence.
+
+    Lauren Tan's `/no-comments` plugin exists because a model justifies what it did in a comment:
+    "this helper is safe because callers always pass a lock" reads like a proof and is only a
+    sentence. pi-justify scores each behavioural comment against the tests that would prove it
+    (same ratchet as pi-slop). Measured 2026-12-01 after the comment audit: 0 findings, 0.5 s; a
+    test that names the subject and the predicate clears one. The baseline must equal the live
+    count, not merely cap it: at 3 allowed with 0 live, a planted claim read 1 and passed, so the
+    ratchet was unarmed by its own headroom (task #659).
+    """
+    tool = AGENT / "bin" / "pi-justify"
+    base = AGENT / "tests" / "justify-baseline.json"
+    if not tool.exists() or not base.exists():
+        return False, "bin/pi-justify or tests/justify-baseline.json missing"
+    try:
+        allowed = json.loads(base.read_text())["total"]
+    except (ValueError, KeyError):
+        return False, "tests/justify-baseline.json is not {\"total\": N}"
+    r = subprocess.run([sys.executable, str(tool), str(AGENT), "--json"],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        return False, f"pi-justify exited {r.returncode}: {(r.stderr or '').strip()[:120]}"
+    try:
+        now = json.loads(r.stdout)
+    except ValueError:
+        return False, "pi-justify --json did not parse"
+    if now["total"] > allowed:
+        return False, (f"justify {allowed} -> {now['total']}: a comment asserts behaviour no test "
+                       f"names — add the test or delete the claim")
+    if now["total"] < allowed:
+        return False, (f"justify baseline {allowed} > live {now['total']}: {allowed - now['total']} "
+                       f"claim(s) of headroom — run bin/pi-justify . --update "
+                       f"tests/justify-baseline.json to lower the ratchet")
+    return True, f"{now['total']}/{allowed} unbacked claim(s)"
+
+
+def references():
+    """A cited path that does not exist is a rule a reader follows into nothing.
+
+    2026-11-30, research-to-ship on Lauren Tan's "All Code Is Slop (Except Mine)": the thesis is
+    that review taste does not scale once an agent writes the tree, only an invariant that runs
+    does — and the prose naming the invariants is itself unread code. AGENTS.md and each SKILL.md
+    cite paths as the evidence for a rule (`research/rr/…`, `bin/…`, `tests/…`); measured
+    2026-11-30: 255 such citations across 38 prose files, 1 broken
+    (skills/research-to-ship named research/rr/ai-subagent-playtesters.md; the digest on disk is
+    ai-subagent-playtesters-entertainment-feedback-that-is-allow.md). Runtime state files
+    (updates/REBOOT-REQUIRED, updates/PACNEW.txt, forensics/UNSEEN) are absent by design;
+    `bin/NAME` and globs are templates, not citations.
+    """
+    if not AGENT.is_dir():
+        return True, "no agent tree"
+    tops = {p.name for p in AGENT.iterdir() if p.is_dir()}
+    prose = ([AGENT / "AGENTS.md"] + sorted(AGENT.glob("skills/*/SKILL.md"))
+             + sorted(AGENT.glob("prompts/*.md")) + sorted(AGENT.glob("agents/*.md")))
+    tok = re.compile(r"`([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]*)`")
+    broken, seen, files = [], 0, 0
+    for f in prose:
+        try:
+            text = f.read_text(errors="ignore")
+        except OSError:
+            continue
+        files += 1
+        for m in tok.finditer(text):
+            p = m.group(1)
+            if p.split("/")[0] not in tops or p.startswith(REF_RUNTIME):
+                continue
+            if p.endswith("/") or any(c in p for c in "<>") or "NAME" in p:
+                continue
+            seen += 1
+            if not (AGENT / p).exists():
+                broken.append(f"{f.relative_to(AGENT)} -> {p}")
+    if broken:
+        return False, (f"{len(broken)} cited path(s) do not exist: " + "; ".join(broken[:4]))
+    return True, f"{seen} cited path(s) in {files} prose file(s) all exist"
+
+
+def docs_drift():
+    """A doc claim the tree contradicts is a rule a reader follows into nothing.
+
+    2026-12-04 (task #105, research/egm.md item 4): `references` covers AGENTS.md, skills, prompts
+    and agents but not `delegation/*.md`, and nothing checked a `bin/pi-x subcommand` or a count
+    like "the nine `speckit-*` skills". `bin/pi-docs-drift` owns the lexical check (paths, command
+    names via the binary's own text and one launcher hop, registered inventory counts); this check
+    is the gate, so a rename in `bin/` cannot leave the prose ahead of the code. Measured
+    2026-12-04: 457 claims (414 paths, 41 commands, 2 counts), 0 drift — the guard is green on the
+    tree it was written for and its test plants each failure class.
+    """
+    tool = AGENT / "bin" / "pi-docs-drift"
+    if not tool.exists():
+        return False, "bin/pi-docs-drift missing"
+    r = subprocess.run([sys.executable, str(tool)], capture_output=True, text=True, timeout=120)
+    out = (r.stdout + r.stderr).strip().splitlines()
+    if r.returncode != 0:
+        bad = [x for x in out if x.startswith("FAIL")]
+        return False, "; ".join(x[:110] for x in bad[:4]) or f"pi-docs-drift exited {r.returncode}"
+    return True, (out[-1] if out else "no output")
 
 
 def map_index():
@@ -1430,8 +1824,9 @@ def publish():
         rows = []
     if not rows and not need:
         return True, f"TimeoutStartSec={effective}s; no timed run recorded yet"
-    newest = max(r["ts"] for r in rows) if rows else None
-    total = (sum(r["ms"] for r in rows if r["ts"] == newest) / 1000) if rows else 0
+    # last_full_run_seconds() is the MAX, not the newest: a targeted run must not reset this
+    # guard to its own 2 s (see its docstring).
+    total = last_full_run_seconds() or 0
     need = max(need, int(1.5 * total) + 1)
     if effective >= need:
         return True, (f"TimeoutStartSec={effective}s vs need {need}s "
@@ -1502,7 +1897,11 @@ def review_budget():
 
 
 def last_full_run_seconds():
-    """Runtime of the newest complete preflight run (all its rows share one ts), in seconds.
+    """Runtime of the slowest complete preflight run on record, in seconds.
+
+    Rows of one run share a ts, so each ts is summed. The MAX is used, not the newest: a targeted
+    run (`pi-preflight comments residue`, 2 s) is also a run and it used to become the "last full"
+    number, silently resetting the budget guard to 2 s until the next full pass (2026-12-03).
 
     None when no timed run is recorded — say so rather than invent a budget.
     """
@@ -1514,8 +1913,10 @@ def last_full_run_seconds():
     rows = [r for r in rows if "ms" in r and "ts" in r]
     if not rows:
         return None
-    newest = max(r["ts"] for r in rows)
-    return sum(r["ms"] for r in rows if r["ts"] == newest) / 1000
+    per_run: dict[str, float] = {}
+    for r in rows:
+        per_run[r["ts"]] = per_run.get(r["ts"], 0.0) + r["ms"]
+    return max(per_run.values()) / 1000
 
 
 def github_hooks():
@@ -1581,6 +1982,28 @@ def completions():
         lines = [l for l in (r.stdout + r.stderr).splitlines() if l.strip()]
         return False, (lines[0][:180] if lines else "pi-done check failed") + " — `pi-done log`, then `pi-done seen`"
     return True, "no unread failed completion"
+
+
+def residue():
+    """What a test, a shot or a debug run left in /tmp is reaped, not remembered.
+
+    Measured 2026-11-29: after one evening of key setup and window debugging /tmp held 496 entries
+    and 24 MB owned by me — 24 Groq screenshots, 51 `ctf-ref-*` fixtures, 154 `pergola-config-test-*`
+    dirs (a suite run 7 times, each run leaking its fixtures), 8 `perc*` dirs. The owner's rule is that
+    testing cleans up after itself; `bin/pi-tmp` is that rule and the `tmp-reap` agenda row drives it
+    hourly, so this check fails only when the row itself has died and a day of residue is still there.
+    """
+    tool = AGENT / "bin" / "pi-tmp"
+    if not tool.exists():
+        return False, "bin/pi-tmp missing"
+    try:
+        r = subprocess.run([str(tool), "check"], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return False, "pi-tmp check exceeded 120s"
+    if r.returncode != 0:
+        first = (r.stdout or r.stderr or "").splitlines()
+        return False, (first[0][:160] if first else "pi-tmp check failed") + " — `bin/pi-tmp reap`"
+    return True, (r.stdout or "").strip()[:120]
 
 
 def replay_consumers(roots=None):
@@ -1700,6 +2123,17 @@ def claims():
     tool = AGENT / "bin" / "pi-claim"
     if not tool.exists():
         return False, "bin/pi-claim missing"
+    # A `.pi-claim` breadcrumb is written per tree and removed at release, so a session that died
+    # without releasing left one sitting untracked in a repo root — measured 2026-11-30, four of
+    # them up to 11 days old, where `git status` showed them as dirt nobody owned (bug #642). The
+    # sweep runs on every pi-claim command and at boot; this check is the backstop, with a day of
+    # grace so a session killed mid-turn is not called a defect.
+    m = subprocess.run([str(tool), "markers", "--hours", "24"], capture_output=True, text=True,
+                       timeout=60)
+    if m.returncode != 0:
+        stale = [l for l in (m.stdout or "").splitlines() if l.strip()]
+        return False, ("stale .pi-claim marker(s) survived a day: " + "; ".join(stale[:3])
+                       + " — `bin/pi-claim reap`")[:220]
     r = subprocess.run([str(tool), "conflicts"], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         return False, "; ".join(l for l in (r.stdout + r.stderr).splitlines() if l.strip())[:200]
@@ -1884,6 +2318,88 @@ def efivar(name):
         return None
 
 
+def admit():
+    """Concurrency must be refused somewhere, and the refusal must still be wired.
+
+    2026-11-29 (#533, INCIDENTS.md INC-83): four sessions plus llama-server, rustc and a mem eval
+    on 2 cores drove `io some avg10` to 84-96% at load 22 and the host froze for 21 h. The gate
+    that now asks first (`bin/pi-admit`) is only worth having if (a) its own cases still pass —
+    the INC-83 window refused, the at-rest host admitted, a dead holder reaped — and (b) the
+    launchers that start heavy work still call it (pi-done, pi-text sessions, and since #635 the
+    agenda's `exec:` rows). A gate that a refactor can quietly drop is the
+    same silence as no gate, which is why the source pins are part of this check.
+    """
+    tool = AGENT / "bin" / "pi-admit"
+    if not tool.exists():
+        return False, "bin/pi-admit missing"
+    r = subprocess.run([str(tool), "selftest"], capture_output=True, text=True, timeout=180)
+    if r.returncode != 0:
+        bad = [l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l]
+        return False, "selftest: " + ("; ".join(bad)[:200] or "failed")
+    cases = sum(1 for l in (r.stdout or "").splitlines() if l.startswith("self-test "))
+    missing = []
+    for name, needle in (("bin/pi-done", "admit_acquire("), ("bin/pi-done", "PI_ADMIT_SLOT"),
+                         ("bin/pi-text", "admit_session("),
+                         ("bin/pi-agenda", "admitted_spawn(")):
+        f = AGENT / name
+        if not f.exists() or needle not in f.read_text(errors="ignore"):
+            missing.append(f"{name}:{needle}")
+    if missing:
+        return False, "launcher no longer asks for admission: " + ", ".join(missing)
+    # The agenda's exec rows are the ones that ran ungated until #635; their classes live in a file,
+    # so a lost or classless rows.json is the gate quietly reverting to "everything is light".
+    try:
+        classes = json.loads((AGENT / "admission" / "rows.json").read_text()).get("rows") or {}
+    except (OSError, ValueError, AttributeError):
+        return False, "admission/rows.json unreadable: exec rows fall back to the light ceiling"
+    if not any(v == "heavy" for v in classes.values()):
+        return False, "admission/rows.json classes no row heavy: the heavy rows run at light"
+    # a lease nobody returned is budget lost forever: name it rather than reporting a clean pass
+    leaked = []
+    slots = AGENT / "admission" / "slots"
+    if slots.is_dir():
+        for f in slots.glob("*.json"):
+            try:
+                row = json.loads(f.read_text())
+                age = time.time() - float(row.get("started") or 0)
+            except (OSError, ValueError):
+                continue
+            if age > 6 * 3600:
+                leaked.append(f"{row.get('id') or f.stem} ({age / 3600:.0f}h)")
+    if leaked:
+        return False, "stale admission lease(s): " + ", ".join(leaked[:3])
+    defer = 0
+    jf = AGENT / "admission" / "journal.jsonl"
+    if jf.exists():
+        cutoff = time.time() - 86400
+        for line in jf.read_text(errors="ignore").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("verdict") in ("defer", "forced") and float(row.get("epoch") or 0) > cutoff:
+                defer += 1
+    return True, f"{cases} cases, 0 leaked leases, {defer} deferral(s)/24h"
+
+
+def vt_display():
+    """The display must be on the X server's VT, not parked on a text console.
+
+    INC-109 (2026-11-29): Xorg runs on vt7, the display sat on tty1 for 41 minutes, the panel
+    was lit and black, and nothing in this suite looked at the active VT, so every other display
+    check kept passing while the screen was unusable. bin/pi-vt owns the rule; this check reads
+    its exit code and names the repair.
+    """
+    try:
+        r = subprocess.run([str(AGENT / "bin" / "pi-vt"), "check"],
+                           capture_output=True, text=True, timeout=15)
+    except (subprocess.SubprocessError, OSError) as e:
+        return True, f"VT state unreadable ({e})"
+    if r.returncode == 0:
+        return True, "display on the X server's VT"
+    return False, (r.stdout.strip() or "display parked off the X VT") + ""
+
+
 def boot_login():
     """A reboot must land in a session nobody has to touch.
 
@@ -1983,6 +2499,16 @@ def boot_login():
             bad.append("this boot has no pi-boot ledger entry — the boot report never ran")
         else:
             good.append("boot reported")
+    # Owner 2026-11-29: a reboot reports before and after. The after half is the reporter above;
+    # the before half is a hook, not a promise — a reboot taken by the updates row, by pacman or
+    # by a hand at the console must still say the machine is going down.
+    if not (AGENT / "bin" / "pi-reboot").is_file():
+        bad.append("pi-reboot is missing — no reboot would be announced before it starts")
+    elif not Path("/etc/systemd/system/shutdown.target.wants/pi-shutdown-notice.service").exists():
+        bad.append("pi-shutdown-notice.service is not enabled — a reboot taken outside a session "
+                   "would go down without a before-notice text")
+    else:
+        good.append("before-notice hook installed")
     # INC-83: on 2026-11-26 13:10:45 this host stopped mid-line and stayed dark for 21 h. Three
     # things made a single wedge into a lost day, and nothing checked any of them: no runtime
     # watchdog was armed (a wedged kernel cannot reboot itself), pstore held nothing, and the
@@ -2052,6 +2578,7 @@ CHECKS = [
     ("resources", resources),
     ("graph", graph),
     ("units", units),
+    ("units restore", units_restore),
     ("cgroup", cgroup),
     ("memory", memory_guard),
     ("memory pins", memory_pins),
@@ -2062,6 +2589,7 @@ CHECKS = [
     ("repomap", repomap),
     ("web", web),
     ("decisions", decisions),
+    ("no decisions asked", no_decision_asks),
     ("probe", probe_due),
     ("pdsa", pdsa_unmeasured),
     ("updates", updates),
@@ -2072,11 +2600,22 @@ CHECKS = [
     ("publish cadence", publish_cadence),
     ("sandbox", sandbox),
     ("tools", tools),
+    ("speckit", speckit),
+    ("models", model_registry),
+    ("slop", slop),
+    ("justify", justify),
+    ("comments", comments),
+    ("references", references),
+    ("docs", docs_drift),
+    ("guards", guards),
     ("stale links", stale_links),
     ("map", map_index),
     ("identity", identity),
+    ("vt", vt_display),
     ("boot", boot_login),
+    ("admit", admit),
     ("completions", completions),
+    ("residue", residue),
     ("replay consumers", replay_consumers),
     ("github hooks", github_hooks),
     ("intent", intent),

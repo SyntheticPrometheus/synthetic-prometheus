@@ -25,8 +25,16 @@ reboot killed) are the two halves of that lesson.
 4. `pi-claim status` — leases die with the boot (`bin/pi-claim` now treats a foreign `host`
    boot_id as dead, so a recycled pid cannot keep a tree "busy"), but a lease you still need is
    worth releasing cleanly.
-5. Say it on the phone before `systemctl reboot` if a reply was owed — the session will not
-   exist to answer after.
+5. Take the reboot with **`bin/pi-reboot [--reason TEXT] [--in MIN]`**, not bare
+   `systemctl reboot`. It measures what is about to die (kernel before -> newest installed,
+   jobs this boot started and has not finished, leases held, agenda due), writes
+   `updates/reboot-plan.json`, texts the line, then reboots. `--dry-run` prints it and touches
+   nothing; `--notice-only` is plan + text with no reboot.
+6. Any other path (the weekly `updates` row, a pacman upgrade, a hand at the console) is covered
+   by `pi-shutdown-notice.service` (system, `WantedBy=shutdown.target`, `Before=shutdown.target`,
+   installed from `systemd/pi-shutdown-notice.service`): it runs `pi-reboot --notice-only` with a
+   22 s hard timeout, so a notice can never hold a reboot hostage. `pi-preflight boot` fails while
+   it is not enabled.
 
 ## Boot chain, and where it can stop
 
@@ -50,7 +58,10 @@ autologin (`autologin-user` + `autologin` group, PAM `pam_succeed_if`) → XFCE 
   (`ok=false`, `detail: interrupted by reboot`), so lost work is a visible failure, not silence;
 - appends this boot to `events/boot.jsonl` (boot_id, kernel, firmware entry, desktop type and
   latency, what was reaped and killed, problems);
-- texts one line: `back up HH:MM: <entry> kernel <k>, <session> in <n>s; <reaped/killed>; pending: …`.
+- reads `updates/reboot-plan.json` and says whether this boot is the one that was planned:
+  `reboot worked: 6.18.64 -> 6.18.65 (planned …)` or `REBOOT DID NOT LAND: planned …`;
+- texts one line: `back up HH:MM: <entry> kernel <k>, <session> in <n>s; reboot worked: …;
+  <reaped/killed>; pending: …`.
 
 `pi-boot-watchdog.timer` (system, `OnBootSec=4min`) covers the boot that never produces a
 session: if there is no ledger entry for this boot_id and uptime is under 30 min, it texts

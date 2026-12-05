@@ -32,7 +32,7 @@ REVIEW = SI / "review.md"
 # "timed out after 120 seconds" every week while the suite itself was green — the reviewer, not the
 # guarded thing, was broken. The budget is a measured constant, and pi-preflight's `review budget`
 # check refuses to let this value (or the unit's TimeoutStartSec) fall under 1.5x the last full run.
-PREFLIGHT_TIMEOUT = 1800
+PREFLIGHT_TIMEOUT = 3300
 OUT = []
 STATE = {"pass": 0, "warn": 0, "fail": 0}
 

@@ -131,7 +131,8 @@ def candidates(tree: ast.AST) -> list[dict]:
                 nxt = CMP.get(type(op))
                 if nxt:
                     out.append({"kind": "compare", "line": node.lineno, "col": node.col_offset,
-                                "index": i, "from": type(op).__name__, "to": nxt.__name__})
+                                "index": i, "ops": len(node.ops),
+                                "from": type(op).__name__, "to": nxt.__name__})
         elif isinstance(node, ast.BoolOp):
             nxt = ast.Or if isinstance(node.op, ast.And) else ast.And
             out.append({"kind": "boolop", "line": node.lineno, "col": node.col_offset,
@@ -157,8 +158,12 @@ PRODUCER = "pi-falsify/scan"
 ID_SCHEME = "site/1"
 FAULTSET_VERSION = "faultset/3"
 KNOWN_SCHEMES = ("faultset/1", "faultset/2", "faultset/3")
-ORDER_CHOICES = ("source", "reverse", "operator-priority")
+ORDER_CHOICES = ("source", "reverse", "operator-priority", "mixed")
 KIND_PRIORITY = {"compare": 0, "boolop": 1, "binop": 2, "const": 3}
+# `mixed` front-loads this many compare sites (source order within the group) and then
+# runs every remaining site in source order, so a cap below the universe still spends
+# part of the budget where source order put the const/binop sites (cycle 49).
+MIXED_COMPARE_BUDGET = 40
 
 
 def _sha(data: bytes) -> str:
@@ -200,6 +205,10 @@ def order_sites(sites: list[tuple[dict, str]], order: str) -> list[tuple[dict, s
     if order == "operator-priority":
         # Stable: within one operator, the canonical source order still decides.
         return sorted(sites, key=lambda s: KIND_PRIORITY[s[0]["kind"]])
+    if order == "mixed":
+        front = [s for s in sites if s[0]["kind"] == "compare"][:MIXED_COMPARE_BUDGET]
+        used = {id(s) for s in front}
+        return front + [s for s in sites if id(s) not in used]
     return list(sites)
 
 
@@ -219,6 +228,9 @@ def expected_execution(row: dict) -> list[str] | None:
     elif order == "operator-priority":
         seq = [so[i] for i in sorted(range(len(so)),
                                      key=lambda j: KIND_PRIORITY.get(kinds[j], 99))]
+    elif order == "mixed":
+        front = [i for i, k in enumerate(kinds) if k == "compare"][:MIXED_COMPARE_BUDGET]
+        seq = [so[i] for i in front] + [so[i] for i in range(len(so)) if i not in set(front)]
     elif order == "source":
         seq = list(so)
     else:
@@ -237,6 +249,12 @@ def find_id(target: Path, m: dict, src: str) -> str:
     line = src.splitlines()[m["line"] - 1].strip() if m["line"] <= len(src.splitlines()) else ""
     raw = (f"{target.name}|{m['kind']}|{m['from']}|{m['to']}|"
            f"{m['line']}|{m['col']}|{line}")
+    # A chained comparison (1 <= x <= 12) is two mutation sites on one node: same line, column,
+    # kind and operator change. Without the operator index they share an id and the scan
+    # refuses to overwrite a finding, making a legal target unscannable. The suffix is added
+    # only for multi-operator nodes, so every single-operator id stays byte-identical.
+    if m.get("ops", 1) > 1:
+        raw += f"|op{m['index']}"
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
@@ -333,6 +351,25 @@ def test_env(tmp_bin: Path) -> dict:
     return env
 
 
+def suite_command(test: Path, tmp_bin: Path) -> list[str]:
+    """How to run one suite against the mutant staged as tmp_bin/<target name>.
+
+    A shell suite keeps its in-repo path and runs under /bin/sh. An executable suite
+    with its own non-shell shebang is copied beside the mutant and run directly: a
+    Python suite that opens its sibling `target` must see the mutant, not the original
+    (measured on the sealed pairs, 2026-12-01: /bin/sh ran Python source as shell).
+    """
+    lines = test.read_text(errors="replace").splitlines()[:1]
+    shebang = lines[0][2:].strip() if lines and lines[0].startswith("#!") else ""
+    interp = shebang.split()[0] if shebang else ""
+    if not interp or Path(interp).name in ("sh", "bash", "dash"):
+        return ["/bin/sh", str(test)]
+    staged = tmp_bin / test.name
+    shutil.copy2(test, staged)
+    os.chmod(staged, 0o755)
+    return [str(staged)]
+
+
 def scan(a) -> int:
     if a.limit < 0:
         print("error: --limit must be >= 0", file=sys.stderr)
@@ -367,7 +404,8 @@ def scan(a) -> int:
         os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR)
         env = test_env(tmp_bin)
         wrap = sandbox_wrap(target, tmp) if a.sandbox else None
-        rc, tail = run(["/bin/sh", str(test)], env, a.timeout, wrap)
+        suite_cmd = suite_command(test, tmp_bin)
+        rc, tail = run(suite_cmd, env, a.timeout, wrap)
         if rc != 0:
             print(f"error: baseline suite is not green (rc={rc}): {tail}", file=sys.stderr)
             return 1
@@ -427,7 +465,7 @@ def scan(a) -> int:
             mutated = apply_mutation(src, m)
             exe.write_text(mutated)
             os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR)
-            rc, tail = run(["/bin/sh", str(test)], env, a.timeout, wrap)
+            rc, tail = run(suite_cmd, env, a.timeout, wrap)
             slowest = max(slowest, time.monotonic() - run_started)
             execution.append(mid)
             if rc is None:
@@ -542,7 +580,9 @@ def reproduce(a) -> int:
         exe = tmp_bin / target.name
         exe.write_text(mutated)
         os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR)
-        rc, tail = run(["/bin/sh", str(test)], test_env(tmp_bin), a.timeout)
+        # The same launcher a scan uses: /bin/sh on a Python suite runs its source as shell and
+        # waits on stdin, which reads as a timeout and a false STALE (cycle 49, 2026-12-05).
+        rc, tail = run(suite_command(test, tmp_bin), test_env(tmp_bin), a.timeout)
     if rc == 0:
         print(f"REPRODUCED {a.finding}: suite still passes the mutant")
         print(f"  target  {rec['target']} line {rec['mutation']['line']}")
@@ -1189,11 +1229,30 @@ def _prescan_gate(gid: str, g: dict, base: Path) -> tuple[str, str, str]:
         arms = b.get("arms") or {}
         if set(arms) != {"A", "B"} or any(v != 60 for v in arms.values()):
             return "STOP", f"budgets {arms}", "60 suite executions per arm"
-        if b.get("cap") != 10:
-            return "STOP", f"adjudication cap {b.get('cap')!r}", "first-10-survivor cap"
         if not b.get("unit"):
             return "STOP", "no cost unit", "a declared unit (suite runs + c*adjudications)"
-        return "PASS", "60/60 runs, cap 10, unit declared", ""
+        metric = b.get("metric")
+        if metric is None:
+            # Legacy first-10 records predate the non-binding cap. They stay checkable so
+            # old evidence is not retroactively void, but the cap saturates both arms and
+            # can only ever produce a null, never an adoption.
+            if b.get("cap") != 10:
+                return "STOP", f"adjudication cap {b.get('cap')!r}", \
+                    "10 (legacy first-10 record) or metric=confirmed-survivors"
+            return "PASS", ("60/60 runs, cap 10, unit declared "
+                            "(legacy saturating metric: null only, no adoption)"), ""
+        if metric != "confirmed-survivors":
+            return "STOP", f"metric {metric!r}", "confirmed-survivors"
+        limit = b.get("limit")
+        if limit != 60:
+            return "STOP", f"per-arm limit {limit!r}", "60 executed sites per arm"
+        cap = b.get("cap")
+        if not isinstance(cap, int) or cap < limit:
+            return "STOP", (f"adjudication cap {cap!r} below the {limit} executed sites: "
+                             f"the cap would bind and decide the score"), \
+                "cap >= limit, so the adjudication cap cannot bind"
+        return "PASS", (f"60/60 runs, cap {cap} >= limit {limit} (non-binding), "
+                        f"metric confirmed-survivors, unit declared"), ""
     if gid == "G7":
         pre = g.get("prereg") or {}
         p, rel, err = _prescan_artifact(pre, base, "prereg")
@@ -1208,6 +1267,14 @@ def _prescan_gate(gid: str, g: dict, base: Path) -> tuple[str, str, str]:
                 return "STOP", f"prereg lacks {k}", f"prereg.{k} present"
         if d.get("rule_locked_before_data") is not True:
             return "STOP", "rule not locked before data", "rule_locked_before_data=true"
+        pb = d.get("budget") or {}
+        if pb.get("metric") == "confirmed-survivors":
+            lim, cap = pb.get("limit"), pb.get("cap")
+            if lim != 60 or not isinstance(cap, int) or cap < lim:
+                return "STOP", (f"prereg budget cap {cap!r} vs limit {lim!r}"), \
+                    "prereg.budget cap >= limit == 60, so the cap cannot bind"
+            return "PASS", (f"claim {d['claim']}, review_by {d['review_by']}, rule locked, "
+                            f"cap {cap} >= limit {lim}"), ""
         return "PASS", f"claim {d['claim']}, review_by {d['review_by']}, rule locked", ""
     return "STOP", "unknown gate", "a known gate"
 
@@ -1639,6 +1706,40 @@ def bench_detect(a) -> int:
 SEALED_KEYS = ("evaluator_sha256", "cases_sha256", "truth_sha256")
 
 
+def _current_seal(repeats: int) -> dict:
+    """The seal record for the tree as it is now. Raises FileNotFoundError on a missing part."""
+    evaluator = BENCH / "evaluator.py"
+    cases = BENCH / "cases"
+    truth = BENCH / "truth.json"
+    build = AGENT / "bin" / "pi-falsify"
+    for p in (evaluator, cases, truth, build):
+        if not p.exists():
+            raise FileNotFoundError(str(p))
+    return {
+        "version": "bench/1",
+        "sealed": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "evaluator_sha256": hashlib.sha256(evaluator.read_bytes()).hexdigest(),
+        "cases_sha256": _bench_digest(cases),
+        "truth_sha256": hashlib.sha256(truth.read_bytes()).hexdigest(),
+        "build_path": str(build),
+        "build_sha256": hashlib.sha256(build.read_bytes()).hexdigest(),
+        "git_head": _git("rev-parse", "HEAD"),
+        "git_dirty": bool(_git("status", "--porcelain")),
+        "pass_mark": {"detected": 27, "faults": 30, "false_positives": 5, "controls": 100},
+        "repeats": repeats,
+        "protocol": "falsify-bench/README.md",
+    }
+
+
+def _seal_write(prereg: Path, rec: dict, old: dict) -> None:
+    """Write a seal, keeping the seal it replaces in `reseals` so the chain of builds is visible."""
+    if old:
+        rec["reseals"] = old.get("reseals", []) + [{
+            k: old.get(k) for k in ("sealed", "evaluator_sha256", "cases_sha256",
+                                    "build_sha256", "git_head", "git_dirty")}]
+    prereg.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+
+
 def bench_seal(a) -> int:
     prereg = BENCH / "preregistration.json"
     old: dict = {}
@@ -1651,28 +1752,11 @@ def bench_seal(a) -> int:
             old = json.loads(prereg.read_text())
         except ValueError:
             old = {}
-    evaluator = BENCH / "evaluator.py"
-    cases = BENCH / "cases"
-    truth = BENCH / "truth.json"
-    build = AGENT / "bin" / "pi-falsify"
-    for p in (evaluator, cases, truth, build):
-        if not p.exists():
-            print(f"error: missing {p}", file=sys.stderr)
-            return 2
-    rec = {
-        "version": "bench/1",
-        "sealed": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "evaluator_sha256": hashlib.sha256(evaluator.read_bytes()).hexdigest(),
-        "cases_sha256": _bench_digest(cases),
-        "truth_sha256": hashlib.sha256(truth.read_bytes()).hexdigest(),
-        "build_path": str(build),
-        "build_sha256": hashlib.sha256(build.read_bytes()).hexdigest(),
-        "git_head": _git("rev-parse", "HEAD"),
-        "git_dirty": bool(_git("status", "--porcelain")),
-        "pass_mark": {"detected": 27, "faults": 30, "false_positives": 5, "controls": 100},
-        "repeats": a.repeats or 3,
-        "protocol": "falsify-bench/README.md",
-    }
+    try:
+        rec = _current_seal(a.repeats or 3)
+    except FileNotFoundError as e:
+        print(f"error: missing {e}", file=sys.stderr)
+        return 2
     # The evaluator and the cases freeze at the first seal; only the build under test may move.
     # Without this, the session that tunes the forge can teach the set to pass and re-seal, which is
     # exactly the measurement the benchmark exists to prevent. A changed set is a NEW benchmark in a
@@ -1686,11 +1770,7 @@ def bench_seal(a) -> int:
               "a changed set is a new benchmark under a new directory (bench/2), not a re-seal; "
               "only the build may move", file=sys.stderr)
         return 2
-    if old:
-        rec["reseals"] = old.get("reseals", []) + [{
-            k: old.get(k) for k in ("sealed", "evaluator_sha256", "cases_sha256",
-                                    "build_sha256", "git_head", "git_dirty")}]
-    prereg.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+    _seal_write(prereg, rec, old)
     print(f"sealed {prereg}" + (f" (reseal {len(rec['reseals'])})" if old else ""))
     print(f"  evaluator {rec['evaluator_sha256'][:16]}  cases {rec['cases_sha256'][:16]}  "
           f"build {rec['build_sha256'][:16]}")
@@ -1706,6 +1786,32 @@ def bench_run(a) -> int:
         print(f"error: no pre-registration at {prereg}; run `pi-falsify bench seal` first",
               file=sys.stderr)
         return 2
+    # The build moves whenever the forge is edited; the sealed set must not. Re-seal the build here
+    # — recording the seal it replaces — so the weekly row scores the build that exists instead of
+    # VOIDing on a freeze the protocol explicitly lets move. A moved evaluator, case tree or truth
+    # table still refuses: the freeze exists to stop the measured set being tuned after the fact.
+    try:
+        old = json.loads(prereg.read_text())
+    except ValueError:
+        old = {}
+    try:
+        rec = _current_seal(int(old.get("repeats") or 3))
+    except FileNotFoundError as e:
+        print(f"error: missing {e}", file=sys.stderr)
+        return 2
+    moved = [k for k in SEALED_KEYS if old.get(k) and old[k] != rec[k]]
+    if moved:
+        for k in moved:
+            print(f"error: {k} moved since the seal ({str(old[k])[:16]} -> {rec[k][:16]})",
+                  file=sys.stderr)
+        print("error: the sealed set moved — a changed set is a new benchmark under a new "
+              "directory (bench/2), not a re-seal; only the build may move", file=sys.stderr)
+        return 2
+    if old.get("build_sha256") != rec["build_sha256"]:
+        _seal_write(prereg, rec, old)
+        print(f"re-sealed the build {str(old.get('build_sha256'))[:16]} -> "
+              f"{rec['build_sha256'][:16]} (evaluator, cases and truth unchanged; "
+              f"{len(rec.get('reseals') or [])} reseal(s) on record)", flush=True)
     cmd = [sys.executable, str(evaluator), "--prereg", str(prereg),
            "--cases", str(BENCH / "cases"),
            "--detector", f"{AGENT / 'bin' / 'pi-falsify'} bench detect"]

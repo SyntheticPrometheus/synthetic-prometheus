@@ -7,4 +7,4 @@ WorkingDirectory=%h
 ExecStart=%h/.pi/agent/bin/pi-review --quiet
 StandardOutput=journal
 StandardError=journal
-TimeoutStartSec=2400
+TimeoutStartSec=3900

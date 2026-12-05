@@ -96,8 +96,12 @@ return. Grinding harder is the wrong intervention.
 bin/pi-mind log creativity --task "short label" --baseline "the obvious solution" \
   --v "recombine|variant one-line|tried|kept|feasible" \
   --v "invert|variant one-line|0|0|1" \
-  --selected v1 --implemented
+  --selected v1 --implemented --implemented-ref "#682"
 ```
+`--implemented` is refused without `--implemented-ref`, and the ref must resolve to an agenda
+task id (`#682`), a commit in this tree (`git show <sha>`), or an existing path: a row that
+claims a ship nobody can point to is not counted in `nondefault` (measured 2026-12-02 — a row
+claimed implemented with no link, and a selected variant logged unimplemented with no task filed).
 `bin/pi-mind score` reports fluency, flexibility, originality, diversity, feasibility,
 selection premium, hit rate, and whether the shipped solution was non-default.
 

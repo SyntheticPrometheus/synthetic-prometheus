@@ -80,7 +80,7 @@ retrieval.
 
 - loop: mem-eval-idempotency — metric: two consecutive `bin/mem eval` runs print the same recall@6 and mrr (was 1.000 then 0.955 then 0.955/0.858: three answers) — falsifier: any drift between the two runs — guard: `MEM_EVAL=1 tests/mem-dopt.sh` asserts idempotency and recall@6 >= 0.90 — probe: none — the eval is minutes long; the mem-eval row owns the run — cadence: agenda row `mem-eval` (1w, `exec:`), added 2026-11-20.
 - loop: mem-dopt-keep-decision — metric: `bin/mem eval` recall@6 with `--dopt` vs without, same store — falsifier: `--dopt` beating the default by >= 2 queries (>= 9 pp at n=22) or saving tokens; that would promote it onto the ranking path — guard: `tests/mem-dopt.sh` fast half plus the `mem-eval` row's A/B arm — probe: none — the A/B arm is the mem-eval row's run — cadence: `mem-eval` (1w).
-- loop: eval-set-ceiling — metric: queries in `memory/eval.json` (22) and misses by the best arm (2) — falsifier: reporting a gain of < 2 queries as a win — guard: task #322 (40-query held-out set); until it lands every retrieval claim here carries "n=22, one query = 4.5 pp" — probe: none — blocked on task #322's 40-query held-out set — cadence: none until #322 closes.
+- loop: eval-set-ceiling — metric: held-out queries in `memory/eval.json` (40, sha in `frozen`) and misses by the best arm — falsifier: reporting a gain of < 2 queries as a win — guard: `tests/mem-eval.sh` pins the held-out split at n>=40, its sha and the refusal of a silently relabelled or edited query (task #322 landed 2026-11-23; 40 held out, 62 total) — probe: none — the eval is minutes long; the `mem-eval` row owns the run — cadence: agenda row `mem-eval` (1w, `exec:`).
 
 ## Debate
 

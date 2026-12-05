@@ -1,4 +1,4 @@
-# Delegation policy (v4.4, 2026-11-28)
+# Delegation policy (v4.6, 2026-12-04)
 
 How this agent decides *whether*, *what*, *to whom* and *in what order* to delegate. The prose is
 the hypothesis; `delegation/ledger.jsonl` and `pi-delegate flow` are the evidence. Change a rule only
@@ -217,7 +217,7 @@ resolves the agent's own model and strips inherited `PI_*` for exactly this reas
 | `laya` | 421M typed-decision model (choice/score/noul) | ~2 s/call warm, 0 tokens | routing hints (`visible`), bulk labelling, guard presets |
 | `local-gen` | one-shot GGUF batch, no Pi harness | 0.7 s/item warm, ~22 s cold | <20 items, offline, one fixed rule |
 | `local-batch` | resumable bulk + cross-model agreement gate | 620–3,700 items/h; 16/16 precise at 40% coverage (26/26 with Laya at 65%) | hundreds+ items; the escalation file is the residue for cloud |
-| Pi subagent on `local/*` | the harness wrapper | **397 s for a 2-token reply** (6.9k-token prompt at ~17 t/s prefill) | **not used** — `pi-delegate run` refuses it unless `--allow-local` |
+| Pi subagent on `local/*` | the harness wrapper | **397 s for a 2-token reply** (6.9k-token prompt at ~17 t/s prefill) | **not used** — `pi-delegate run` refuses it unless `--allow-local`, and while pi-rail is engaged it hands the dispatch to `pi-delegate local` (local-batch) instead |
 
 Rule: **local does the bulk, cloud sees the residue.** Local is for offline/unattended/free work
 where the answer is checkable by agreement or a cheap rule; cloud is for judgement, verification,
@@ -268,6 +268,41 @@ cell has ≥3 verified samples. Evidence: 4/4 `breaking`, 3/3 `breaking`+`verify
 out-tokens across 18 tester dispatches in the 30 d window (2026-11-24). The prompt gap v4 closed:
 `falsify`/`prove X wrong` matched no cue, so two dispatches a tester had already verified were
 routed to SOLO or `verifier` (the two flips in the agreement run above).
+
+### 1e.1 Measured lens yield vs solo (2026-12-04, task #111)
+
+Design: `bin/pi-panel-yield` (scorer pinned by `tests/pi-panel-yield.sh`). Each case is a
+real fix commit; the tree is `git archive <fix>^`, so the future fix commit is not readable and
+the fix's own tests are absent; the defect the fix removed is the ground truth. Solo is one
+free-technique tester, the panel is two assigned lenses, every dispatch gets the same 180 s /
+12-tool-call budget and the same one model family (9 dispatches, $0.1233). Root causes are
+deduped after the merge; a finding is real only when its repro runs twice and the promise it
+names is not kept. `unique` = a root no other role found.
+
+| role | n | roots | unique | false pos | cost | $/unique |
+|---|---|---|---|---|---|---|
+| solo | 3 | 6 | 1 | 0 | $0.0416 | $0.0416 |
+| `boundaries` | 2 | 4 | 0 | 1 | $0.0232 | n/a |
+| `oracle` | 2 | 6 | 2 | 0 | $0.0338 | **$0.0169** |
+| `state` | 1 | 2 | 1 | 0 | $0.0122 | **$0.0122** |
+| `recovery` | 1 | 1 | 0 | 2 | $0.0125 | n/a |
+
+Seeded-defect recall: solo 2/3, panel 1/3. The seeded pergola axis-choice bug was missed by every
+lens — each found a neighbouring floor-fallback root instead — and the jobs tie-break reached the
+panel only as a HYPOTHESIS. Union of all roles: 9 of 10 judged roots.
+
+Decision by the number: **KEEP `oracle`** (2 unique roots, 0 false), **KEEP `state`** (1 unique,
+0 false, but n=1 and therefore provisional), **CUT `boundaries`** (0 unique, 1 false, every root a
+duplicate of solo at $0.0232) and **CUT `recovery`** (0 unique, 2 of 3 findings false — one from
+reading a future memory row as a defect in a pre-fix tree, one labelling correct admission refusal
+as a finding). A blanket panel costs 1.5x solo per root and does not beat solo's seeded recall;
+it earns its invoice only lens by lens. Also measured: `state`'s unique root (duplicate `notify`
+rows) and `oracle`'s two (tab-truncated output text, exact-fit float dropping floors) were real.
+
+Falsifier: n=3 in one model family is correlated blind spots (Knight & Leveson). Re-run the
+harness on the next 6 cases; a lens with 0 unique roots over 6 is cut, a lens with ≥2 false
+positives over 6 is cut. One silent parser would report a cheaper lens than the one measured
+(INC-65), which is why the scorer, not the prose, is pinned.
 
 ## 1f. A worker that needs a model key runs behind a credential gateway (task #393)
 
@@ -461,6 +496,34 @@ task while the count is non-zero.
 
 ## 10. Changelog
 
+- **v4.6 (2026-12-04, task #111)** — tester-lens yield measured on 3 real changes (§1e.1):
+  keep `oracle` ($0.0169/unique root, 0 false) and `state` (1 unique, n=1), cut `boundaries`
+  (0 unique, 1 false) and `recovery` (0 unique, 2 false). Solo found 2 of 3 seeded defects, the
+  panel 1 of 3 (nobody found the pergola axis-choice bug), so a blanket panel is not justified at
+  1.5x solo's $/root. Harness `bin/pi-panel-yield`, scorer pinned by `tests/pi-panel-yield.sh`.
+- **v4.5 (2026-11-29, `delegation-retro`)** — `report` proposes only what can be acted on. Study
+  artefact `delegation/retro-2026-11-29.json` (`pi-delegate flow --days 30`): 127 dispatches, 70
+  verified, 56 expired, first-pass yield 0.957, rework 0.043, wall p90 134 s, $5.56, **$0.0794 per
+  verified pass** (13,565 out-tok). Two instrument defects the numbers exposed, both fixed the same
+  turn: (a) 3 of the 15 proposals were `DROP window:text-N` — a cell nobody chooses to delegate, so
+  the advice could never be taken, while the real finding stayed unsaid: `window:text-427` carried
+  39 judged windows for one task, 38 superseded, i.e. **one stuck text task was 31% of the month's
+  ledger rows**. The class is already guarded (`pi-text` `RESUME_MAX_PER_DAY = 3`), so it is history,
+  not a live defect; `report` now names the stuck task and proposes nothing for `window:` agents.
+  (b) A cell that was *expired* produced no proposal at all, so `verifier/verify` sat at **10/10
+  expired, zero judged rows** — the cue the policy leans on for "a claim authored by the judge" had
+  no evidence and said so nowhere. `report` now emits one `MEASURE` line naming every cell that is
+  >50% expired: 8 cells, worst `verifier/verify` 10/10, `verifier/patch` 4/4, `scout/patch` 4/4.
+  Proposals 15 → 15 lines that are all takeable (14 agent/bucket + 1 coverage).
+
+  **Not promoted, stated plainly:** the eight KEEPs the posteriors support (`worker/patch` 20/20 at
+  ~1,994 out-tok, `tester/breaking` 6/6, `tester/verify` 4/4, `debator/understand` 6/6, …) are the
+  same cells §1a already defaults to; one `DROP verifier/other` rests on 2 failures and an
+  uncategorised bucket, so it stays a proposal, not a rule. No cue-table change this cycle — v4's
+  gate result stands (the suite scores coding output; a cue table names agents), and a 1-day-old
+  policy does not need a fourth rewrite. Falsifier for this entry: if the next retro shows a judged
+  `verifier/verify` cell whose mean is ≥0.8, the MEASURE line was only ever a reporting gap; if it
+  shows <0.5, the §1 independence cue is being served by an agent that fails re-verification.
 - **v4.4 (2026-11-28, task #484)** — the window verdict path. Measured: 58 of the 65 window rows
   in the ledger were `window:text-<id>` (39 of them #427 alone), only the retry guard judged any,
   and the newest window per task sat in a backlog no session could honestly close. Decision: a
@@ -534,6 +597,26 @@ task while the count is non-zero.
 - **v2 (2026-11-14)** — two falsified hypotheses: recon delegation lost to the shell; six parallel
   3-line workers were 9.6× slower. Added shell-first, the ≥10× floor, and the ≥3-verified-samples
   rule.
+- **v3.7 (2026-12-02)** — an agreement gate is not a correctness check (#720): the local rail's
+  ledger row said `status: completed`, `answered=1/1`, `gate=shuffle-2` for an answer that was wrong
+  ("Is 2+2 four?" → "no"), so a residue-free path existed on stability alone. The row now carries
+  `gate` (`check|check-failed|check-error|second|shuffle|none`) and `verified`, and `completed` is
+  reserved for a checker's verdict; same-family or cross-family agreement is `unverified`, with the
+  answer still delivered at $0 and anything factual sent to the cloud rail. `--check PATH`
+  (`{id,text,answer}` on stdin, exit 0 = correct) is the only correctness gate; an unrunnable
+  checker escalates rather than trusts. Pinned by `tests/local-batch.sh` (stub origin, no model)
+  and `tests/pi-delegate.sh`.
+- **v3.6 (2026-12-01)** — the local rail is wired, not just refused (#577): pi-rail flips the
+  default to `local/*`, and `worker` (no `model:` line) followed that default into the harness —
+  the old refusal looked only at `--model`/agent model, so it missed exactly that case and the
+  dispatch ran 397 s+ or died on a timeout. Now `run` checks the *effective* model (explicit, agent,
+  then `settings.json`), and while the marker `rail/engaged.json` is engaged it runs
+  `pi-delegate local`: `bin/local-batch` one fixed rule over JSONL items, default gate
+  option-order shuffle (`--choice`, same model — this router is `--models-max 1`, so a
+  `--second-model` gate swaps and reloads per item), residue written to
+  `delegation/local/<sha>/escalate.jsonl` for the cloud rail, cost 0, one ledger row per dispatch.
+  `--no-local` opts out; `--via-local` runs the fallback on an explicit local model request.
+  Measured 2026-12-01: 3 labels, 3/3 agreed, 36 s cold on qwen2.5-1.5b + shuffle-2.
 - **v3.5 (2026-11-24)** — sandboxed worker (§1f): `pi-delegate run --sandbox` puts the model key in
   the host proxy (`pi-sandbox --upstream/--inject-auth`) instead of `auth.json`; a pre-dispatch
   credential probe refuses a wall that could read the key.

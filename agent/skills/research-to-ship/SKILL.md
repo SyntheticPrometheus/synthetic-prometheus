@@ -64,6 +64,14 @@ Gate: `bin/pi-percolate check` before any change that adds a shared dependency.
 falsifier. The decision line records `keep|revert|supersede` and the number that decided it.
 No debate, no implementation — a change with only one side argued is a preference.
 
+**A negative is the cheapest wrong answer, and it is usually about the instrument.** Before a
+FOR/AGAINST pair can conclude "not possible here", run `bin/pi-instrument check <instrument>` (or
+`verdict <instrument> --claim "…"`); it blocks when the binary you are judging with is behind
+upstream. On 2026-12-02 one digest concluded a model family "cannot run" on this box from an
+llama.cpp 567 builds old — upstream loaded it in 0.2 s, and the owner had to say so. The digest now
+carries a `## Re-measured` section; the gate that makes it happen is `bin/pi-instrument`, not the
+section.
+
 ## Step 3 — wrap it in a self-improving loop
 
 Every accepted change gets a loop, or it is not accepted:
@@ -115,7 +123,8 @@ Cite memory so the run is discoverable (`bin/mem add "Research base: <topic> —
 - A "loop" that is a cron entry with no metric — that is a timer, and it will run unread.
 - Testers asked to "review" instead of to break a named thing with a named technique.
 - An AI audience asked for an enjoyment *score* instead of a blind ranking against a
-  control: simulated users are unreliable absolute proxies (`research/rr/ai-subagent-playtesters.md`).
+  control: simulated users are unreliable absolute proxies
+  (`research/rr/ai-subagent-playtesters-entertainment-feedback-that-is-allow.md`).
   Give them two artifacts, one counterbalanced order, one control that removes the thing
   you think is the value, and reject the panel if it cannot tell them apart.
 - Implementation reported as "the design is ready": step 4 ends with a path and a command output.

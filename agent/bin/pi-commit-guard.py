@@ -31,7 +31,7 @@ exec python3 "$(dirname "$0")/../../bin/pi-commit-guard.py"
 
 # fallback if pi-publish cannot be imported (kept in sync by hand; preflight compares them)
 FALLBACK = [
-    (r"sk-[A-Za-z0-9_-]{20,}", "openai-style key"),
+    (r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}", "openai-style key"),
     (r"gh[pousr]_[A-Za-z0-9]{20,}", "github token"),
     (r"github_pat_[A-Za-z0-9_]{20,}", "github fine-grained token"),
     (r"xox[baprs]-[A-Za-z0-9-]{10,}", "slack token"),

@@ -163,7 +163,7 @@ cat > ~/.config/autostart/pi-terminal.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=pi session
-Exec=xfce4-terminal --title=pi --geometry=120x40 --command=$HOME/.pi/agent/bin/pi-attach
+Exec=xfce4-terminal --geometry=120x40 --command=$HOME/.pi/agent/bin/pi-attach
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF
@@ -172,9 +172,12 @@ EOF
 loginctl enable-linger host
 ```
 
-`bin/pi-attach` attaches to tmux `pi` or creates it with `pi --continue`. Verify:
-`bash -n bin/pi-attach`, `desktop-file-validate ~/.config/autostart/pi-terminal.desktop`,
-`systemctl is-enabled lightdm`.
+`bin/pi-attach` attaches to tmux `pi` or creates it with `pi --continue` (falling back to a fresh `pi`).
+The window is a VIEW, not the session: tmux has Linger=yes, so closing it loses nothing, and it must
+not outlive its work — when the chat exits, the pane detaches every client and the window closes
+itself (exit code in `~/.local/state/pi-win/attach.log`, scrollback kept in the pane). Verify:
+`bash -n bin/pi-attach`, `sh tests/pi-attach.sh`, `desktop-file-validate
+~/.config/autostart/pi-terminal.desktop`, `systemctl is-enabled lightdm`.
 
 ## Notification sound (pi replies)
 

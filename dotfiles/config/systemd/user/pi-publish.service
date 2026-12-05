@@ -13,4 +13,4 @@ ExecStart=%h/.pi/agent/bin/pi-publish --push
 # 2026-11-25 (task #345): the suite's own budget (events/tool-check.json, 1774 s) + 300 s of
 # other checks = 2074 s, so 1800 s SIGTERMed the gate before the push; 2700 s clears it and
 # the preflight `publish` check compares the file and systemd's loaded value on every run.
-TimeoutStartSec=2700
+TimeoutStartSec=3600

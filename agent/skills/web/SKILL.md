@@ -64,6 +64,14 @@ per source (blocked, throttled, rate limited, no results) into `~/.cache/pi-web/
 - No login walls, no CAPTCHA solving, no browser. If a source needs a session, the answer is a real
   API or a runbook step driven by you (`skills/account-setup`), not a scrape.
 
+## Video transcripts (a page with no text)
+
+- `bin/pi-transcript URL` answers "what does this YouTube video say" when there is no caption to
+  download: three rungs in order — the uploader's own subtitles, YouTube's ASR track, then local
+  whisper.cpp on this CPU (measured 6.6x realtime on 2 cores). It reports which rung answered, and
+  caches per video+lang+method under `~/.cache/pi-transcript`, so a re-read is free. The measured
+  need and the rung timings: `research/rr/how-to-get-transcripts-of-youtube-videos-that-have-none.md`.
+
 ## Guard and PDSA
 
 - `skills/web/scripts/selftest.py` — offline parser/extractor/cache/limiter/shape/MCP assertions,

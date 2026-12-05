@@ -26,6 +26,20 @@ Measured 2026-11-14. Everything below is a number I ran, not an estimate.
 
 Prefill is the cost that matters: a 2,000-token input is ~118 s on the 1.5B and ~165 s on the 3B.
 
+### Runs here, still not usable (measured 2026-12-03)
+
+A quant larger than RAM does not degrade, it becomes a disk reader — and a bench of one takes ~7 min
+of paging, so launch it detached (`pi-done run --title … -- ./bench.sh`) rather than in a session that
+can be killed before it reads the result (task #700 left a finished 0.07 t/s run unreported that way).
+
+| Model | size | pp4 | tg4 |
+|---|---|---|---|
+| Inkling-2-Mini UD-IQ1_S (26B MoE, 1.56 bpw) | 7.22 GiB | 0.15 t/s | 0.13 t/s |
+| Caveling-2-Mini GSQ-RCO IQ2_S (8.63 GiB) | 8.63 GiB | 0.07 t/s | 0.07 t/s |
+
+Build 12925 (which registers `inkling2_loop`) and the file both verified: the arch was never the
+blocker, the byte count is. Details in `research/rr/caveling-2-mini.md`.
+
 ## Quality — it depends on the task, and 5 items are not evidence
 
 Structured single-step tasks (extract JSON / 2-sentence summary / conventional-commit subject /
@@ -45,6 +59,13 @@ throughput-bound. Do not generalise one task's ranking to another (`raw.json` in
 every graded output).
 
 ## Quality per second — `bpb`, the number the tok/s table was missing
+
+**Speed is not the priority right now** (owner, 2026-12-03: "Remember that speed is not a priority for
+local models right now"). Order for any local-model choice: does it answer correctly and offline, then
+`bpb`, and only then tok/s — which is now a feasibility floor for interactive use (a turn you would not
+sit through) and the real metric only for unattended bulk volume, where wall-clock is what is being
+spent. The `score` column below is therefore informational, not a ranking. A slow number (Caveling-2-Mini
+at 0.07 t/s) is a fact about that run, not a verdict against the model or a port (mem #636).
 
 Measured 2026-11-21 with `bin/local-bpb` on the frozen corpus `local/bpb-corpus.txt` (5,989 B of
 this repo's own prose; sha256 in every row). Recipe: `llama-perplexity -c 256 --chunks 1 -t 2`,
@@ -81,6 +102,17 @@ Two cheap signals do work, measured on the same 40 items:
 | cross-model agreement (1.5B == 3B) | **16/16 = 100%** | 40% |
 | 3 option-order shuffles all agree | 25/30 = 83% | 75% |
 | both conditions | 15/15 = 100% | 38% |
+
+**What those numbers are not.** Every row above measures *stability*, not truth: two model families
+can hold the same false belief, and option-order shuffles only prove the answer does not depend on
+where the options sat. Measured 2026-12-02 (INC-130): `pi-delegate local --agent bulker --task 'Is
+2+2 four? Answer yes or no.'` answered "no", survived shuffle-2, and was logged `answered=1/1`, i.e.
+residue-free. Since then `bin/local-batch` records the gate it actually applied — `second`,
+`shuffle`, `check`, `check-failed`, `check-error`, `none` — and `verified` is true **only** when a
+checker (`--check PATH`: `{id,text,answer}` on stdin, exit 0 = correct) accepted the answer. A
+shuffle-only dispatch is `status: unverified` in the ledger: the answer is still delivered at $0,
+but it is not a correctness claim and anything factual goes to the cloud rail. Cross-model
+agreement has the same standing — a gate, not a proof.
 
 **Laya is the better second source.** Same 40 items, `bin/laya-label` (one forward pass, no
 generation): Laya alone **36/40 (90%)** — ahead of both GGUF models — and the pair gates:
@@ -261,6 +293,11 @@ The independence case rests on measurements that go stale, so the watch is sched
 weekly `techwatch` agenda row; the monthly `techwatch-review` session turns each hit into
 test/watch/no in `~/.pi/agent/techwatch/verdicts.md`; `pi-preflight` prints `warn watch` when the last
 report is >10 days old or every source failed. Full protocol: `~/.pi/agent/techwatch/PROTOCOL.md`.
+An *instrument* goes stale faster than the bar does: before a "this model cannot run / has no
+potential" verdict, `bin/pi-instrument verdict llama.cpp --claim "…"` (or `check llama.cpp`) compares
+the binary you would load it with against upstream's latest release. It refused the pacman binary at
+567 builds behind on 2026-12-02, which is the day the family it "could not load" loaded in 0.2 s on
+b12925. A model is only as unsupported as the loader in front of it.
 First sweep's thesis (2026-11-16): the field's answer to big-model-small-machine is **fewer bits per
 weight** (ternary, BITCOS, multiplication-free CPU kernels), not streaming — which is the same
 conclusion our own 70x paging cliff forces.
@@ -343,6 +380,15 @@ setsid nohup ~/.pi/agent/bin/local-batch -i items.jsonl -o out.jsonl -s \
 model re-reads a canonical list and agrees with itself. Only the items in `residue.jsonl` are worth a
 cloud call, and they arrive with every vote recorded so the parent does not re-derive them.
 
+Add a ground-truth checker when the answer has one — it is the only gate that proves correctness,
+and it turns the corpus into a measurement instead of a vote:
+
+```bash
+~/.pi/agent/bin/local-batch -i arithmetic.jsonl -o out.jsonl \
+  -s "Answer with exactly one of: {opts}." --choice yes,no --check ./is-correct.sh
+# is-correct.sh reads {"id","text","answer"}; exit 0 = correct, non-zero = wrong (escalated)
+```
+
 Add a model: drop a GGUF in `~/models/` and `systemctl --user restart llama-router`.
 `bin/local-gen --models` lists what the router sees.
 
@@ -385,3 +431,95 @@ Constraints measured while doing this: the router serves one model at a time (`-
 two pipelines on different GGUFs serialise; a 3B verifier contract with a 3.2k prompt is minutes,
 not seconds; and `earlyoom` prefers `llama-server`, so a batch under memory pressure is killed and
 resumed from `-o` rather than completed in one go.
+
+## Pick a job whose label is in the text (measured 2026-11-30, task #545)
+
+The daily shift failed twice on the same shape of job, so the shape is now a rule: **tool-error
+triage** ("why did this call fail?") scored 50% for the 1.5B and 3B in 3-way and 4-way form, 25%
+for laya, and 71% at 35% coverage for the laya+model gate. The label there is not in the text — it
+is a reading of the text, which is the one thing a small model on this CPU does worse than a
+frontier model.
+
+A job whose label is a closed vocabulary *present* in the text belongs to a rule, not to a model.
+Measured on `bin/pi-turnclass` (12,505 tool calls → 49,797 command segments, 7 days):
+
+| source | accuracy on a 38-item hand-labelled gold | cost |
+|---|---|---|
+| rules (`pi-turnclass`) | **37/38 = 97.4%** | 0 inference, 12 s for 49,797 segments |
+| laya (`bin/laya-label`) | 16/38 = 42.1% | 2.1 s/item |
+
+The screen exists to answer the question `pi-model-share` could not: it reports 94% of inference
+units as "bash", which does not say how much of that was mechanical. Over 7 days the segments are
+inspect 67%, ops 9.5%, mutate 7.3%, transform 4.0%, verify 2.8%, compare 1.2%, report 0.2%,
+residue 7.9%.
+
+```bash
+bin/pi-turnclass --stats --days 7      # intents by model, and the heads worth a tool
+bin/pi-turnclass --out /tmp/seg.jsonl  # one row per segment, for a gold set or a batch
+bin/pi-turnclass --items F --gold G    # score a hand label; exit 1 under --floor
+```
+
+Read it this way: a cloud turn that only inspects is a turn a deterministic tool could have
+answered, so the residue (a compound line or an unlisted binary) is where a local model is worth its
+cost, and even there the answer is usually a new rule. `tests/pi-turnclass.sh` pins the 97.4% floor
+and the shapes that broke the first run (a heredoc is one segment and its body decides read-vs-write,
+a quoted pipe is not a boundary, `2>/dev/null` is not a mutation).
+
+### Second instance, same rule: incident guards (2026-11-30, task #545)
+
+`incidents-audit` (14d) read all 175 entries of `INCIDENTS.md` and asked "does this guard still
+run?" — the answer is written in each entry as backticked paths, so it belongs to a rule:
+`bin/pi-guardclass` (kinds test/check/tool/row/rule/code/promise, 0.2 s, zero inference). The
+7-day session had already timed out twice that day (rc=124 at 900 s, 23:05Z and 23:46Z), and
+INC-104's own answer had counted 462 path refs by hand.
+
+The oracle here is the filesystem, not a hand label: a cited tree path either exists or it does
+not. First run found INC-100 still naming bin/pi-offline and its test after commit
+49d20e8 renamed the tool to `bin/pi-rail` — a guard that could not run, invisible to a 900 s
+reading. (Those two old names are history, so they are not backticked: this very check would
+otherwise read a sentence about a broken citation as a broken citation.) Fixed, and after it **175/175 entries name a mechanism that exists** (1 false positive,
+a baked fixture, is the only line in `incidents/guard-ignore.txt`). `pi-preflight`'s `guards`
+check now runs `pi-guardclass --check` at publish, so a renamed tool fails on the commit that
+renames it instead of on an audit two weeks later. `tests/pi-guardclass.sh` pins it.
+
+Rule of thumb that came out of both instances: prefer the oracle you can execute (the filesystem,
+an exit code, a corpus's own metadata) and treat a hand-labelled gold as the fallback.
+
+### Memory-kind tier-2 does not survive an agreement gate (2026-12-01, task #572)
+
+The 330 rows `local-audit` left after Laya + Qwen2.5-1.5B disagreed (2026-11-29) were the last
+candidate for Llama-3.2-3B as a tier-2 labeller. The pre-registered 20-control gate (same
+trusted rows, gold = stored kind) measured: Laya 8/20 (40%), 3B v2 first vote 6/20 (30%), and
+the `--agree-with laya.jsonl` gate **6/15 = 40% precision at 75% coverage** — the gate adds
+nothing over either source, so the 330-row run was not started. The 30% reproduced exactly;
+the 6-way kind taxonomy is not a local-screen job. Artifacts and the scoring table:
+`model-share/tier2-residue/REPORT.md`.
+
+## When the money runs out (the protocol, 2026-11-29)
+
+`bin/pi-rail` is the switch, and it is the row `credits-watch` (1h) that throws it:
+
+    bin/pi-rail status            # credit, default, local readiness, state (a read: ~0.1 s)
+    bin/pi-rail status --probe    # the same screen with a real one-token completion (up to 120 s)
+    bin/pi-rail sync              # engage at <= $1.00, release at >= $3.00 (hysteresis)
+    bin/pi-rail release --force   # after a refill, when the sampled balance is stale
+
+It reads the provider balance from `burn/log.jsonl` (offline, the same sample `pi-burn` takes),
+proves the local GGUF answers a real one-token completion before flipping `settings.json`'s
+default model, keeps the previous values *and the original bytes* in `offline/engaged.json` so
+`release` restores the file exactly, and texts once on the transition. It refuses to flip on an
+unknown balance (a dead sampler is a defect, not a reason to change the machine) and refuses to
+engage a local model that is not answering — after starting `llama-router.service` and waiting on
+its port.
+
+A session already running keeps its model: the flip governs the next session. On a local model a
+turn costs 1-3 minutes on this CPU, so the protocol keeps work moving, not fast.
+
+Two free rails sit above the CPU, tried in order (2026-11-30): OpenRouter's `:free` model, then
+Groq's free plan (`openai/gpt-oss-120b`; 30 req/min, 1000 req/day, 200K tokens/day, no card). The
+key is `auth.json` → `groq.key` (or `GROQ_API_KEY`); `pi-secret` holds it as `pass groq/api-key`,
+never in a file that is published. A rail with no key is skipped **without a request** — absent is
+not down — the marker records which rail took the default (`rail`), and when the active rail stops
+answering a tool-calling probe, `sync` walks to the next rail before it considers local. `status`
+lists both rails and whether each has a key; `bin/pi-tier` classifies the Groq free ids as `free`
+so the weak-tier scaffold still matches the model that is actually answering.

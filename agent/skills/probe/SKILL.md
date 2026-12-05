@@ -83,6 +83,10 @@ missing the field a marker would use, and a truncated file cannot carry one at a
 5. On `error`: fix the probe. An unrunnable falsifier is a defect in the claim's evidence.
 6. `pi-probe due` on a review pass: a claim past its review date that was never falsified is
    stale evidence.
+7. A probe dispatched as detached work (`pi-done run`) declares its expected failure:
+   `pi-done run --expect-rc 124 -- bin/pi-math formalize --check … --timeout 1`. An undeclared
+   non-zero exit is a p1 agenda task and a session, by design; a negative control that forgets the
+   flag manufactures work (measured 2026-12-02, task #683).
 
 ## Saying "closed" (owner, 2026-11-23)
 

@@ -86,8 +86,12 @@ Least privilege lives in the agent's `tools:` line — never hand a scout write 
 - Parallel only after the partition gate passes. One worker per shard; no shared hub file.
 - Outside a session: `pi-delegate run ...` (same contract, logs itself).
 - **Local models are a target, not a subagent.** `run` refuses `local/*` (measured 397 s for a
-  2-token reply); use `local-gen` / `local-batch` / `laya` instead. `pi-delegate targets` lists every
-  target and its model.
+  2-token reply). While `pi-rail` is engaged (`rail/engaged.json`, default model `local/*`) the
+  dispatch is handed to `bin/local-batch` with the task as the rule, a shuffle gate when `--choice`
+  is given, and residue in `delegation/local/<sha>/escalate.jsonl` — so work continues instead of
+  stopping. `run --via-local` does that on an explicit local request, `--no-local` refuses,
+  `pi-delegate local --agent ... --task ... --items FILE --choice a,b` runs it directly.
+  `pi-delegate targets` lists every target and its model.
 - A separate interactive chat (`pi-term`) is for work that needs a human in the loop or outlives
   this session — not for a 30-second scout answer.
 

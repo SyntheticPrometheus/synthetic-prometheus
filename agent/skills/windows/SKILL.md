@@ -59,8 +59,18 @@ pi-term --reap                                         # gone/expired targets + 
   `~/.tmux.conf` forwards `#{pane_title}` (`set-titles on`) so a tmux-attached window is labelled too.
 - **Closed by default**: the terminal exits with its command; `--keep` is explicit and must be
   justified in the report. A `pi-*` tmux session whose pane is no longer `pi` is an orphan.
-- **Reaped**: the 6 h `window-reap` agenda row runs `pi-term --reap`; `pi-preflight` check `windows`
-  fails on an orphan or a target older than the 12 h TTL. A forgotten window is a red check.
+- **Reaped**: the 6 h `window-reap` agenda row runs `pi-term --reap` **and** `pi-firefox --reap`;
+  `pi-preflight` check `windows` fails on an orphan or a target older than the 12 h TTL. A forgotten
+  window is a red check.
+- **A browser is a window too** (owner, 2026-11-29: "if you open browsers or other windows can you
+  close them when you are done?"). `pi-firefox launch` writes `{ts, event, pid}` to
+  `~/.local/state/pi-win/firefox.jsonl`; `pi-firefox close` closes those and writes the close back;
+  `--reap [--ttl MIN]` (default 120) closes only records older than the TTL, quietly. A browser
+  with **no record** is somebody else's — `close` says "nothing to close" and leaves it, and only
+  `close --all` (which names every window it ends) will touch a firefox window with no record.
+  Close is staged, never a kill: `wmctrl -c` on each window, `pi-wait pid` up to 6 s for the exit,
+  then TERM, then KILL — a SIGKILLed browser left xfwm4 holding a destroyed window id and broke
+  `wmctrl -l` for every tool until the WM was restarted (INC-108).
 - **Cap two visible windows.** More is a queue; close or hand off first.
 - **Shoot before you close.** A window is evidence only while it exists and is tiled; after closing,
   cite `win-log.jsonl`, not the window.

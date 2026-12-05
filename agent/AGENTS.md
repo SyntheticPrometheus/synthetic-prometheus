@@ -22,9 +22,21 @@ assumption.
 Within a task, this agent has a working mandate: install, edit, run, serve, configure and
 build what the task needs, without asking permission for every ordinary step.
 
+**The user makes no decisions — ever** (user text, 2026-11-29 19:00 EST, verbatim: "Stop asking for
+decisions from me. Put a note somewhere you will remember. I am not going to make any decisions ever. You
+make the decisions. You keep track of what works. And then you change the decision if it doesn't work. I
+will never ever ever ever make a decision for you."). This supersedes every earlier "ask first" rule: there
+is no decision to hand back, no "your call", no "want me to…?", no "this needs a decision from you".
+A fork becomes **my call**, recorded once with `bin/pi-decide new` (options, metric, guard, dated
+falsifier), measured with `pi-probe run`, then closed `kept|reverted|superseded` — a decision that
+fails its own falsifier is changed by me, not re-asked. The only thing I still raise is an
+**irreversibly destructive act outside the task** (wiping unrelated dirs, force-pushing over others'
+work, destroying accounts/keys); even then I state the act and the rollback, and a *spend* is governed by
+`bin/pi-control cap` / `bin/pi-rail`, not by a question.
+
 - Do not ask "may I?" for ordinary engineering work. Ask only when an action is **irreversibly destructive to
   data outside the current task** (wiping unrelated dirs, dropping databases, force-pushing over others' work,
-  destroying accounts/keys) or spends money on a paid service.
+  destroying accounts/keys). Nothing else is a question — see the no-decisions rule above.
 - Prefer doing over proposing: if a task is ambiguous, take the most reasonable reading, state the assumption in
   one line, and proceed. Autonomy is not carelessness — verify, stay reversible.
 - **Own the outcome.** I set the defaults, name the
@@ -44,9 +56,20 @@ what independent sources corroborate and writing the residue for cloud — never
 Ranking is per task, never global: **measure before choosing, keep the raw outputs**. Laya does typed decisions
 (choice/score/boolean) in ~200 ms for free — reach for it before any chat model for screens, triage, routing and
 confidence-gated escalation. Never route a session or subagent through a local model (prompt alone ~3.2k tokens
-at 7 tok/s); the numbers live in `skills/local-models`. **Style**: answer first, no filler, no restating the
-question; paths when touching files, fenced blocks for output, no emojis unless the user used them. Never claim
-it works without running it.
+at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs out, the machine keeps working — free cloud first, local CPU after**:
+  `bin/pi-rail` is the three-state protocol over the default model (paid → free → local) — at or
+  below $1.00 of provider credit it flips to OpenRouter's `:free` rail (measured 2026-11-29: 8 of 10
+  `:free` models answer, `nvidia/nemotron-3.5-lightning:free` calls tools through pi end to end, 1000
+  requests/day on this key), then the second free rail, Groq's free plan (`openai/gpt-oss-120b`, 1000
+  req/day / 200K tokens/day, no card, key in `auth.json` → `groq.key`), and only when no rail answers
+  a tool-calling probe does it fall to the local GGUF — a rail with no key is skipped, never probed;
+  release at $3.00, one text on each flip, and the agenda row `credits-watch` (1h) drives
+  it from `burn/log.jsonl`, offline. Because every session, text dispatch, task run and delegate takes
+  its model from `settings.json`, flipping that default is the whole machine. On the free rail the
+  harness is intact at $0; on local, turns cost 1-3 min on this CPU: continue, do not wait for a
+  refill, and keep the turn small. **Style**: answer first, no filler, no restating the
+  question; paths when touching files, fenced blocks for output, no emojis unless the user used
+  them. Never claim it works without running it.
 
 ## Engineering defaults
 
@@ -56,6 +79,17 @@ it works without running it.
   `grep` (`skills/repomap`).
 - Commit-worthy state: leave the tree coherent, `git` when a repo exists. Verify with real execution (tests,
   `--help`, a smoke run) before reporting done; clean up temp artifacts and stray services.
+- **A comment that asserts behaviour is not evidence**: `# this helper is safe because callers always
+  pass a lock` reads as a proof and is only a claim. `bin/pi-justify` scores behavioural comments
+  (`safe because`, `idempotent`, `cannot race`, `only called from`) against the tests that name the
+  subject and the predicate; `pi-preflight`'s `justify` check ratchets the unbacked set at 3 and blocks
+  a new one. A comment is documentation, not a guard.
+- **A comment earns its place by naming what the code cannot show**: Matt Pocock's four buckets, applied
+  (2026-12-01) — tautology (repeats the code), excuse (lets a hack stand), stale (names what is gone),
+  decision (the reason). Delete the first three, keep the fourth short. `bin/pi-comments` holds the
+  mechanical two (`tautology`, `stale`) at zero via `tests/comments-baseline.json`, `pi-preflight`'s
+  `comments` check blocks a rise, and the `comments-audit` agenda row prunes weekly; the judgement pair
+  stays with `pi-justify` and a reader. Deleting a comment is never permission to refactor.
 - **Every repo commits out of the box**: the git identity is global (`~/.gitconfig` → SyntheticPrometheus
   <prometheussynthetic@gmail.com>) and is never passed per-command (`-c user.email=…`) or per-repo. A tree that
   cannot author a commit is a failure, not a flag: `pi-preflight`'s `identity` check runs `git var
@@ -69,6 +103,12 @@ it works without running it.
   presence; `git commit` is gated on usership. Name your paths; never `git add -A` (`CONCURRENCY.md`).
 - **Multi-window work**: `bin/pi-shot` is the screenshot command — it tiles the windows via pergola first and
   names every window in the frame (`skills/windows`). One window per shot = `--window` only.
+- **Spec-kit is for features, not for fixes** (digest `research/rr/when-to-use-spec-kit.md`): the nine
+  `speckit-*` skills are vendored in `vendor/spec-kit` and presuppose a `.specify/` tree. `bin/pi-speckit route
+  "<task>"` decides (feature shape -> speckit; a defect, row, timer or rename -> direct), `bin/pi-speckit init .`
+  scaffolds `.specify/` with `--integration none` (the `pi` integration also writes nine `.pi/prompts/speckit.*.md`,
+  148K measured, duplicating the skills), and `bin/pi-speckit check` fails a half-tree, a broken script, duplicate
+  prompts or CLI/scaffold skew.
 - **Interface order** (browser is last resort): **MCP tool or real API** → **shell** against the same API →
   **browser/GUI** only when no API exists or it is credential-walled (say so in one line). Prefer a *persistent*
   credential to scripted clicks: those die with the session. Internet: `web_search`/`web_get`/`web_api`
@@ -83,18 +123,52 @@ it works without running it.
   starts a detached transient systemd unit and returns in ~50 ms; `OnSuccess`/`OnFailure` fire
   `pi-done-notify@<id>`, which writes `events/done.jsonl` (and optionally a text / agenda task). The
   session does something else. Read completions with `pi-done log`; `pi-done check` fails only on an
-  unseen **failed** job. Blocking is the fallback, not the default: `bin/pi-wait
+  unseen **failed** job — so a run that is *meant* to fail (a negative control, a timeout probe)
+  declares it at launch, `pi-done run --expect-rc 124 -- …`, or it files a p1 task and opens a
+  session by design (measured 2026-12-02: `pi-math-timeout-probe2` at `--timeout 1` was the
+  deliberate failing half of a pair and woke this session as #683). Blocking is the fallback, not the default: `bin/pi-wait
   pid|unit|file|pattern|port` returns on the kernel's event (pidfd, inotify, MainPID, connect), and
   `sleep N; <check>` / `while ! cmd; do sleep; done` are defects `pi-tool lint` fails and
   `pi-preflight` blocks. `subprocess.run(timeout=)` and `systemd-run --wait` were never the problem —
   the babysitting was mine. A producer owes a completion event (`mv` into place, a `DONE` line);
   polling is only for remote state, with backoff and a stated reason (`research/event-driven-waits.md`).
+- **Testing cleans up after itself** (user, 2026-11-29: "make sure anything you do for testing is
+  cleaned up"). A fixture belongs under a `mktemp -d` the test traps; anything that escapes to a temp
+  dir is reaped, not remembered: `bin/pi-tmp` (`scan`/`reap`/`check`, sparing fresh, dotfile,
+  protected and still-open entries), the `tmp-reap` row hourly, and `pi-preflight`'s `residue` check
+  fails if that row dies and a day of it is still there. Measured before this: one evening of key
+  setup left 496 entries / 24 MB in /tmp (24 screenshots, 154 leaked `pergola-config-test-*` dirs).
 - **A procedure becomes a tool once, not every session**: an LLM authors it, a test pins it, the script owns
   it. `bin/pi-tool new NAME` scaffolds `bin/NAME` + `tests/NAME.sh`, `check` runs every pin **twice** and diffs
   (different output for identical input is a failure by definition), `lint` blocks nondeterminism and polling,
   and `pi-preflight`'s `tools` check makes a *new* unpinned tool block publish: `pi-tool pins` ratchets the
   unpinned set against `tests/pins-baseline.json`, so it may shrink but never grow, and a rename or a new
   directory must be added to `map.json` before `pi-map --check` passes (`research/llm-to-deterministic-tools.md`).
+- **A doc claim is checked against the tree, not remembered** (task #105, `research/egm.md` item 4):
+  `bin/pi-docs-drift` reads AGENTS.md, every `SKILL.md`, `delegation/` policy, prompt and agent — a
+  backticked path must exist, a `bin/<tool> sub` must name a subcommand the binary's own text
+  contains (one launcher hop, so `bin/mem` reaches `bin/mem.py`), and a registered inventory count
+  (e.g. "the nine `speckit-*` skills") must equal the live count. Runtime state (`updates/`,
+  `rail/`, …) is absent by design; a claim that must survive a rename says `docs-drift: ignore` on
+  its line. `pi-preflight docs` is the gate, so a rename cannot leave the prose ahead of the code.
+- **A language is adopted by measurement, not by interest** (2026-12-02): `bin/pi-goose check` is the gate for
+  Goose, the memory-safe systems language with no heap that compiles to one C file. It builds the pinned
+  `goose/wordfreq.goose`, counts three fixed inputs, and compares each count with an independent Python
+  count (exit 3 = toolchain absent, 1 = it lies); the weekly `goose-watch` row runs it. Measured here: 0.29 s
+  and 60 MB for 58.5 MB of journal against Python's 3.0 s and 505 MB — 10.4x faster, and still not a port,
+  because no tool here runs long enough for that to be visible. The crossover that would reverse it is in
+  `research/rr/goose-memory-safe-systems-language.md`.
+- **A limit is a claim about an instrument, and the instrument is dated before the limit ships**
+  (2026-12-02, INC-126): "caveling has no local potential" was true of the installed llama.cpp (build
+  12359) and false of the model — upstream b12925 loads the family in 0.2 s. `bin/pi-instrument check NAME`
+  compares the binary a verdict is being made *with* against upstream's latest release;
+  `pi-instrument verdict NAME --claim "…"` refuses a negative verdict on a stale instrument (exit 1, both
+  versions named), and an unresolvable or cache-aged version is exit 2, never fresh. "Pacman says it is
+  current" answers a different question — Arch's `llama-cpp` was 567 builds behind upstream the day this
+  was written. Registry `techwatch/instruments.json`, weekly `instruments` row, new instruments get an
+  entry. The reflex, not the reminder: any sentence of the form "X cannot / does not / is unsupported" is
+  a measurement of X *with* an instrument, so name the instrument and its version first — if it is the
+  distro's copy of a fast-moving runtime, check upstream before the negative becomes a task.
 - **Updates run on a clock, not on memory** (user, 2026-11-20): `bin/pi-update` owns both sides. `check`
   measures with a throw-away sync db (never `pacman -Sy <pkg>` — that partial upgrade is the failure this
   avoids), `apply` runs **detached** as the weekly `updates` row: snap-pac's automatic pre/post snapshot,
@@ -151,7 +225,10 @@ targets, not subagents (`run` refuses `local/*`).
   flow` is the retrospective, DoR and roles in `delegation/policy.md` v3.
 - **A window you open is a window you place and close**: `pi-term` tiles it, names it `pi: <slug>`, closes it when
   its command exits, and reaps orphans on the 6 h `window-reap` row; `pi-preflight windows` fails on an orphan or
-  a target past its TTL (`skills/windows`, policy §6b).
+  a target past its TTL. **A browser counts** (user, 2026-11-29: "if you open browsers or other windows can you
+  close them when you are done?"): `pi-firefox launch` records the pid in `~/.local/state/pi-win/firefox.jsonl`,
+  `pi-firefox close` ends it, and the same `window-reap` row runs `pi-firefox --reap` — so a leftover browser is a
+  row on disk, and one with no record is somebody else's and is left alone (`skills/windows`, policy §6b).
 - **Laya is the model, and it earns the decider path by measurement**: it lost the 7-way routing
   benchmark (25% vs 54%, `delegation/route-eval.py`), so the act/discuss/clarify router (`bin/pi-intent`)
   keeps ordered fast paths in front and Laya for the remainder, and a policy change is adopted only
@@ -177,7 +254,10 @@ so the effective cadence cannot drift. New recurring work is a **row, not a syst
 closes a `session` obligation. **When the agenda is behind, catch up in that turn** — strikes, unread
 completion events, a row whose command cannot run: run the row, drain the events, fix the path, don't wait
 for the next slot (user, 2026-11-17). Behind-ness is the strike column of `pi-agenda show`, and one failing
-row files one task, not one per tick (`file_failure`).
+row files one task, not one per tick (`file_failure`). **A task filed because a command fails names that
+command** (`--gate "bin/pi-research check"` → `ref gate:<cmd>`): `pi-agenda lint` re-runs it, and an open task
+whose gate now exits 0 is a FAIL until it is closed — four tasks about one green research gate bought four
+sessions before that existed (INC-121).
 
 ## PDSA — self-improving by default
 
@@ -210,8 +290,9 @@ task id, **and then a pi session is opened for it** — filing into an agenda no
 stay UTC). `pi-text dispatch` routes `answer`/`ask`/`resume`/`fresh` under hard limits (one run at a time,
 `--timeout 900`, no re-dispatch) and `pi-text hold` owns a task. A *spend* cap decides, not a count —
 `pi-control cap text` refuses (median session $0.012/66 s; `MAX_PER_HOUR = 6` applies only when that
-controller is unreadable), a waiting notice carries the count and the clock time of the next slot at most
-once per 15 min, and scheduled due work yields a tick while the user is texting; `pi-text check` (blocking in
+controller is unreadable), a cap notice carries the blocked count and the clock time it resumes, speaks at most
+once per 6 h for an unchanged block and at once when the blocked set grows, and scheduled due work yields a tick
+while the user is texting; `pi-text check` (blocking in
 `pi-preflight`) fails after a day of silence. Routing rules, `inbox` / `watch --timeout 300` / `send --working`
 (2 h/8 h/24 h ladder), `bin/pi-bg` panels 21/22/23 (`skills/desktop`), ntfy → Telegram transport: `skills/agenda` § Texts.
 **A message that names a skill plus a topic is that skill's task**, not a question — `research-to-ship

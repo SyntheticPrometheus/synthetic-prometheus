@@ -52,7 +52,8 @@ is "fixed" or "queued as #N" — never "here is a bug, remember it".
 
 ```
 pi-agenda due                  # only what is due (exit 2 when anything is)
-pi-agenda touch <obligation>   # did a session obligation -> reschedule by its cadence
+pi-agenda touch <obligation> --evidence '<what changed>'   # did it -> reschedule, with a checkable claim
+pi-agenda touch <obligation> --idle '<reason>'             # automated queue check found nothing
 pi-agenda run <obligation>     # execute an exec: obligation now
 pi-agenda done 7 | drop 7 | snooze 7 2d
 pi-agenda show                 # every obligation with cadence, next due, strikes
@@ -60,6 +61,25 @@ pi-agenda add-task "…" --goal pergola-1.0 --source session --priority 1 --due 
 pi-agenda sync                 # strikes for every timer: obligation whose unit died
 pi-agenda log 20               # what actually ran, how long, ok/failed
 ```
+
+## A task that exists because a command fails names the command
+
+```
+pi-agenda add-task "research gate red: 4 failures across 18 topics" --gate "bin/pi-research check"
+pi-agenda bug "gate agenda exec: rows through pi-admit" --gate "bin/pi-research check"
+```
+
+`--gate` stores `ref=gate:<cmd>`. `pi-agenda lint` — and `pi-preflight agenda rows` through it — runs that
+command at most three times per pass, 8 s each: exit 0 means the failure the task describes is gone, so it
+prints `task #N: gate:… exit 0 — the gate passes; pi-agenda done N` and exits 1 until the task is closed. A
+gate whose program is missing, that cannot finish in the budget, or that is not a single command is skipped,
+never reported stale (INC-121). Measured 2026-12-01: #584, #600, #646 and #653 all described a research gate
+that had been green since commit 7e1de80 — four sessions working one stale read.
+
+An open task blocked on a person carries a note line `WAITING-ON: <who> until=YYYY-MM-DD`. The
+task loop skips it until that day (a malformed date fails open), so waiting on a reply cannot
+re-open the same task every 12 h and buy a session that cannot do the work (#487, INC-97). Set it
+with `pi-agenda note <id> '… WAITING-ON: … until=…'`; `note` exports the schedule it read from.
 
 ## Timeliness: due is a deadline, not advice
 
@@ -137,7 +157,7 @@ A `session:` row can be due with nothing to do — `pergola-dev` on 2026-11-17 o
 BACKLOG items were closed, and that session re-verified a clean tree 20 times in 70 s. Register the row's queue
 check in `agenda/session-checks.json` (`{"<obligation id>": "<shell command>"}`): exit 0 means work exists, any
 other exit means the queue is empty and its **last output line** is the reason. `pi-text dispatch --due` runs those
-checks before it opens anything, records a `due-empty` ledger row, rolls the row forward with `pi-agenda touch`,
+checks before it opens anything, records a `due-empty` ledger row, rolls the row forward with `pi-agenda touch --idle '<reason>'`,
 and spends no tokens. A check that cannot run (exit 126/127, timeout) counts as *work* — a guard that fails open
 would retire a row forever. `pi-text dispatch --due --dry-run` prints the `idle` lines, so the decision is
 inspectable without scheduling anything.
@@ -146,8 +166,11 @@ inspectable without scheduling anything.
 
 - **One recurring thing = one obligation row.** Do not create a new timer for a new cadence; add
   a row. Timers are for *external* watchers (frantic board, publish windows); cadences live here.
-- **A `session` obligation is finished by doing it, then `touch`.** The tick never marks it done —
-  that would be a lie the digest tells tomorrow.
+- **A `session` obligation is finished by doing it, then `touch --evidence '<what changed>'`.**
+  The claim must name something checkable (a number, a path, a URL, a #task); a bare `touch` is
+  refused, and `--idle` is for the dispatcher's automated empty-queue check only. A machine-run
+  row (`exec:`/`timer:`) is never closed by a claim — its run or its unit is the record. The tick
+  never marks a session row done — that would be a lie the digest tells tomorrow (task #504).
 - **A failure becomes a priority-1 task automatically** (exec obligation non-zero, or `sync` finds
   a dead timer). Fix the class, then close the task: see INCIDENTS.md.
 - **`timer:<unit>` obligations are checks, not work.** They exist so a silent timer cannot hide:

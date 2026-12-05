@@ -94,8 +94,11 @@ EXCLUDE_NAMES = {".git", "__pycache__", "runs", "auth.json", "state.json", ".ven
 TEXT_EXT = {".md", ".py", ".sh", ".ts", ".json", ".service", ".timer", ".desktop", ".toml",
             ".yaml", ".yml", ".txt", ""}
 
+# The leading lookbehind is load-bearing: without it a markdown anchor slug such as
+# `intent/README.md#the-fit-done-...-task-391-measured-...` matches `sk-` + 20 word chars and
+# blocked the 2026-11-29 publish preflight (job j58439663) on a string that is not a key.
 SECRETS = [
-    (r"sk-[A-Za-z0-9_-]{20,}", "openai-style key"),
+    (r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}", "openai-style key"),
     (r"gh[pousr]_[A-Za-z0-9]{20,}", "github token"),
     (r"github_pat_[A-Za-z0-9_]{20,}", "github fine-grained token"),
     (r"xox[baprs]-[A-Za-z0-9-]{10,}", "slack token"),
@@ -603,7 +606,13 @@ def main():
     if pre.returncode != 0:
         print("PREFLIGHT FAILED — not publishing:")
         print(pre.stdout.strip()[-800:])
-        record("blocked", "preflight failed: " + pre.stdout.strip().replace("\n", " ")[:300], changed)
+        # Name the failing check, not the non-fatal `warn` lines that pi-preflight prints first:
+        # task #742 was filed as "blocked by warn mail / warn frantic" while the real failures
+        # (units, tools) sat past the 300-char cut, so the fix went looking in the wrong place.
+        fails = [l.strip() for l in pre.stdout.splitlines() if l.strip().startswith("FAIL")]
+        reason = "; ".join(l[:90] for l in fails[:4])
+        record("blocked", "preflight failed: " +
+               (reason or pre.stdout.strip().replace("\n", " ")[-300:]), changed)
         return 5
     state_ok = plan(changed, total, problems, state, a.force, why)
     if state_ok or not changed:

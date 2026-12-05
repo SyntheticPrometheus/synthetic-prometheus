@@ -37,7 +37,8 @@ reads it, then on the row:
 
 ```bash
 bin/pi-falsify bench prove --survivor <id> --defect <bug#|INC-NN> --invariant '<the relation it breaks>'
-bin/pi-agenda touch audit --notes "$(bin/pi-falsify bench falsifier | head -1)"
+bin/pi-agenda touch audit --evidence "$(bin/pi-falsify bench falsifier | head -1)" \
+    --notes "$(bin/pi-falsify bench falsifier | head -1)"
 ```
 
 `selftest` is not decoration: the pack shipped with 24 defects a two-tester panel found in the first

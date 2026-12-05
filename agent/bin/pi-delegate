@@ -10,6 +10,10 @@ self-improve suite, or a shell where no TUI is running.
                                                           dispatch one agent, fold its output;
                                                           --sandbox keeps auth.json out of the wall
                                                           and has the host proxy inject the key
+  pi-delegate local --agent NAME --task "..." [--items JSONL] [--choice a,b] [--second-model M]
+                                                          the local rail: bin/local-batch applies the
+                                                          agent's rule; only a cross-model agreement
+                                                          is trusted, residue escalates to cloud
   pi-delegate record --agent window:<name> --task "..." [--cwd DIR] [--cost X]
                                                           log a human-visible window (pi-term) as a dispatch
   pi-delegate verdict pass|fail [--sha SHA|--last] [--note "..."]
@@ -46,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -208,6 +213,60 @@ def append(rows: list[dict]) -> None:
     with LEDGER.open("a") as fh:
         for r in rows:
             fh.write(json.dumps(r) + "\n")
+
+
+# --- the local rail (#577) ---------------------------------------------------
+# pi-rail flips settings.json's default to `local/<GGUF>` when the cloud rails are out. An agent
+# with no `model:` line (worker) then follows that default into the Pi harness, which measured 397 s
+# for a 2-token reply — so a dispatch that used to cost 40 s silently stopped finishing. The
+# delegation-shaped rail for that state is bin/local-batch: one fixed rule over items, resumable,
+# offline, and only an answer that a second model agrees with is trusted; everything else is
+# written to an escalation file for the cloud rail. This is where `run` sends the work.
+RAIL_MARKER = AGENT_DIR / "rail" / "engaged.json"
+LOCAL_ROUTER = os.environ.get("PI_OFFLINE_LOCAL_URL", "http://127.0.0.1:9931").rstrip("/")
+
+
+def default_model_id() -> str:
+    """The model pi would pick when no --model is passed: settings.json's default. A bare id is a
+    local GGUF (`local/<id>`); an id with a slash is already provider-qualified."""
+    try:
+        s = json.loads((AGENT_DIR / "settings.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return ""
+    model = s.get("defaultModel") or ""
+    provider = s.get("defaultProvider") or ""
+    if not model:
+        return ""
+    if "/" in model:
+        return model
+    if provider in ("local", "llama.cpp"):
+        return f"local/{model}"
+    return f"{provider}/{model}" if provider else model
+
+
+def rail_state() -> dict:
+    """The engaged marker pi-rail writes; empty when on the paid rail."""
+    try:
+        st = json.loads(RAIL_MARKER.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return st if st.get("engaged") else {}
+
+
+def router_models() -> list[str]:
+    try:
+        with urllib.request.urlopen(f"{LOCAL_ROUTER}/v1/models", timeout=3) as r:
+            return [m["id"] for m in json.loads(r.read()).get("data", [])]
+    except (OSError, ValueError, urllib.error.URLError):
+        return []
+
+
+def local_primary(model: str | None) -> str:
+    """The GGUF local-batch should run, from what the router actually serves."""
+    have = router_models()
+    want = (model or "").removeprefix("local/")
+    default = "qwen2.5-1.5b-instruct-q4_k_m"
+    return want or (default if not have or default in have else have[0])
 
 
 def posteriors(rows: list[dict]) -> dict:
@@ -450,16 +509,161 @@ def sandbox_wrap(cmd: list[str], cwd: Path, provider: str, model: str | None,
     return argv, {"PI_SANDBOX_INJECT_TOKEN": key}
 
 
+def cmd_local(args) -> int:
+    """One dispatch on the local rail: `bin/local-batch`, not the Pi harness.
+
+    A harness session needs 6.9k tokens of prompt before it says anything, which is 397 s on this
+    CPU. local-batch's unit of work is a fixed rule (the agent's prompt) over JSONL items, so the
+    same dispatch is one item — answer-only, resumable, and trusted only where a second model
+    family agrees; the residue lands in an escalation file the cloud rail reads on release."""
+    agent = load_agent(args.agent)
+    cwd = Path(args.cwd or ".").resolve()
+    items_arg = getattr(args, "items", None)
+    task = " ".join((args.task or "").split()) or (f"batch {items_arg}" if items_arg else "")
+    if not task:
+        sys.exit("pi-delegate: local needs --task (or --items)")
+    sha = task_sha(task)
+    batch = AGENT_DIR / "bin" / "local-batch"
+    if not batch.exists():
+        sys.exit(f"pi-delegate: local needs {batch} (the offline bulk rail, skills/local-models)")
+    out_dir = Path(getattr(args, "out", None) or
+                   AGENT_DIR / "delegation" / "local" / sha).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    items = Path(items_arg).expanduser() if items_arg else out_dir / "items.jsonl"
+    if not items_arg:
+        items.write_text(json.dumps({"id": sha, "text": task}) + "\n")
+    out, escalate = out_dir / "out.jsonl", out_dir / "escalate.jsonl"
+    primary = local_primary(args.model)
+    second = (getattr(args, "second_model", None) or "").removeprefix("local/")
+    # The default gate is option-order shuffle, not a second GGUF: this router runs --models-max 1,
+    # so `--second-model` swaps the model on every item (measured 2026-12-01: a 3-item batch hit
+    # 240 s and was killed by the swap, not the compute). Shuffle is the same model, ~83% accurate
+    # at 75% coverage in the recorded measurement (skills/local-models); cross-model stays opt-in.
+    shuffle = getattr(args, "shuffle_votes", 0)
+    if not shuffle and not second and getattr(args, "choice", None):
+        shuffle = 2
+    choice = getattr(args, "choice", None)
+    # The rule is the caller's task, not the agent's harness persona: a 1.5B model given "you are a
+    # worker with these tools" answers the persona, not the item (measured: "is 2+2 four?" -> "no").
+    rule = getattr(args, "rule", None) or task
+    if choice and "{opts}" not in rule:
+        rule += " Answer with one of: {opts}."
+    cmd = [str(batch), "-i", str(items), "-o", str(out),
+           "-m", primary, "-s", rule, "--escalate", str(escalate)]
+    if items_arg:
+        cmd += ["--field", getattr(args, "field", "text"),
+                "--id-field", getattr(args, "id_field", "id")]
+    if choice:
+        cmd += ["--choice", choice]
+    if getattr(args, "votes", 0):
+        cmd += ["--votes", str(args.votes)]
+    if shuffle:
+        cmd += ["--shuffle-votes", str(shuffle)]
+    if second:
+        cmd += ["--second-model", second]
+    if getattr(args, "check", None):
+        cmd += ["--check", args.check]
+    t0 = time.time()
+    try:
+        pr = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=args.timeout,
+                            stdin=subprocess.DEVNULL)
+        rc, err = pr.returncode, pr.stderr
+    except subprocess.TimeoutExpired as e:
+        tail = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode(errors="replace")
+        rc, err = 124, (tail or "") + "\ntimeout"
+    wall_ms = int((time.time() - t0) * 1000)
+    recs = []
+    if out.exists():
+        for line in out.read_text().splitlines():
+            try:
+                recs.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    answered = [r for r in recs if r.get("out")]
+    unresolved = [r for r in recs if not r.get("out")]
+
+    def gate_of(r):
+        return r.get("gate") or ("second" if r.get("second") else
+                                 ("shuffle" if r.get("shuffles") else "none"))
+
+    verified = [r for r in answered if r.get("verified")]
+    # Every record names its gate, including a rejected one: the row must say why an item is residue.
+    gates = sorted({gate_of(r) for r in recs})
+    gate_label = "+".join(gates) or (second or (f"shuffle-{shuffle}" if shuffle else "none"))
+    # `completed` is a claim about the answer, not about the process: it needs a checker's verdict
+    # on correctness. Same-family shuffle agreement is option-order stability (83% on 40 measured
+    # items), so it is `unverified` — the answer is still delivered, but never counted residue-free.
+    if unresolved:
+        status = "escalated" if recs else "failed"
+    elif recs and len(verified) == len(answered):
+        status = "completed"
+    else:
+        status = "unverified"
+    row = {"ts": now(), "mode": "local-batch", "agent": args.agent, "agent_source": "user",
+           "model": f"local/{primary}", "status": status,
+           "stop_reason": "escalated" if unresolved else None, "cwd": str(cwd),
+           "bucket": classify(task), "task": task[:200], "task_sha": sha,
+           "input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
+           "context_tokens": 0, "turns": len(recs), "cost": 0.0, "wall_ms": wall_ms,
+           "items": len(recs), "answered": len(answered), "verified": len(verified),
+           "escalated": len(unresolved),
+           "out_dir": str(out_dir), "gate": gate_label,
+           "corroborator": second or (f"shuffle-{shuffle}" if shuffle else None)}
+    append([row])
+    answer = "\n".join(r["out"] for r in answered)
+    if args.json:
+        print(json.dumps({"row": row, "output": answer}, indent=1))
+    else:
+        print(answer or (f"(no trusted answer; {len(unresolved)} item(s) escalated to {escalate}"))
+    print(f"[{args.agent}] local-batch {status} answered={len(answered)}/{len(recs)} "
+          f"verified={len(verified)}/{len(answered)} gate={gate_label} $0.0000", file=sys.stderr)
+    if status == "unverified" and not args.json:
+        why = {"shuffle": "option-order stability of one model",
+               "second": "agreement between two model families",
+               "none": "no gate at all"}.get(gate_label, f"gate={gate_label}")
+        print(f"pi-delegate: {why} — that is not correctness. Nothing here is residue-free "
+              f"without a checker (--check PATH); send it to the cloud rail if the answer is a fact.",
+              file=sys.stderr)
+    if unresolved and not args.json:
+        print(f"pi-delegate: {len(unresolved)} item(s) need the cloud rail: {escalate}",
+              file=sys.stderr)
+    if err.strip() and status != "completed":
+        print(err[-800:], file=sys.stderr)
+    return 0 if not unresolved else 1
+
+
 def cmd_run(args) -> int:
     agent = load_agent(args.agent)
     cwd = Path(args.cwd or ".").resolve()
     model = args.model or agent["model"]
-    if (model or "").startswith("local/") and not args.allow_local:
-        sys.exit("pi-delegate: refusing a Pi subagent on a local model (measured 397 s for a 2-token "
-                 "reply: the harness prompt is 6.9k tokens at ~17 t/s prefill). Use `bin/local-gen` "
-                 "for <20 items or `bin/local-batch` for bulk; pass --allow-local only to re-measure.")
+    # The gate must read the model pi will actually use, not only the explicit/agent one: `worker`
+    # has no model line, so when pi-rail engages its dispatch silently follows the local default
+    # (that is #577 — the refusal missed exactly the case it existed for).
+    effective = model or default_model_id()
+    rail = rail_state()
+    local_rail = (effective or "").startswith("local/")
+    if local_rail and not args.allow_local:
+        fallback = (f"bin/pi-delegate local --agent {shlex.quote(args.agent)} "
+                    f"--task {shlex.quote(args.task)} --cwd {shlex.quote(str(cwd))} "
+                    f"--timeout {args.timeout}")
+        residue = AGENT_DIR / "delegation" / "local" / task_sha(args.task) / "escalate.jsonl"
+        if (rail or args.via_local) and not args.no_local:
+            print(f"pi-delegate: default model is {effective}" +
+                  (f" (pi-rail engaged: {rail.get('state', 'local')})" if rail else "") +
+                  "; the Pi harness on a local model measured 397 s for a 2-token reply, so this "
+                  "dispatch runs on bin/local-batch instead (answer-only, agreement "
+                  f"gate; residue -> {residue}).", file=sys.stderr)
+            return cmd_local(args)
+        sys.exit(
+            f"pi-delegate: refusing the Pi harness on {effective} (measured 397 s for a 2-token "
+            "reply: a 6.9k-token prompt at ~17 t/s prefill). The local rail for this dispatch is "
+            "bin/local-batch — offline, resumable, trusted where a second source agrees, and "
+            f"named unverified elsewhere (only --check is a correctness claim); the residue "
+            f"escalates to cloud at {residue}:\n  {fallback}\n"
+            "(--via-local runs that now through this command; --allow-local re-measures the "
+            "harness path.)")
     sandbox_conf = None
-    if args.sandbox and (model or "").startswith("local/"):
+    if args.sandbox and local_rail:
         sys.exit("pi-delegate: --sandbox cannot reach the host's local model server "
                  "(127.0.0.1:9931); run local dispatches unsandboxed")
     if args.sandbox:
@@ -526,6 +730,30 @@ def cmd_run(args) -> int:
     if sandbox_conf is not None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("PI_")}
         env.update(sandbox_env)
+    # Admission (task #533 / INC-83): a delegated agent is another session on 2 cores; four of
+    # them beside llama-server and rustc drove `io some avg10` to 84-96% and the host froze 21 h
+    # later. Light class on purpose — ordinary delegation must not be refused by a busy minute,
+    # only by the hard ceiling (io 80 / memory-full 80 / 512 MiB), which the incident cleared.
+    admit_slot, admit_why = None, ""
+    _admit = AGENT_DIR / "bin" / "pi-admit"
+    if _admit.exists():
+        try:
+            _r = subprocess.run([str(_admit), "acquire", "--name", f"delegate {args.agent}",
+                                 "--class", "light", "--pid", str(os.getpid()),
+                                 "--wait", str(int(os.environ.get("PI_ADMIT_DELEGATE_WAIT", "0")))],
+                                capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as _e:
+            _r = None
+            admit_why = f"admission check failed: {_e}"
+        if _r is not None and _r.returncode != 0:
+            admit_why = (_r.stderr or _r.stdout).strip() or f"pi-admit rc {_r.returncode}"
+        elif _r is not None:
+            admit_slot = (_r.stdout or "").strip() or None
+    if _admit.exists() and admit_slot is None:
+        print(f"pi-delegate: no admission slot for {args.agent} — {admit_why}; nothing started. "
+              f"`pi-admit status` shows the gauges; PI_ADMIT_DELEGATE_WAIT=N waits for room.",
+              file=sys.stderr)
+        return 3
     t0 = time.time()
     sandbox_auth_left = 0
     try:
@@ -535,6 +763,12 @@ def cmd_run(args) -> int:
     except subprocess.TimeoutExpired as e:
         rc, out, err = 124, (e.stdout or ""), "timeout"
     finally:
+        if admit_slot:
+            try:
+                subprocess.run([str(_admit), "release", admit_slot], capture_output=True,
+                               timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
         if sandbox_conf is not None:
             auth_left = sandbox_conf / "auth.json"
             try:
@@ -984,13 +1218,20 @@ def cmd_report(args) -> int:
     print(f"{'agent':<{aw}} {'bucket':<{bw}} {'n':>3} {'pass':>4} {'fail':>4} {'unv':>4} {'exp':>4} {'mean':>5} {'risk':>5} "
           f"{'out_tok':>8} {'$':>8} {'wall_s':>7}")
     proposals = []
+    expired_cells: list[tuple[float, str, str, int, int]] = []
     for (agent, bucket), s in sorted(stats.items(), key=lambda kv: (kv[0][0], kv[0][1])):
         mean, risk = score(s)
         print(f"{agent:<{aw}} {bucket:<{bw}} {s['n']:>3} {s['pass']:>4} {s['fail']:>4} {s['unverified']:>4} "
               f"{s['expired']:>4} "
               f"{mean:>5.2f} {risk:>5.2f} {s['out']:>8} {s['cost']:>8.4f} {s['wall']:>7.1f}")
         if s["n"] >= args.min_n:
-            if s["unverified"] * 2 > max(1, s["n"] - s["expired"]):
+            if agent.startswith("window:"):
+                # A window is not a delegation choice: its verdict is the task's fate, written by
+                # `reconcile`. Measured 2026-11-29 (delegation-retro): 3 of 15 proposals were DROPs
+                # of `window:text-N` cells, i.e. advice nobody can take, while the real signal —
+                # one stuck task retried 39 times — went unstated. Summarised after the loop.
+                pass
+            elif s["unverified"] * 2 > max(1, s["n"] - s["expired"]):
                 # a cell whose rows are mostly unchecked cannot support a KEEP/DROP claim
                 proposals.append(f"MEASURE {agent}/{bucket}: {s['unverified']}/{s['n']} dispatches unverified — "
                                  f"mean {mean:.2f} is provisional; log `pi-delegate verdict pass|fail`")
@@ -1003,6 +1244,26 @@ def cmd_report(args) -> int:
             elif s["unverified"] == s["n"]:
                 proposals.append(f"MEASURE {agent}/{bucket}: all {s['n']} dispatches unverified — run "
                                  f"`pi-delegate verdict pass|fail` after checking, or the cell cannot be judged")
+            elif s["expired"] * 2 > s["n"]:
+                # Expiry is a judgement that the evidence is gone, so a cell that is mostly expired
+                # cannot support a default. Measured 2026-11-29: verifier/verify was 10 of 10
+                # expired and produced no proposal at all — the cue the policy leans on for
+                # "a claim authored by the judge" had zero evidence and said nothing. Collected and
+                # printed as one line: ten per-cell MEASUREs drowned the eight actionable KEEPs.
+                expired_cells.append((s["expired"] / s["n"], agent, bucket, s["expired"], s["n"]))
+    win = {a: s for (a, _b), s in stats.items() if a.startswith("window:") and s["fail"] >= 5}
+    if win:
+        a, s = max(win.items(), key=lambda kv: kv[1]["fail"])
+        print(f"\nwindow rows: {a} carries {s['pass'] + s['fail']} judged windows for one task "
+              f"({s['fail']} superseded) — the resume route kept reopening it. That is the defect to "
+              f"fix, not the cell: a window's verdict is the task's fate (`reconcile`), so `report` "
+              f"proposes no KEEP/DROP for `window:` agents")
+    if expired_cells:
+        expired_cells.sort(reverse=True)
+        worst = ", ".join(f"{a}/{b} {e}/{n}" for _f, a, b, e, n in expired_cells[:3])
+        proposals.append(f"MEASURE {len(expired_cells)} cell(s) are >50% expired unjudged "
+                         f"(worst: {worst}) — a cell with no judged row cannot carry a default; "
+                         f"dispatch it with a checkable ACCEPTANCE and record the verdict")
     n_all = sum(s["n"] for s in stats.values())
     n_unv = sum(s["unverified"] for s in stats.values())
     if n_all and n_unv * 10 > n_all * 3:
@@ -1249,7 +1510,9 @@ def cmd_targets(args) -> int:
     print(f"  local-batch   same, with cross-model agreement gate            local   "
           f"620-3700 items/h, router {active}")
     print("\nmeasured: a Pi subagent on a local model took 397 s for a 2-token reply (6.9k-token")
-    print("harness prompt at ~17 t/s prefill) — `run` refuses `local/*` unless --allow-local.")
+    print("harness prompt at ~17 t/s prefill) — `run` refuses `local/*` unless --allow-local, and")
+    print("while pi-rail is engaged it hands the dispatch to `pi-delegate local` (local-batch,")
+    print("cross-model agreement gate, residue escalated) instead of dead-ending.")
     print(f"roster model families: {len({(re.search(r'^model:\s*(.+)$', f.read_text(), re.M) or [None,''])[1] for f in AGENTS.glob('*.md')})}"
           f" (local targets: {len(local_models)})")
     return 0
@@ -1658,6 +1921,12 @@ def main() -> int:
     p.add_argument("--model")
     p.add_argument("--allow-local", action="store_true",
                    help="permit a Pi subagent on a local/* model (measured 397 s for 2 tokens)")
+    p.add_argument("--via-local", action="store_true",
+                   help="run this dispatch through `pi-delegate local` (bin/local-batch) when the "
+                        "model is local, instead of refusing")
+    p.add_argument("--no-local", action="store_true",
+                   help="refuse a local-model dispatch instead of taking the local-batch fallback "
+                        "while pi-rail is engaged")
     p.add_argument("--timeout", type=int, default=900)
     p.add_argument("--sandbox", action="store_true",
                    help="run the worker in pi-sandbox: the API key is injected by the host proxy, "
@@ -1666,6 +1935,30 @@ def main() -> int:
                    help="override the gateway's API host (a private gateway or a local test origin)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("local", help="dispatch on bin/local-batch: one rule over items, offline, "
+                                     "agreement gate, residue escalated to cloud")
+    p.add_argument("--agent", required=True)
+    p.add_argument("--task", required=True, help="the one rule applied to every item (and the ledger's "
+                                                "task); one item when --items is not given")
+    p.add_argument("--items", help="JSONL of {id,text} items to apply the rule to")
+    p.add_argument("--rule", help="longer system rule for the items (default: --task)")
+    p.add_argument("--field", default="text")
+    p.add_argument("--id-field", default="id")
+    p.add_argument("--choice", help="comma list of allowed answers (validated)")
+    p.add_argument("--votes", type=int, default=0, help="samples per item (>1 = self-consistency)")
+    p.add_argument("--shuffle-votes", type=int, default=0,
+                   help="re-ask with the option order shuffled; disagreement escalates")
+    p.add_argument("--second-model", help="different family that must agree (auto: another GGUF)")
+    p.add_argument("--check", metavar="PATH",
+                   help="ground-truth checker run on each answer ({id,text,answer} on stdin, exit 0 "
+                        "= correct): the only gate that makes an answer verified, not just stable")
+    p.add_argument("--model", help="primary local model (default qwen2.5-1.5b)")
+    p.add_argument("--cwd", default=".")
+    p.add_argument("--out", help="work dir for items/out/escalate (default delegation/local/<sha>)")
+    p.add_argument("--timeout", type=int, default=3600)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_local)
 
     p = sub.add_parser("record")
     p.add_argument("--agent", required=True, help="window:<name> (a `window:` prefix is added if missing)")

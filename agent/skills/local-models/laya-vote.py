@@ -53,11 +53,6 @@ def stats(name, sel):
     return name, ok, len(sel), ok / len(sel) * 100, len(sel) / len(items) * 100
 
 
-def acc2(preds):
-    ok = sum(1 for i, p in enumerate(preds) if p == want[i])
-    return f"{ok}/{len(want)}", ok / len(want) * 100
-
-
 rows = [stats("Laya alone (all items)", list(range(len(items))))]
 for t in (0.5, 0.7, 0.85, 0.95):
     rows.append(stats(f"Laya confidence >= {t}", [i for i in range(len(items)) if conf[i] >= t]))

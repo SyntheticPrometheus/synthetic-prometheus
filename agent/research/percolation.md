@@ -135,6 +135,31 @@ Result: restorable 78% → 84%, no unmitigated resource above the 5% gate, fragi
 within sampling noise (1.7–1.8×). The remaining `none` rows are all ≤2.1% (publish state,
 `win-log.jsonl`, a bare `bin` path, browser/autostart config) — recorded rather than acted on.
 
+## 4c. Audit 2026-11-28 — the one resource no snapshot could undo
+
+`home:.config/systemd/user` was the audit's own answer to "what did the last hardening pass
+miss": snapper has a single config, `root`, on `@`, and `@home` is a separate subvolume, so no
+snapshot on this machine contained a unit. 27 hand-written pi-* units and timers, their drop-ins
+(`pi-agenda.service.d/killmode.conf` is INC-53's guard, `reap.conf` the reaper's), and the
+`*.wants/` symlinks that make them enabled existed in exactly one place with no undo.
+
+- `bin/pi-units` keeps three legs: live, `~/.config/systemd/user.bak/tree` (rsync mirror, atomic
+tree swap, reflink so the copy costs no space until it diverges) and the same directory as a git
+repo pushed to a private `SyntheticPrometheus/host-units` — a copy inside `@home` does not survive
+losing `@home`. `RESTORE.txt` sits beside the tree; `restore` is a dry run until `--apply`, keeps
+live-only files unless `--prune` (a repair may not become a second loss), and runs
+`systemctl --user daemon-reload`. Units are scanned with `pi-publish`'s own SECRETS list before
+anything leaves the host (the ntfy topic is a capability, not a string).
+- The copy is frozen proof, not a promise: `pi-preflight`'s `units restore` fails on drift since the
+last backup, on an unpushed commit, and on a copy older than 30 d, and the weekly `units-backup`
+row does the ordinary refresh. `tests/pi-units.sh` deletes a unit and its enablement symlink,
+restores both byte-identically, and proves a credential in a unit refuses the copy.
+- Verified end to end: a fresh `git clone` of the remote is `diff -r`-identical to the live tree
+(41 files, 5 dirs), and `mitigation()` now reads the resource as `backup` instead of `none`.
+The edge set grew (0.014 → 0.035 of weight, accepted 2026-11-28) because the tree genuinely
+underpins every pi-* timer, `pi-units` and the drift check — restorable weight 86%, fragility
+2.15× structural, no unmitigated resource above the 5% gate.
+
 ## 5. Limits (what this model does not see)
 
 - **Static, literal extraction**: paths, quoted relative names, `pass <key>`, `host:port`, venv

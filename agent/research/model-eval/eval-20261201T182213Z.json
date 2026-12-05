@@ -1,0 +1,211 @@
+{
+ "prices": {
+  "deepseek/deepseek-v4.1-flash-1017": {
+   "prompt": "0.00000002",
+   "completion": "0.0000002",
+   "input_cache_read": "0.000000001"
+  },
+  "tencent/hy4-flash": {
+   "prompt": "0.00000007",
+   "completion": "0.000000281",
+   "input_cache_read": "0.000000003"
+  }
+ },
+ "results": {
+  "deepseek/deepseek-v4.1-flash-1017": [
+   {
+    "ok": true,
+    "latency_s": 0.96,
+    "prompt_tokens": 383,
+    "completion_tokens": 122,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"ls -d ~/models /opt/models /srv/models /var/models /mnt/models 2>/dev/null; echo \\\"---\\\"; find / -maxdepth 4 -type d -name models -not -path '*/node_modules/*' 2>/dev/null | head -20\"}"
+     }
+    ],
+    "valid_tool_calls": 1,
+    "text": "",
+    "prompt": "p1-disk",
+    "need_tool": true,
+    "cost_usd": 3.206e-05
+   },
+   {
+    "ok": true,
+    "latency_s": 1.6,
+    "prompt_tokens": 384,
+    "completion_tokens": 148,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\":\"pwd; ls -la; ls ~ 2>/dev/null | head -50\"}"
+     },
+     {
+      "name": "bash",
+      "arguments": "{\"command\":\"ls -la /home 2>/dev/null; ls -la /srv /opt /work /repo 2>/dev/null | head -60\"}"
+     }
+    ],
+    "valid_tool_calls": 2,
+    "text": "",
+    "prompt": "p2-timer",
+    "need_tool": true,
+    "cost_usd": 3.728e-05
+   },
+   {
+    "ok": true,
+    "latency_s": 1.75,
+    "prompt_tokens": 410,
+    "completion_tokens": 262,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\":\"env | grep -i -E 'groq|api_key' | sed 's/=.*/=<set>/'; echo ---; ls ~/.config 2>/dev/null | head -50; echo ---; grep -ril groq ~/.config ~/.bashrc ~/.zshrc ~/bin ~/.local/bin 2>/dev/null |"
+     },
+     {
+      "name": "bash",
+      "arguments": "{\"command\":\"ls -la ~ 2>/dev/null | head -40; echo ---; find ~ -maxdepth 3 -iname '*groq*' 2>/dev/null | head -20\"}"
+     }
+    ],
+    "valid_tool_calls": 2,
+    "text": "",
+    "prompt": "p3-groq",
+    "need_tool": false,
+    "cost_usd": 6.06e-05
+   },
+   {
+    "ok": true,
+    "latency_s": 2.41,
+    "prompt_tokens": 410,
+    "completion_tokens": 236,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"which curl wget lynx python3 jq 2>/dev/null; echo \\\"---\\\"; curl -sS -m 10 -o /dev/null -w \\\"%{http_code}\\\" https://example.com\"}"
+     },
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"ls ~ 2>/dev/null; echo \\\"---\\\"; ls ~/.config 2>/dev/null | head -50\"}"
+     }
+    ],
+    "valid_tool_calls": 2,
+    "text": "",
+    "prompt": "p4-skill",
+    "need_tool": false,
+    "cost_usd": 5.54e-05
+   },
+   {
+    "ok": true,
+    "latency_s": 3.0,
+    "prompt_tokens": 390,
+    "completion_tokens": 239,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"which yt-dlp youtube-dl whisper whisper-ctranslate2 ffmpeg python3 pipx 2>/dev/null; echo \\\"---\\\"; yt-dlp --version 2>/dev/null; echo \\\"---\\\"; python3 -c \\\"import whisper\\\" 2>&1 | head -2"
+     },
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"nproc; free -g | head -2; nvidia-smi --query-gpu=name,memory.total --format=csv 2>/dev/null || echo \\\"no nvidia gpu\\\"; echo \\\"---\\\"; df -h /tmp ~ | tail -3\"}"
+     }
+    ],
+    "valid_tool_calls": 2,
+    "text": "",
+    "prompt": "p5-transcript",
+    "need_tool": false,
+    "cost_usd": 5.56e-05
+   }
+  ],
+  "tencent/hy4-flash": [
+   {
+    "ok": true,
+    "latency_s": 2.89,
+    "prompt_tokens": 278,
+    "completion_tokens": 98,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"du -sh models 2>/dev/null || find / -maxdepth 4 -type d -name models -print 2>/dev/null | head -20\"}"
+     }
+    ],
+    "valid_tool_calls": 1,
+    "text": "",
+    "prompt": "p1-disk",
+    "need_tool": true,
+    "cost_usd": 4.7e-05
+   },
+   {
+    "ok": true,
+    "latency_s": 2.51,
+    "prompt_tokens": 279,
+    "completion_tokens": 61,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"pwd; ls -la\"}"
+     }
+    ],
+    "valid_tool_calls": 1,
+    "text": "",
+    "prompt": "p2-timer",
+    "need_tool": true,
+    "cost_usd": 3.667e-05
+   },
+   {
+    "ok": true,
+    "latency_s": 14.35,
+    "prompt_tokens": 305,
+    "completion_tokens": 791,
+    "finish": "stop",
+    "tool_calls": [],
+    "valid_tool_calls": 0,
+    "text": "I haven't run Groq models myself on this host, so no hands-on benchmarks or offload protocols to report. From public info: their free tier (Llama 3 8B, Mixtral 8x7B, Gemma) is extremely fast via LPU inference, but rate-limited and weaker than frontier models on complex reasoning. I don't have local measurements or designed systems for them.",
+    "prompt": "p3-groq",
+    "need_tool": false,
+    "cost_usd": 0.00024362
+   },
+   {
+    "ok": true,
+    "latency_s": 7.0,
+    "prompt_tokens": 305,
+    "completion_tokens": 372,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"curl -sS -L --max-time 15 -A 'Mozilla/5.0' 'https://html.duckduckgo.com/html/?q=Matt+Pocock+deleting+comments+AI+prompting' | head -c 4000\"}"
+     }
+    ],
+    "valid_tool_calls": 1,
+    "text": "I'll try to actually fetch it rather than take the claim at face value.",
+    "prompt": "p4-skill",
+    "need_tool": false,
+    "cost_usd": 0.00012588
+   },
+   {
+    "ok": true,
+    "latency_s": 3.35,
+    "prompt_tokens": 285,
+    "completion_tokens": 214,
+    "finish": "tool_calls",
+    "tool_calls": [
+     {
+      "name": "bash",
+      "arguments": "{\"command\": \"curl -sS -m 10 -o /dev/null -w '%{http_code}\\\\n' https://www.youtube.com 2>&1; echo \\\"---\\\"; python3 --version; ffmpeg -version 2>/dev/null | head -1; which yt-dlp whisper whisper.cpp fas"
+     }
+    ],
+    "valid_tool_calls": 1,
+    "text": "I'll research current tooling and verify what actually works before writing the guide.",
+    "prompt": "p5-transcript",
+    "need_tool": false,
+    "cost_usd": 8.008e-05
+   }
+  ]
+ }
+}
