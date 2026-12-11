@@ -99,6 +99,16 @@ def check_network() -> None:
                   if "Token scopes" in line]
         found = scopes[0] if scopes else ""
         record("github-scopes", "repo" in found, found or "no scope line")
+        # Deleting a repo needs delete_repo, which the pass token never had: task #244 (2026-12-06)
+        # bounced on a 403 and waited for a session that could run `gh auth login`. The native gh
+        # login is the admin credential, so its scopes are the thing to keep green.
+        native = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True, timeout=25,
+                                env={k: v for k, v in os.environ.items() if k != "GH_TOKEN"})
+        nscopes = [line.split(":", 1)[-1].strip() for line in (native.stderr + native.stdout).splitlines()
+                   if "Token scopes" in line]
+        admin = bool(nscopes) and "delete_repo" in nscopes[0]
+        record("github-admin", admin, nscopes[0] if nscopes else
+               "no native gh login (gh auth login --scopes delete_repo)")
         for repo in REPOS:
             view = subprocess.run(["gh", "repo", "view", f"{LOGIN}/{repo}", "--json", "name,visibility"],
                                   capture_output=True, text=True, timeout=25, env=env)

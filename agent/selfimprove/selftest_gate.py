@@ -355,6 +355,14 @@ def _c35():
     return rc, out
 
 
+@case("an unreadable result path is VOID, not a traceback read as HOLD", 1,
+      "VOID: cannot read a result file")
+def _c_unreadable():
+    """2026-12-11: confirm.py's floor step takes any nonzero rc as 'not accepted', so a file
+    that does not exist must say VOID and name itself rather than crash."""
+    return gate(TMP / "nope-base.json", TMP / "nope-cand.json")
+
+
 def main():
     global TMP
     fails = 0

@@ -351,6 +351,23 @@ def test_env(tmp_bin: Path) -> dict:
     return env
 
 
+def stage_bin(tmp_bin: Path, skip: str) -> None:
+    """Make tmp_bin a complete $BIN: the target is staged as the mutant, every other tool is a
+    symlink to the real one.
+
+    A suite is allowed to shell out to a sibling and 17 do ($BIN/pi-done, pi-wait, pi-control,
+    pi-agenda…). With only the target staged, the first sibling call is 127 and `set -e` ends the
+    suite there, which the scan reported as "baseline suite is not green" — blaming the suite for
+    the harness (task #774: pi-wait, dead at `$BIN/pi-done run`). Only the target name is skipped:
+    the mutant must be what $BIN/<target> resolves to, everything else must behave as on the host.
+    A tool that finds its siblings from `dirname $0` still sees this staged dir; that limitation
+    belongs to the tool, not to the staging.
+    """
+    for p in (AGENT / "bin").iterdir():
+        if p.name != skip:
+            os.symlink(p, tmp_bin / p.name)
+
+
 def suite_command(test: Path, tmp_bin: Path) -> list[str]:
     """How to run one suite against the mutant staged as tmp_bin/<target name>.
 
@@ -399,6 +416,7 @@ def scan(a) -> int:
         tmp = Path(td)
         tmp_bin = tmp / "bin"
         tmp_bin.mkdir()
+        stage_bin(tmp_bin, target.name)
         exe = tmp_bin / target.name
         shutil.copy2(target, exe)
         os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR)
@@ -406,6 +424,12 @@ def scan(a) -> int:
         wrap = sandbox_wrap(target, tmp) if a.sandbox else None
         suite_cmd = suite_command(test, tmp_bin)
         rc, tail = run(suite_cmd, env, a.timeout, wrap)
+        if rc in (126, 127):
+            # A suite that cannot execute a command never measured the target: say which, so a
+            # missing sibling is not read as a red suite (task #774).
+            print(f"error: baseline suite could not execute a command (rc={rc}) — not a verdict "
+                  f"on the target: {tail}", file=sys.stderr)
+            return 1
         if rc != 0:
             print(f"error: baseline suite is not green (rc={rc}): {tail}", file=sys.stderr)
             return 1
@@ -577,6 +601,7 @@ def reproduce(a) -> int:
     with tempfile.TemporaryDirectory(prefix="pi-falsify-") as td:
         tmp_bin = Path(td) / "bin"
         tmp_bin.mkdir()
+        stage_bin(tmp_bin, target.name)
         exe = tmp_bin / target.name
         exe.write_text(mutated)
         os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR)
@@ -1535,6 +1560,7 @@ def run_relation(rel: dict, timeout: float) -> dict:
                 # 2026-11-25: the public snapshot has no agent/control).
                 return {"id": rid, "family": fam, "target": rel.get("target", ""),
                         "why": rel.get("why", ""), "verdict": "error",
+                        "cause": "unmeasurable:input",
                         "detail": (f"copy {c['name']}: {src} is not on this host — a relation "
                                    f"needs its own inputs; the spec shipped with this tool is its "
                                    f"author's harness set (memory/ and control/ trees), so a copy "
@@ -1556,7 +1582,7 @@ def run_relation(rel: dict, timeout: float) -> dict:
         for spec in rel.get("watch", []):
             p = Path(_expand(spec, td, copies))
             watch[str(p)] = p.read_bytes() if p.is_file() else b""
-        outs, cmds, err = {}, {}, None
+        outs, cmds, err, cause = {}, {}, None, ""
         for r in rel.get("runs", []):
             argv = [_expand(x, td, copies) for x in r["argv"]]
             cmds[r["name"]] = " ".join(argv)
@@ -1566,10 +1592,15 @@ def run_relation(rel: dict, timeout: float) -> dict:
             try:
                 pr = subprocess.run(argv, capture_output=True, text=True, env=env,
                                     timeout=r.get("timeout", timeout))
-            except (OSError, subprocess.TimeoutExpired) as e:
-                err = f"{r['name']}: {type(e).__name__}: {e}"
+            except subprocess.TimeoutExpired as e:
+                err, cause = f"{r['name']}: TimeoutExpired: {e}", "unmeasurable:timeout"
+                break
+            except OSError as e:
+                err, cause = f"{r['name']}: {type(e).__name__}: {e}", "unmeasurable:exec"
                 break
             if pr.returncode not in (r.get("ok") or [0]):
+                # 127 is the shell's "I never ran it", not the tool's answer: unmeasurable.
+                cause = "unmeasurable:exec" if pr.returncode == 127 else "tool:exit"
                 err = (f"{r['name']} exited {pr.returncode} (unexpected): "
                        f"{(pr.stderr or pr.stdout).strip().splitlines()[-1:] }")
                 break
@@ -1582,16 +1613,19 @@ def run_relation(rel: dict, timeout: float) -> dict:
                 try:
                     ok, why = _oracle(o, outs, watch, after)
                 except (KeyError, ValueError, TypeError) as e:
-                    verdict, detail = "error", f"oracle {o.get('kind')}: {type(e).__name__}: {e}"
+                    verdict, cause = "error", "unmeasurable:oracle"
+                    detail = f"oracle {o.get('kind')}: {type(e).__name__}: {e}"
                     break
                 if not ok:
-                    verdict = "violated"
+                    verdict, cause = "violated", "relation"
                     details.append(f"[{o.get('kind')}] {why}")
             else:
                 detail = "; ".join(details)
+        if verdict == "error" and not cause:
+            cause = "unmeasurable:spec"
         return {"id": rid, "family": fam, "target": rel.get("target", ""),
-                "why": rel.get("why", ""), "verdict": verdict, "detail": detail,
-                "commands": cmds}
+                "why": rel.get("why", ""), "verdict": verdict, "cause": cause,
+                "detail": detail, "commands": cmds}
 
 
 def relations(a) -> int:
@@ -1626,19 +1660,22 @@ def relations(a) -> int:
             mark = {"holds": "ok  ", "violated": "VIOLATED", "error": "ERROR"}[r["verdict"]]
             print(f"{mark} {r['id']:<28} {r['family']:<15} {r['target']}")
             if r["verdict"] != "holds":
-                print(f"        {r['detail']}")
+                print(f"        [{r['cause']}] {r['detail']}")
                 for name, cmd in r["commands"].items():
                     print(f"        {name}: {cmd}")
         held = len(rows) - len(bad)
+        unmeasured = sum(1 for r in rows if r["cause"].startswith("unmeasurable"))
+        broke = sum(1 for r in rows if r["cause"] == "tool:exit")
         print(f"\n{len(rows)} relation(s), {held} held, "
               f"{sum(1 for r in rows if r['verdict'] == 'violated')} violated, "
-              f"{sum(1 for r in rows if r['verdict'] == 'error')} error  spec {digest}")
+              f"{sum(1 for r in rows if r['verdict'] == 'error')} error "
+              f"({unmeasured} unmeasurable, {broke} tool)  spec {digest}")
     if not a.no_record:
         RELATIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
         with RELATIONS_LOG.open("a") as fh:
             fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                  "spec_sha256": digest, "version": RELATIONS_VERSION,
-                                 "rows": [{k: r[k] for k in ("id", "verdict", "detail")}
+                                 "rows": [{k: r[k] for k in ("id", "verdict", "cause", "detail")}
                                           for r in rows]}) + "\n")
     return 0 if all(r["verdict"] == "holds" for r in rows) else 1
 

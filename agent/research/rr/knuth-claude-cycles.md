@@ -23,18 +23,19 @@ method: Knuth's claude-cycles.pdf, HN 47557166, the Lean formalization repo, arX
 - bin/pi-senate and bin/pi-percolate — remove — evidence `arxiv:2605.09489` — no change is implied; recorded so a reader knows the neighbourhood was walked and rejected.
 
 ## Loops
-- loop: explore-checkpoint — metric: checkpoints written per exploration round in a long dispatch — falsifier: a resumed run repeats an experiment already logged — guard: bin/pi-research check — probe: bin/pi-research check — cadence: none, per-dispatch
-- loop: verifier-spec — metric: share of verdicts that quote the acceptance line — falsifier: a verifier pass with no quoted criterion — guard: pi-delegate verdict — probe: none — a verdict's quoted criterion is read in the log, no command states it — cadence: weekly review
+- loop: explore-checkpoint — metric: plan lines gained per exploration dispatch (`plan`/`checkpoints` in the ledger row) — falsifier: a resumed run adds no line yet still returns `completed` — guard: pi-delegate run --plan — probe: sh tests/pi-delegate.sh — cadence: none, per-dispatch
+- loop: verifier-spec — metric: share of verifier passes that quote the acceptance line (`pi-delegate report` prints `verifier-spec: N/M`) — falsifier: a verifier pass with no quoted criterion — guard: pi-delegate verdict --criterion — probe: pi-delegate report — cadence: weekly review
 
 ## Debate
 - FOR: two artefacts out of three in the episode are verification, so our money is better spent on the check than on the search / AGAINST: the search was one hour of a frontier model and 31 anneals, so the case rests on a single unreplicated run
 - decision: keep — because the Lean Comparator gives an independent artefact, so the claim does not rest on the transcript
 
 ## Test
-- red: a dispatch resumes with no plan.md and repeats a logged experiment — green: bin/pi-research check --done — output: exit 0, all seven sections present with an id on every claim
+- red: `pi-delegate run --agent scout --task "Explore ..."` has no plan, or a resumed dispatch gains no plan line and still returns `completed` — green: `sh tests/pi-delegate.sh` — output: `ok an exploration dispatch without --plan is refused`, `ok a resumed run that adds no plan line is refused`, `ok a verifier pass must quote the acceptance line`, `all checks passed`
 - tester: tester — technique: state
 
 ## Implementation
-- path: skills/research-to-ship/SKILL.md — check: bin/pi-research check --done — status: done, step 1 and step 4 name the checkpoint and the spec audit
+- path: bin/pi-delegate — check: sh tests/pi-delegate.sh — status: done, an exploration dispatch needs `--plan` and a run that gains no plan line is `failed`; a verifier `pass` needs `--criterion` quoting the ACCEPTANCE line; `report` prints the quoted share
+- path: skills/delegate/SKILL.md, delegation/policy.md, skills/research-to-ship/SKILL.md — check: bin/pi-docs-drift — status: done, step 1 names the per-step checkpoint and step 6/4 the spec audit
 - path: research/rr/knuth-claude-cycles.md — check: bin/pi-research check --done — status: done
-- task #265 — require plan.md checkpoints after each exploration step and audit the spec, not the transcript — status: open
+- task #265 — require plan.md checkpoints after each exploration step and audit the spec, not the transcript — status: done

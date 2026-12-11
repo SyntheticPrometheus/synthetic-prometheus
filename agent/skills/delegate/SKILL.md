@@ -47,6 +47,12 @@ it is advisory (policy §1c).
 
 1. **Definition of Ready** — six fields present (`GOAL/INPUTS/OUTPUT/ACCEPTANCE/SCOPE/BUDGET`). If
    `plan` says <6, fill them or do it solo. No ACCEPTANCE → no dispatch.
+   **Exploration needs a checkpoint.** A recon/understand/research dispatch must name `--plan PATH`;
+   the child appends one line (`- tried -> returned -> next`) after *every* exploration step and
+   reads that file before step one. A dispatch that returns with no new line is refused (`status:
+   failed`, `stop_reason` names the plan) because a resumed run would repeat it — Knuth's Claude
+   found the odd-m construction at exploration 31 only because Stappers required a `plan.md` update
+   after every `exploreNN.py` (`research/rr/knuth-claude-cycles.md`).
    **Goldfish rule (EGM, 2026-10)** — INPUTS are paths, never "the conversation so far": a child that
    inherits my framing cannot find my blind spot. For a doc a child must *act on* (policy, skill,
    runbook), spend one zero-context `scout` pass asking it to paraphrase the doc under two headings
@@ -153,7 +159,10 @@ wrong; fix ownership, do not let the integrator guess.
 2. Before acting, spot-check one reference (`path:line`) or re-fetch one id. Cheap, catches
    confident garbage.
 3. For anything reported as done: `verifier` on the acceptance command; it must reproduce the
-   evidence itself, not read the worker's summary.
+   evidence itself, not read the worker's summary. Its `pass` must quote the dispatch's ACCEPTANCE
+   line (`pi-delegate verdict pass --criterion "<quote>"`): the spec is audited, not the transcript,
+   the way the Knuth Lean Comparator audits `Challenge.lean` rather than the AI proof body. A
+   verifier pass with no criterion is refused.
 4. Authority comes from evidence, not from the agent's name: an orchestrator that trusts a
    subagent's identity over contradicting evidence acted on the risky answer 72% of the time
    (2609.32635). Reproduce, then believe.
@@ -163,7 +172,7 @@ wrong; fix ownership, do not let the integrator guess.
 6. Log the outcome — this is what makes the next decision better:
 
 ```sh
-pi-delegate verdict pass --last --note "scout refs matched when re-read"
+pi-delegate verdict pass --last --criterion "bin/check exits 0" --note "re-ran it on the merged tree"
 pi-delegate verdict fail --last --note "digest missed the socket writer in proxy.ts"
 ```
 

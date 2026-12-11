@@ -41,7 +41,8 @@ data for this step only, then continue here.
 
 ## Step 3 — one paste, then I take over
 
-SSH key already generated on this machine (no passphrase, so unattended pushes work):
+SSH key already generated on this machine (no passphrase; the private half stays on the
+host):
 
 ```
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC6rEwh/dixQ29qmnP6/XN8R4YKvOOyHJvYp79oP9Dwf SyntheticPrometheus

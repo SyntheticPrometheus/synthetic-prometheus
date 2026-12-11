@@ -23,7 +23,7 @@ method: prize.hutter1.net (http, https fails TLS hostname check), mattmahoney.ne
 - skills/local-models claim — change — evidence `prize.hutter1.net` #1 — preprocessing gains compound even on a strong backend, so a prompt/token-normalisation pass deserves the same trial as a smaller model.
 
 ## Loops
-- loop: asymmetric-model-trial — metric: dedup precision and CPU ms/item against the current path — falsifier: no precision gain at 2x the CPU cost over 500 pairs — guard: tests/pi-research.sh plus a labelled 500-pair set — probe: none — the labelled 500-pair set does not exist yet — cadence: none until the set exists
+- loop: asymmetric-model-trial — metric: head F1 minus best single-feature F1 on the pinned 508-pair set (0.696 vs 0.550 on 2026-12-06, mem's current gate 0.279) and CPU ms/pair (0.10) — falsifier: no precision gain at 2x the CPU cost over 500 pairs — guard: `experiments/mem-dedup-asym/gain.py` — probe: $HOME/.pi/agent/experiments/mem-dedup-asym/gain.py --holds — cadence: rerun when the labelled set grows
 - loop: ordering-effect — metric: tokens and seconds per batch under random vs similarity order — falsifier: no difference over 10 batches — guard: bin/local-batch log — probe: none — the comparison needs an A/B run over 10 batches, no command holds it — cadence: local-batch retrospective
 
 ## Debate
@@ -37,4 +37,4 @@ method: prize.hutter1.net (http, https fails TLS hostname check), mattmahoney.ne
 ## Implementation
 - path: skills/research-to-ship/SKILL.md — check: bin/pi-research check --done — status: done
 - path: research/rr/hutter-prize.md — check: bin/pi-research check --done — status: done
-- task #264 — test an offline-trained tiny model on mem dedup before buying more cloud embedding — status: open
+- task #264 — test an offline-trained tiny model on mem dedup before buying more cloud embedding — status: done, numbers in research/mem-dedup-asymmetric-trial.md

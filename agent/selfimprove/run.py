@@ -4,10 +4,17 @@
   run.py --arm arms/base.md [--tasks accounting-sum,hash-blob] [--reps 3] [--tag smoke]
          [--timeout 240] [--dry]
 
-Each task gets a fresh directory under runs/<stamp>/<arm>/<task>-r<N>/, seeded with the suite's
+Each task gets a fresh directory under runs/<stamp>-<arm>/<task>-r<N>/, seeded with the suite's
 files, then `pi --print` runs the prompt there with the arm appended to the system prompt and
 every other harness layer disabled (no extensions, skills, context files, templates, MCP), so the
-arm is the only variable. The verifier command then decides pass/fail.
+arm is the only variable. The verifier command then decides pass/fail. The `<stamp>-<arm>`
+directory is claimed with mkdir, so two concurrent invocations never share a result.json.
+
+The arm itself runs inside `bin/pi-sandbox` (task #413): no host filesystem, no host network, and
+the provider key is injected by the host-side proxy instead of being mounted. The sealed answers
+of a confirmation family live under `confirm/<sha>/sealed/`, which is not mounted at all, so an
+absolute read is a missing path inside the arm. `--no-sandbox` is the escape hatch for a local
+model (which has no gateway); `run.py --selftest-sandbox` proves the read fails.
 """
 import argparse
 import hashlib
@@ -34,6 +41,13 @@ SUBAGENT_EXT = AGENT_DIR / "extensions" / "subagent" / "index.ts"
 # and is read, never copied: a flag added inline would otherwise escape the contract hash.
 AGENT_FLAGS = ["--no-session", "-ne", "-ns", "-nc", "-np", "--no-mcp"]
 DEFAULT_TOOLS = "read,bash,edit,write"
+# The wall the arm runs in. Provider gateway is the same one bin/pi-delegate --sandbox uses: the
+# sandbox's baseUrl is the in-wall relay, the proxy adds the Authorization header host-side, so no
+# API key exists inside the arm. The provider is read from settings.json, never assumed.
+SANDBOX_PROVIDERS = {
+    "openrouter": ("openrouter.ai", 443, "/api/v1", "OPENROUTER_API_KEY"),
+}
+SANDBOX_BIN = HERE.parent / "bin" / "pi-sandbox"
 
 
 def suite_sha(root=None, suite_path=None):
@@ -119,6 +133,66 @@ def run_policy(path=None):
             "cost_per_task_usd": pol.get("max_cost_per_task_usd")}
 
 
+def sandbox_credential(agent_dir=None):
+    """Resolve provider + endpoint + the host-side key. The key is returned to this process, which
+    runs the proxy; it is never written into the sandbox or its environment."""
+    agent_dir = Path(agent_dir) if agent_dir else AGENT_DIR
+    try:
+        settings = json.loads((agent_dir / "settings.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        settings = {}
+    provider = settings.get("defaultProvider") or "openrouter"
+    if provider not in SANDBOX_PROVIDERS:
+        raise SystemExit(f"REFUSE: no sandbox credential gateway for provider {provider!r} "
+                         f"(known: {', '.join(sorted(SANDBOX_PROVIDERS))}); use --no-sandbox")
+    host, port, base, envvar = SANDBOX_PROVIDERS[provider]
+    try:
+        entry = json.loads((agent_dir / "auth.json").read_text()).get(provider) or {}
+    except (OSError, json.JSONDecodeError):
+        entry = {}
+    key = entry.get("key")
+    if not key:
+        raise SystemExit(f"REFUSE: the sandbox gateway needs a static API key for {provider!r} in "
+                         f"{agent_dir / 'auth.json'}; an OAuth entry cannot be injected")
+    return {"provider": provider, "host": host, "port": port, "base": base,
+            "envvar": envvar, "key": key,
+            "default_model": settings.get("defaultModel")}
+
+
+def pi_install():
+    return Path(shutil.which(PI) or PI).resolve().parent.parent / "install"
+
+
+def pi_inner(argv):
+    """argv[0] is the pi launcher; run the managed release with node directly, because the wall
+    has no /root and the launcher's symlink chain is host-only."""
+    install = pi_install()
+    version = (install / "current-version").read_text().strip()
+    return ["/usr/bin/node",
+            str(install / "releases" / version / "node_modules" / ".bin" / "pi")] + list(argv[1:])
+
+
+def sandbox_argv(inner, workdir, conf, timeout, cred, extra_ro=()):
+    """The pi-sandbox invocation for an arbitrary inner argv (the selftest uses `sh`).
+    `conf` is a writable, credential-free agent dir; the key reaches the provider only through the
+    host proxy's injected Authorization header. `extra_ro` carries a delegation arm's extension and
+    roster, never the agent root (which holds auth.json)."""
+    (conf / "settings.json").write_text(json.dumps({
+        "defaultProvider": cred["provider"],
+        "defaultModel": cred["default_model"]}))
+    (conf / "models.json").write_text(json.dumps({"providers": {cred["provider"]: {
+        "baseUrl": f"http://127.0.0.1:3128{cred['base']}"}}}))
+    endpoint = f"{cred['host']}:{cred['port']}"
+    ro = [str(pi_install())] + [str(p) for p in extra_ro]
+    return [str(SANDBOX_BIN), "--workdir", str(workdir), "--rw", str(workdir),
+            "--net", "proxy", "--upstream", endpoint, "--inject-auth", endpoint,
+            *sum((["--ro", p] for p in ro), []),
+            "--rw", str(conf),
+            "--setenv", f"PI_CODING_AGENT_DIR={conf}",
+            "--setenv", f"{cred['envvar']}=pi-sandbox-injected",
+            "--mem", "0", "--timeout", str(timeout), "--"] + list(inner)
+
+
 def _kill_group(proc):
     """Kill the child AND every descendant. subprocess.run(timeout=) kills only the pid it started:
     pi's bash-tool grandchildren and the verifier's children kept running after the run was recorded
@@ -130,6 +204,31 @@ def _kill_group(proc):
             proc.kill()
         except Exception:
             pass
+
+
+def allocate_outdir(name, now=None, runs_dir=None, reserve=True):
+    """Claim a run directory nobody else can share. The stamp is the directory name to the
+    second, so two invocations of the same arm started in the same second used to write the same
+    result.json and the last writer won (task #767: 22 shards all pointed at one 13:23:02 dir).
+    mkdir without exist_ok is the atomic claim; a taken second is skipped forward until one is
+    free, so the stamp stays `YYYYmmddTHHMMSS` and confirm.py's provenance regex still reads it.
+
+    Returns (stamp, outdir). reserve=False only probes a free name (--dry writes nothing)."""
+    root = Path(runs_dir) if runs_dir else RUNS
+    root.mkdir(parents=True, exist_ok=True)
+    t = time.time() if now is None else float(now)
+    for _ in range(3660):
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.localtime(t))
+        outdir = root / (f"{stamp}-{name}" if name else stamp)
+        try:
+            if reserve:
+                outdir.mkdir(exist_ok=False)
+            elif outdir.exists():
+                raise FileExistsError(outdir)
+            return stamp, outdir
+        except FileExistsError:
+            t += 1
+    raise SystemExit(f"REFUSE: no free run directory under {root} in the next hour")
 
 
 def run_bounded(cmd, cwd=None, env=None, timeout=None):
@@ -179,7 +278,8 @@ def check_commitment(task, entry):
 
 
 def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False, model=None,
-             mem_guard_mb=1200, mem_cap_mb=2500, verify_timeout=60, cost_limit=None, answers=None):
+             mem_guard_mb=1200, mem_cap_mb=2500, verify_timeout=60, cost_limit=None, answers=None,
+             sandbox=False):
     workdir.mkdir(parents=True, exist_ok=True)
     task = fixtures.task(task)          # expand large generated inputs, judge files, verifier
     for name, content in task.get("files", {}).items():
@@ -199,6 +299,14 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
     # An interactive task carries a judge-owned oracle program. It is written OUTSIDE the workdir,
     # so the arm can neither read nor edit it between turns; {oracle} in the probe/verify commands
     # is replaced with its path. Without an oracle this is exactly the single-turn runner.
+    # The wall: a credential-free agent dir and a host-side key. The sealed answers are not
+    # mounted at all, so a same-uid arm has no path to them (task #413).
+    sandbox_conf, sandbox_cred, sandbox_env = None, None, {}
+    if sandbox:
+        sandbox_cred = sandbox_credential()
+        sandbox_conf = Path(tempfile.mkdtemp(prefix="selfimprove-sandbox-"))
+        os.chmod(sandbox_conf, 0o700)
+        sandbox_env = {"PI_SANDBOX_INJECT_TOKEN": sandbox_cred["key"]}
     oracle = task.get("oracle")
     oracle_dir = Path(tempfile.mkdtemp(prefix="oracle-")) if oracle else None
     if oracle:
@@ -259,14 +367,20 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
 
     def arm_call(prompt):
         cmd = list(base_cmd) + [prompt]
+        call_env = env
         # memory guard: a global OOM on this 7.8 GB box killed the X session once (2026-11-14).
         # Refuse to start a run that cannot fit, and cap the child's cgroup when systemd-run exists.
         if mem_available_mb() < mem_guard_mb:
             return None, f"only {mem_available_mb()} MB available (guard {mem_guard_mb} MB)"
+        if sandbox_cred is not None:
+            extra_ro = [SUBAGENT_EXT.parent, AGENT_DIR / "agents"] if subagent else []
+            cmd = sandbox_argv(pi_inner(cmd), workdir, sandbox_conf, timeout, sandbox_cred,
+                               extra_ro)
+            call_env = {**env, **sandbox_env}
         if shutil.which("systemd-run"):
             cmd = ["systemd-run", "--user", "--scope", "--quiet",
                    "-p", f"MemoryMax={mem_cap_mb}M", "-p", "MemorySwapMax=1G", "--"] + cmd
-        out, err, rc, timed_out = run_bounded(cmd, cwd=workdir, env=env, timeout=timeout)
+        out, err, rc, timed_out = run_bounded(cmd, cwd=workdir, env=call_env, timeout=timeout)
         if usage_mode:
             text, use, ident = parse_json_stream(out)
         else:
@@ -317,6 +431,8 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
     if last.get("skipped"):             # the arm never ran; the verifier says nothing about it
         if oracle_dir:
             shutil.rmtree(oracle_dir, ignore_errors=True)
+        if sandbox_conf:
+            shutil.rmtree(sandbox_conf, ignore_errors=True)
         return {"id": task["id"], "pass": False, "verify_rc": -1, "writer": writer_state,
                 "verify_err": f"skipped: {last['skipped']}", "agent_rc": -1,
                 "wall_s": 0.0, "reply": "", "usage": {}, "files": [],
@@ -343,6 +459,8 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
     timed_out = timed_out or rc == 124   # pi's own wall guard exits 124 too
     if oracle_dir:
         shutil.rmtree(oracle_dir, ignore_errors=True)
+    if sandbox_conf:
+        shutil.rmtree(sandbox_conf, ignore_errors=True)
     cost = float((tusage or {}).get("cost") or 0.0)
     if writer_state.get("timed_out"):
         vto = True                 # a hung shipper invalidates the judged state, not the arm
@@ -360,6 +478,7 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
         "model_ident": tident,
         "turns": turns,
         "interactive": bool(oracle),
+        "sandbox": bool(sandbox),
         "timed_out": timed_out,
         "verify_timed_out": vto,
         "cost_usd": round(cost, 6),
@@ -372,9 +491,59 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
     }
 
 
+def sandbox_selftest():
+    """Prove the wall, not the claim: the host reads the sealed answers and the identical absolute
+    path inside the arm's sandbox is a missing path, while the task workdir is still readable. It
+    uses the newest real confirmation family (a same-uid read that must stop working) and falls
+    back to a 0600 fixture when no family exists yet."""
+    cred = sandbox_credential()
+    families = sorted((HERE / "confirm").glob("*/sealed/answers.json"))
+    tmp = None
+    if families:
+        target = families[-1].resolve()
+    else:
+        tmp = Path(tempfile.mkdtemp(prefix="selfimprove-sealed-"))
+        (tmp / "sealed").mkdir(mode=0o700)
+        target = tmp / "sealed" / "answers.json"
+        target.write_text('{"fixture": true}')
+        target.chmod(0o600)
+    work = Path(tempfile.mkdtemp(prefix="selfimprove-sbx-"))
+    (work / "visible.txt").write_text("workdir-ok")
+    conf = Path(tempfile.mkdtemp(prefix="selfimprove-sbx-conf-"))
+    os.chmod(conf, 0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PI_")}
+    env["PI_SANDBOX_INJECT_TOKEN"] = cred["key"]
+    cases = [
+        ("the arm's pi runs inside this wall", pi_inner([PI, "--version"]), True),
+        ("workdir is mounted and readable", ["cat", "visible.txt"], True),
+        (f"absolute read of {target} fails", ["cat", str(target)], False),
+        ("the selfimprove tree is not mounted", ["test", "-e", str(HERE)], False),
+        ("the host auth.json is not in the wall", ["test", "-e", str(AGENT_DIR / "auth.json")], False),
+    ]
+    bad = 0
+    host_reads = os.access(target, os.R_OK)
+    print(f"{'PASS' if host_reads else 'FAIL'} the host can read the sealed answers ({target})")
+    bad += 0 if host_reads else 1
+    try:
+        for name, inner, want_ok in cases:
+            p = subprocess.run(sandbox_argv(inner, work, conf, 30, cred), cwd=work, env=env,
+                               capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            ok = (p.returncode == 0) == want_ok
+            bad += 0 if ok else 1
+            detail = "" if ok else f"  [rc={p.returncode} {(p.stdout + p.stderr).strip()[:120]}]"
+            print(f"{'PASS' if ok else 'FAIL'} {name}{detail}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(conf, ignore_errors=True)
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print(f"pi-selfimprove sandbox selftest: {len(cases) + 1 - bad}/{len(cases) + 1} held")
+    return 1 if bad else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", required=True)
+    ap.add_argument("--arm", default="")
     ap.add_argument("--tasks", default="")
     ap.add_argument("--suite", default="",
                     help="suite JSON to score (default suite/suite.json); a confirmation family "
@@ -401,7 +570,22 @@ def main():
                     help="model pattern passed to pi (e.g. local/qwen2.5-1.5b-instruct-q4_k_m) "
                          "— a loopback model makes a run cost $0; default = pi's own default")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--sandbox", action="store_true", default=True,
+                    help="run the arm inside bin/pi-sandbox (default); the sealed answers are not "
+                         "mounted and the provider key stays host-side")
+    ap.add_argument("--no-sandbox", dest="sandbox", action="store_false",
+                    help="run the arm on the host (only for a local model, which has no gateway)")
+    ap.add_argument("--selftest-sandbox", action="store_true",
+                    help="prove a sealed answers file cannot be read inside the arm's wall")
     a = ap.parse_args()
+    if a.selftest_sandbox:
+        return sandbox_selftest()
+    if not a.arm:
+        ap.error("--arm is required")
+    if a.sandbox and (a.model or "").startswith("local/"):
+        print("run: --model local/* has no credential gateway; running without the sandbox",
+              file=sys.stderr)
+        a.sandbox = False
     # The declared resource contract lives in policy.json; the runner used to hardcode it.
     pol = run_policy()
     if a.timeout is None:
@@ -417,9 +601,8 @@ def main():
     ids = [t for t in a.tasks.split(",") if t]
     tasks = [t for t in suite["tasks"] if not ids or t["id"] in ids]
     suite_sha_start = suite_sha(suite_path=suite_path) if a.suite else suite_sha()
-    stamp = time.strftime("%Y%m%dT%H%M%S")
     arm_name = arm.stem
-    outdir = RUNS / f"{stamp}-{arm_name}"
+    stamp, outdir = allocate_outdir(arm_name, reserve=not a.dry)
     if a.dry:
         print(json.dumps({"arm": str(arm), "tasks": [t["id"] for t in tasks],
                           "reps": a.reps, "outdir": str(outdir)}, indent=1))
@@ -432,7 +615,7 @@ def main():
                          subagent=a.subagent, usage_mode=a.usage, model=a.model or None,
                          mem_guard_mb=mem_guard_mb, mem_cap_mb=mem_cap_mb,
                          verify_timeout=verify_timeout, cost_limit=cost_limit,
-                         answers=answers)
+                         answers=answers, sandbox=a.sandbox)
             r["rep"] = rep + 1
             print(f"{arm_name:16s} {t['id']:16s} r{rep+1} {'PASS' if r['pass'] else 'FAIL'} "
                   f"{r['wall_s']:6.1f}s", flush=True)
@@ -466,6 +649,7 @@ def main():
         "parent": a.parent or None,
         "harness_rev": git_rev(HERE.parent),
         "suite_path": str(suite_path),
+        "sandbox": a.sandbox,
         "variant_seed": a.variant_seed or None,
         "confirm_sha": a.confirm_sha or None,
         "suite_sha": suite_sha_start,
@@ -486,7 +670,6 @@ def main():
                           "cost_note": "post-run acceptance limit, not a spending cap"},
         "results": results,
     }
-    outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "result.json").write_text(json.dumps(record, indent=1))
     with LEDGER.open("a") as fh:
         fh.write(json.dumps({k: record[k] for k in
@@ -497,6 +680,9 @@ def main():
                               "budget_exceeded", "cost_over_limit")}) + "\n")
     print(f"\n{arm_name}: {passed}/{len(results)} pass, {record['wall_s']}s, "
           f"tokens {record['tokens_in']}→{record['tokens_out']}, ${record['cost_usd']:.4f} → {outdir}")
+    # For a wrapper: prose is for a reader, this line is for a script. On 2026-12-11 a wrapper
+    # grepped the prose line above and handed a progress line to gate.py as --dev-base.
+    print(f"OUTDIR {outdir}", flush=True)
 
 
 if __name__ == "__main__":

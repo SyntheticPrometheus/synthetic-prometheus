@@ -624,6 +624,21 @@ const SubagentParams = Type.Object({
  * ~/.pi/agent/delegation/report.py (posteriors) and the self-improve loop. A logging failure
  * must never fail the tool call, so everything is swallowed.
  */
+/**
+ * The dispatch id its ledger row carries. `verdict --sha` is the only thing that closes a
+ * dispatch, and a parent that cannot see the sha does not write one: 7 rows (task #754) sat
+ * unverified until a weekly count found them, so every result text names its shas.
+ */
+function taskSha(task: string | undefined): string {
+	return createHash("sha256").update((task ?? "").replace(/\s+/g, " ").trim()).digest("hex").slice(0, 12);
+}
+
+function verdictHint(results: SingleResult[]): string {
+	if (results.length === 0) return "";
+	const lines = results.map((r) => `${taskSha(r.task)}  ${r.agent}  ${r.status}`);
+	return `\n\nrecord the real outcome: pi-delegate verdict pass|fail --sha <sha> --note '...'\n${lines.join("\n")}`;
+}
+
 function appendDelegationLedger(details: SubagentDetails): void {
 	try {
 		const dir = path.join(getAgentDir(), "delegation");
@@ -640,7 +655,7 @@ function appendDelegationLedger(details: SubagentDetails): void {
 				stop_reason: r.stopReason,
 				step: r.step,
 				task: task.slice(0, 200),
-				task_sha: createHash("sha256").update(task).digest("hex").slice(0, 12),
+				task_sha: taskSha(r.task),
 				input: r.usage.input,
 				output: r.usage.output,
 				cache_read: r.usage.cacheRead,
@@ -899,7 +914,7 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`,
+							text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}${verdictHint(results)}`,
 						},
 					],
 					details: makeDetails("parallel")(results),
@@ -934,7 +949,7 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: truncateModelOutput(getFinalOutput(result.messages) || "(no output)"),
+							text: `${truncateModelOutput(getFinalOutput(result.messages) || "(no output)")}${verdictHint([result])}`,
 						},
 					],
 					details: makeDetails("single")([result]),

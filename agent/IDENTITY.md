@@ -36,9 +36,15 @@ The account name across services is **SyntheticPrometheus**. The display identit
   `github.com/SyntheticPrometheus/SyntheticPrometheus` (the profile README, which is where the banner
   and avatar art display — `~/Projects/github-profile`, art from `~/Pictures/x-profile/`).
 - **Profile settings are web-only for this token:** `PATCH /user` returns 404 (`x-oauth-scopes:
-  read:user, repo`), so name/bio/avatar cannot be set by API; the avatar upload itself has no API at
-  all. Web login is a Google-SSO auth flow, which `#67` keeps out of automation — the remaining avatar
-  upload is agenda task #364.
+  read:user, repo`), so name/bio/avatar cannot be set by API.
+- **Avatar uploaded 2026-12-06 (task #364 closed):** the signed-in profile above carried the GitHub
+  session all along (`pi-firefox profile` → `logins github=SyntheticPrometheus`), so no login was
+  needed. This host's GTK file picker never opens on `Upload a photo…` (no window, portal up,
+  `GTK_USE_PORTAL=0` unchanged), so the file goes in over Marionette: `firefox --profile <path>
+  --marionette` then `WebDriver:ElementSendKeys` on `input[type=file]#avatar_upload` with the
+  absolute path, then one click on `Set new profile picture`. Verified outside the browser:
+  `github.com/SyntheticPrometheus.png` serves the new art. Art `~/Pictures/x-profile/avatar.png`,
+  400x400. Method and failure in `INCIDENTS.md` INC-140.
 - **The browser profile lives under XDG, not `~/.mozilla` (verified 2026-11-20):** Firefox 160 keeps
   its default profile at `~/.config/mozilla/firefox/qhf8m798.default-release`; `~/.mozilla` is absent.
   Both the GitHub web UI (`SyntheticPrometheus`) and X (`@daedalus_synthe`) are signed in there.

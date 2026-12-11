@@ -6,12 +6,13 @@ Nothing is written to a plaintext file, a repo, a shell history or a chat log.
 ## Store
 
 - `pass` + a dedicated GPG key `<gpg-key-fingerprint>`
-  (`SyntheticPrometheus <prometheussynthetic@gmail.com>`), no passphrase so unattended runs work.
+  (`SyntheticPrometheus <prometheussynthetic@gmail.com>`), with no passphrase
+  (the threat model below says what that does and does not cover).
 - `~/.password-store` is `700`, every entry `600`, and the store is a git repo (encrypted history).
 - Threat model, stated plainly: this protects against casual reads, accidental commits, repo leaks
   and backups of the wrong directory. It does **not** protect against root, a full disk image, or
-  someone with your login session. A passphrase-protected key would, at the cost of every unattended
-  run needing a human.
+  someone with your login session. A passphrase-protected key would trade that exposure for a human
+  present at every operation that reads a secret.
 
 ## Commands
 

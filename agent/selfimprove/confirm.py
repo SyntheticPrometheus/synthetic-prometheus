@@ -213,8 +213,9 @@ def cmd_build(a):
     out.mkdir(parents=True)
     (out / "suite.json").write_text(body)
     # Commit-then-reveal: the public index has the inputs and a commitment, not the answers. The
-    # sealed store is 0600 in a 0700 directory and is never named to the runner as a cwd; the real
-    # guarantee is temporal + the commitment, because same-uid isolation is agenda #267.
+    # sealed store is 0600 in a 0700 directory, is never named to the runner as a cwd, and since
+    # task #413 the arm runs in bin/pi-sandbox, which does not mount this tree at all; the
+    # commitment still catches a post-hoc answer edit, which no wall can.
     sealed_dir = out / "sealed"
     sealed_dir.mkdir(mode=0o700)
     sealed_path = sealed_dir / "answers.json"
@@ -390,6 +391,18 @@ def cmd_decide(a):
     for tid, commit in (man.get("answer_commits") or {}).items():
         if answers_commit(sealed.get(tid)) != commit:
             print(f"VOID: sealed answer for {tid} does not match its frozen commitment")
+            return 1
+    # A path that is not a result file is a usage error, never a floor verdict: on 2026-12-11 a
+    # shell typo handed gate.py a progress line, its traceback read as HOLD, and a REJECT was
+    # reported as an inconclusive pair.
+    for flag, p in (("--dev-base", a.dev_base), ("--dev-cand", a.dev_cand)):
+        if not Path(p).is_file():
+            print(f"REFUSE: {flag} {p!r} is not a file — name a run's result.json")
+            return 1
+        try:
+            load_json(Path(p))
+        except (OSError, ValueError) as e:
+            print(f"REFUSE: {flag} {p!r} is not a readable result file: {e}")
             return 1
     floor = subprocess.run([sys.executable, str(GATE), a.dev_base, a.dev_cand],
                            capture_output=True, text=True)

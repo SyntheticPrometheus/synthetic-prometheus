@@ -1,0 +1,137 @@
+{
+ "stamp": "20260101T120000",
+ "policy_sha": "7bb2609ee50ce34e4d039a9dee31f2af89d773ab3de14c76536b319148cd8c62",
+ "tag": "example",
+ "model": "demo/writer-model",
+ "model_provider": "demo",
+ "model_resolved": "writer-model",
+ "model_response": null,
+ "model_identities": [
+  "demo/writer-model"
+ ],
+ "arm": "cand-verify",
+ "arm_path": "selfimprove/arms/cand-verify.md",
+ "arm_sha": "21161d39c78ccc962ed97a3b8b9000ba2f2722d6c48a00d4aeecb7ab1a0b32fc",
+ "parent": "base",
+ "harness_rev": "0000000",
+ "suite_path": "selfimprove/suite/suite.json",
+ "variant_seed": null,
+ "confirm_sha": null,
+ "suite_sha": "91e7ea449f4213e616b2937d51de3367b87ae7c017afc6a99bb31b0fc7c786cf",
+ "suite_sha_at_end": "91e7ea449f4213e616b2937d51de3367b87ae7c017afc6a99bb31b0fc7c786cf",
+ "reps": 3,
+ "n": 9,
+ "passed": 9,
+ "pass_rate": 1.0,
+ "wall_s": 101.2,
+ "tokens_in": 3000,
+ "tokens_out": 2210,
+ "cost_usd": 0.0,
+ "budget_exceeded": [],
+ "cost_over_limit": [],
+ "budget_limits": {
+  "wall_per_task_s": 240,
+  "verifier_s": 60,
+  "memory_guard_mb": 1200,
+  "cost_per_task_usd": 0.02
+ },
+ "results": [
+  {
+   "id": "demo-sum",
+   "rep": 1,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  },
+  {
+   "id": "demo-sum",
+   "rep": 2,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  },
+  {
+   "id": "demo-sum",
+   "rep": 3,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  },
+  {
+   "id": "demo-verify",
+   "rep": 1,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  },
+  {
+   "id": "demo-verify",
+   "rep": 2,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  },
+  {
+   "id": "demo-verify",
+   "rep": 3,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  },
+  {
+   "id": "demo-report",
+   "rep": 1,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  },
+  {
+   "id": "demo-report",
+   "rep": 2,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  },
+  {
+   "id": "demo-report",
+   "rep": 3,
+   "pass": true,
+   "verify_rc": 0,
+   "wall_s": 11.2
+  }
+ ],
+ "by_task": {
+  "demo-sum": [
+   1,
+   1,
+   1
+  ],
+  "demo-verify": [
+   1,
+   1,
+   1
+  ],
+  "demo-report": [
+   1,
+   1,
+   1
+  ]
+ },
+ "rep_ids": {
+  "demo-sum": [
+   1,
+   2,
+   3
+  ],
+  "demo-verify": [
+   1,
+   2,
+   3
+  ],
+  "demo-report": [
+   1,
+   2,
+   3
+  ]
+ }
+}

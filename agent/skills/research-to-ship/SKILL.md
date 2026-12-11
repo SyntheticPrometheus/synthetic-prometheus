@@ -47,6 +47,10 @@ is a failure that looks like work.
 - **Testers in round 1.** `redteam` (external claims: is the source real, current, withdrawn,
   cherry-picked?) and `tester` (`technique: oracle` — can the claimed number be reproduced with a
   20-line calculation?). A claim neither can reach goes in `GAPS` and is not cited as fact.
+- **Checkpoint long exploration.** A recon/understand/research dispatch names `--plan PATH`
+  (`pi-delegate run`); the child reads it first and appends one line per exploration step. A run
+  that gains no line is refused as `failed`: a resumed run would repeat it (Knuth found odd m at
+  exploration 31 because every `exploreNN.py` forced a `plan.md` update).
 
 ## Step 2 — systems impact
 
@@ -92,7 +96,10 @@ determinism.
 
 1. `pi-tool new NAME` when the procedure is mechanical; pin it with `tests/NAME.sh`; `pi-tool
    check NAME` (runs twice, diffs).
-2. `pi-claim reserve <paths>`; smallest change; match style; no drive-by refactors.
+2. `pi-claim reserve <paths>`; smallest change; match style; no drive-by refactors. A verifier's
+   `pass` quotes the dispatch's ACCEPTANCE line with `pi-delegate verdict pass --criterion "..."` —
+   the spec is audited, not the transcript (the Knuth Lean Comparator audits `Challenge.lean`, not
+   the AI proof body).
 3. Tests first where the failure is nameable: red (the gate fails today) → green (it passes) →
    the exact output quoted into the digest.
 4. `bin/pi-preflight` (blocking) and `bin/pi-agenda next` — a change that leaves the agenda behind

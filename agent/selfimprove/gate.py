@@ -76,7 +76,16 @@ def main():
     ap.add_argument("--cost-win-frac", type=float, default=None,
                     help="accept an equal-pass candidate that cuts output tokens by at least this "
                          "fraction; default comes from policy.json gate.cost_win_frac, 0 = off")
+    ap.add_argument("--engine", choices=("python", "rust"), default="python",
+                    help="decision engine; rust is the typed pure gate and is used only after "
+                         "selfimprove/rust/diff.py documents equivalence on the recorded fixtures")
+    ap.add_argument("--rust-bin", default=str(Path(__file__).resolve().parent / "rust" /
+                                              "pi-gate" / "target" / "release" / "pi-gate"),
+                    help="path to the pi-gate binary (built with cargo build --offline --release)")
     a = ap.parse_args()
+    # Raw overrides, before the policy floors are applied below: the Rust engine applies the
+    # same floors itself, so handing it floored values would print the NOTE twice.
+    raw = {"min_delta": a.min_delta, "k": a.k, "cost_win_frac": a.cost_win_frac}
     import json as _json
     pol_path = Path(__file__).resolve().parent / "policy.json"
     pol = _json.loads(pol_path.read_text())["gate"] if pol_path.exists() else {}
@@ -108,7 +117,14 @@ def main():
         print("REFUSE: --skip-audit requires --diagnose — a verdict with no tamper audit is a "
               "diagnostic, not a promotion; run the real audit for the release path")
         return 1
-    b, c = load(a.base), load(a.cand)
+    # An unreadable path is a usage error, not a verdict: a traceback exits 1, and callers read
+    # a non-zero floor as HOLD (measured 2026-12-11: a shell typo passed a progress line as
+    # --dev-base and a real REJECT printed as HOLD).
+    try:
+        b, c = load(a.base), load(a.cand)
+    except (OSError, ValueError, KeyError) as e:
+        print(f"VOID: cannot read a result file ({getattr(e, 'filename', None) or ''}): {e}")
+        return 1
     if not a.skip_audit:
         import subprocess as _sp
         aud = _sp.run([sys.executable, str(Path(__file__).resolve().parent / "audit.py"),
@@ -117,6 +133,30 @@ def main():
             print(aud.stdout.strip()[-800:])
             print("REFUSE: candidate failed the tamper audit (see audit.py output above)")
             return 3
+
+    # The Rust engine is the typed pure decision core. It never runs the audit (that stays above,
+    # in Python), never reads the environment and never shells out; it receives the audit outcome
+    # and the run records only. Equivalence is a measured claim: selfimprove/rust/diff.py compares
+    # both engines on every recorded pair plus synthetic fixtures covering 0/2/3/4. Enable it on
+    # the release path only while that differential is green (DESIGN.md, Rust gate section).
+    if a.engine == "rust":
+        if not Path(a.rust_bin).is_file():
+            print(f"REFUSE: --engine rust but {a.rust_bin} is missing — build it with "
+                  f"`cargo build --offline --release --manifest-path "
+                  f"{Path(__file__).resolve().parent}/rust/pi-gate/Cargo.toml`")
+            return 1
+        import subprocess as _sp
+        cmd = [a.rust_bin, a.base, a.cand, "--policy", str(pol_path),
+               "--audit", "skipped" if a.skip_audit else "ok"]
+        for name, val in raw.items():
+            if val is not None:
+                cmd += [f"--{name.replace('_', '-')}", str(val)]
+        if a.skip_audit:
+            cmd += ["--skip-audit", "--diagnose"]
+        if a.allow_subset:
+            cmd.append("--allow-subset")
+        rust = _sp.run(cmd, text=True)
+        return rust.returncode
 
     if b["suite_sha"] != c["suite_sha"]:
         print("VOID: suite hash differs — the judge changed between runs")

@@ -92,6 +92,40 @@ Measured 2026-11-16 on AC: `Lid closed.` at 13:25:15, `Lid opened.` at 13:25:27,
 id unchanged, session `State=active`, `xset q` timeouts still 0. On battery the default suspend
 is untouched, which is the point.
 
+## A sleep is bounded by the text channel's cache
+
+On battery, a shut lid still suspends — and that makes the machine unreachable for as long as nobody
+opens it. Measured 2026-12-10: suspended 2026-12-07 13:27 local, woke 2026-12-09 22:07 (2 d 8 h)
+when the lid was opened, and ntfy.sh keeps a message only 12 h (`expires - time = 43200` on every
+event), so an owner text in that window is gone and cannot be recovered. 26 agenda rows read as
+"2.4 d overdue" on resume and four priority-1 tasks were filed by the fall-out.
+
+`bin/pi-sleep` bounds it: the systemd sleep hook arms an RTC wake 4 h out (a third of the cache), a
+resume over 2 h is reported in one text and an `events/sleep.jsonl` row, and a wake on a still-shut
+lid and battery re-suspends after a 300 s drain unless a session started (the agenda tick and the
+dispatches run in that window). The hook is a six-line shim so the logic stays in the tested tool:
+
+```bash
+sudo tee /usr/lib/systemd/system-sleep/90-pi-sleep-guard >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/bin/python3 $HOME/.pi/agent/bin/pi-sleep guard "$1" "$2"
+EOF
+sudo chmod 755 /usr/lib/systemd/system-sleep/90-pi-sleep-guard
+sh ~/.pi/agent/tests/pi-sleep.sh                    # 19 cases, deterministic
+sudo ~/.pi/agent/bin/pi-sleep arm                   # +4 h, prints the epoch it wrote
+sudo ~/.pi/agent/bin/pi-sleep status                # lid, ac, battery, marker, alarm, the bound
+```
+
+Prove the wake on this hardware rather than trusting the alarm: arm two minutes out, suspend, and
+read the kernel log back (measured 2026-12-10: armed 22:35:44, `PM: suspend exit` 22:35:49, 245 s
+from suspend to resume including the freeze delay). The suspend is asynchronous — `systemctl
+suspend` returns before the freeze — so `journalctl -k -f | grep -m1 'PM: suspend exit'` is the
+completion event, not a sleep in a script.
+
+Revert: `sudo rm /usr/lib/systemd/system-sleep/90-pi-sleep-guard` (the tool and its pin stay;
+nothing else reads the marker). Disarm an alarm left behind with `sudo pi-sleep disarm` — a stale
+alarm only wakes the box, it does not skip the guard.
+
 ## Panel indicators (battery, volume)
 
 The panel stores plugin ids in `/panels/panel-1/plugin-ids`; each plugin is a string under

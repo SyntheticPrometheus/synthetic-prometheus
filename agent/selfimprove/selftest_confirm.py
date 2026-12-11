@@ -312,6 +312,26 @@ def _c12():
     return 0, f"{len(suite['tasks'])} held-out tasks: good passes, bad fails"
 
 
+@case("a dev path that is not a result file is refused, never read as HOLD", 1,
+      "REFUSE: --dev-base")
+def _c13():
+    """2026-12-11: a shell wrapper handed gate.py a progress line as --dev-base; the traceback
+    exited 1, decide read that as an unaccepted floor, and a real REJECT shipped as HOLD."""
+    a, f = fresh_arm_and_freeze()
+    d = TMP / f["arm_sha"][:12]
+    d.mkdir(parents=True)
+    later = time.strftime("%Y%m%dT%H%M%S", time.gmtime(time.time() + 60))
+    man = {**f, "dir": str(d), "suite_path": str(TMP / "confirm-suite.json"),
+           "judge_sha": "judge-x", "created_at": time.time(), "tasks": ["t1"]}
+    sealed_family(d, man, ["t1"])
+    (d / "base.json").write_text(json.dumps(
+        run_record(arm("fb13"), "judge-x", later, 3, {"t1": [False] * 3}, f["seed"])))
+    (d / "cand.json").write_text(json.dumps(
+        run_record(a, "judge-x", later, 3, {"t1": [True] * 3}, f["seed"], arm_field="cand")))
+    return call("decide", "--dir", str(d), "--dev-base", "base  task r1 PASS 7.6s",
+                "--dev-cand", str(TMP / "missing.json"))
+
+
 def main():
     global TMP, ENV
     fails = 0

@@ -32,6 +32,10 @@ suite (pinned)  ──run──▶  arm A (k reps)  ──▶ pass rate, tokens,
 Rules taken from the literature, enforced in code:
 - **k≥3 per arm** before any accept; compare against a *fresh baseline rerun* in the same session
   (2610.04433: harness swaps flip ~13% of tasks, same as reruns).
+- **Three reps is a screening floor, not a general improvement.** k≥3 separates an arm from noise
+  on this suite; it does not establish that the arm is better beyond it. That is why an accepted
+  arm is re-measured on a post-freeze seeded family (`confirm.py`) and why the verdict is scoped to
+  the tasks actually measured.
 - **One mechanism per candidate**, annealed budget: no bundled edits (RRSI 2609.24972).
 - **Archive everything** with parent pointers, never delete an arm (DGM 2505.22954, branches 2609.37834).
 - **Pinned judge**: the suite, verifiers and gate are hash-recorded in the ledger and are *outside*
@@ -47,8 +51,8 @@ Rules taken from the literature, enforced in code:
 |---|---|---|
 | propose one mechanism (weakness mining) | `propose.py` | done — mines failures from a run, asks for <= 6 lines |
 | audit before measuring (tamper check) | `audit.py` + `policy.json` | done — refuses judge-mentioning text, base-line removal, and over-budget diffs (annealed per net-accepted arm) |
-| measure with k reps + cost | `run.py` | done — default `--mode json` usage capture, memory guard, cgroup cap, `--parent` lineage, `harness_rev`; the `policy.json` `run` section is loaded (`run_policy()`), agent and verifier subprocesses run in their own session and a timeout kills the whole group, and a budget hit is a labelled outcome (`budget`: wall/verifier/memory/cost) rather than a silent failure — `selftest_run.py` pins 5 cases |
-| decide | `gate.py` | done — audit first, then policy thresholds (k>=3, delta>=2, no regression); voids unequal reps, missing/duplicate rep IDs, suite drift, policy/task-selection mismatch and differing or unknown model identities; `selftest_gate.py` pins 29 cases |
+| measure with k reps + cost | `run.py` | done — default `--mode json` usage capture, memory guard, cgroup cap, `--parent` lineage, `harness_rev`; the `policy.json` `run` section is loaded (`run_policy()`), agent and verifier subprocesses run in their own session and a timeout kills the whole group, and a budget hit is a labelled outcome (`budget`: wall/verifier/memory/cost) rather than a silent failure — `selftest_run.py` pins 11 cases, including the atomic run-directory claim (`allocate_outdir`: `mkdir`, never check-then-create, so two runs of one arm in the same second cannot share a `result.json` — task #767) |
+| decide | `gate.py` | done — audit first, then policy thresholds (k>=3, delta>=2, no regression); voids unequal reps, missing/duplicate rep IDs, suite drift, policy/task-selection mismatch and differing or unknown model identities; `selftest_gate.py` pins 35 cases |
 | fresh confirmation | `confirm.py` + `suite/fixtures/_holdout.py` | done — freeze the candidate first, generate a seeded family afterwards (2 audit + 2 brief variants with unseen seeds, 3 `settlement-audit` tasks from a family the dev suite does not contain), measure both arms in alternating order, require the accepted dev floor, and decide on the unseen family only; answers are commit-then-reveal; `selftest_confirm.py` pins 12 refusals/verdicts |
 | evaluation contract | `contract.py` | done — suite/fixtures/judge/policy hashes + the full execution manifest (pi path+version, argv read from the runner, cwd/env/verifier rules, resource bounds), frozen at `freeze`, re-verified at `build` and `decide`; `selftest_contract.py` pins 8 cases (agenda #308) |
 | archive | `arms/archive/` + `decisions.md` | done — header names parent; DECISIONS entries are append-only |
@@ -123,7 +127,9 @@ this is the safe substrate those tasks can run on, not a substitute for them.
 ## Fresh confirmation (issue #1, finding 4)
 
 The development suite is visible while the arm is written, so it is a regression floor, not proof.
-`confirm.py` adds the missing step and makes the gap it cannot close explicit:
+The pinned suite plus k=3 is a *screening* floor; the post-freeze family is what a promotion is
+allowed to rest on, and even it is seeded variants rather than a hidden judge. `confirm.py` adds
+that step and makes the gap it cannot close explicit:
 
 1. `freeze --arm X` — records the arm sha, a random nonce and `seed=H(sha+nonce)` **before** any
    result exists. Refused if that arm already has a measured run (freezing after seeing a score is
@@ -151,9 +157,11 @@ fixtures, judge code, policy and the execution manifest — independently of the
 confirmation if any of it drifted.
 
 Honest limit, stated rather than hidden: the generator code is public, so this is *seeded
-post-freeze variants*, not a judge the proposer could never inspect; and same-uid isolation cannot
-hide a path from a process that knows it, so the seal is non-reference + file mode + commitment, not
-an OS permission (execution isolation is `bin/pi-sandbox`, task #261; wrapping the arm in it is filed as agenda #413). What the seed guarantees is that the
+post-freeze variants*, not a judge the proposer could never inspect. The seal is non-reference +
+file mode + commitment, and since task #413 the arm also runs inside `bin/pi-sandbox`: only the task
+workdir and the pi install are mounted, so the sealed store is a missing path rather than a
+permission (proved by `run.py --selftest-sandbox`, pinned in `tests/pi-selfimprove-sandbox.sh`).
+What the seed guarantees is that the
 instantiated cases did not exist when the candidate was written. The seven-task family
 costs about 42 single-rep task runs per confirmation; the pinned 9-case test costs nothing.
 
@@ -257,3 +265,27 @@ unreachable there, contradicting this file and `policy.json` v2.
 - Any accepted arm must land in `AGENTS.md`/`skills/` only via a human-visible diff in git. The
   agent dir is a git repo (that is the harness history this snapshot is cut from); `harness_rev`
   records its HEAD per run, so a ledger row can always be traced to the tree that produced it.
+
+## The Rust pure gate (roadmap Phase 1, 2026-12-06)
+
+`rust/pi-gate/` is a typed decision core behind the Python gate, not a replacement for it:
+
+- `src/lib.rs` holds `decide(base: &Run, cand: &Run, arm_facts, audit_refused, &Opts) -> Verdict`.
+  It has no filesystem, clock, environment or subprocess access: the same two records always print
+  the same verdict in the same words. `Run`, `Row` and `PassVal` are `serde` types; a `pass: 5`, a
+  string, or a missing repetition ID is represented as data and refused, never coerced.
+- `src/main.rs` is the only I/O: it reads the two result records, measures each arm file's sha256,
+  reads the policy floors and prints the verdict. It does **not** run the tamper audit.
+- `audit.py` and the argument/policy floors stay in `gate.py`. `gate.py --engine rust` runs the
+  audit first (Python), passes the outcome (`--audit ok|failed|skipped`), and returns the Rust exit
+  code. Default stays `--engine python`; the audit is never optional on either path.
+- `rust/diff.py` is the equivalence instrument: every recorded pair under `runs/` (61) plus 20
+  synthetic fixtures covering each refusal and each 0/2/3/4 branch. Contract compared is the exit
+  code and the verdict token, and the Rust output is run twice to prove determinism.
+  `tests/pi-gate-rust.sh` builds offline, runs the 4 unit tests, and requires `82/82 agree`.
+- Measured 2026-12-06: `82/82 agree`, `61` recorded pairs, exit codes `0/2/3/4` covered;
+  Rust determinism byte-identical across two runs; the suite runs in ~21 s from clean target.
+- Release-path rule: Rust may be used only while the differential is green on the *current*
+  fixtures, and a policy/threshold change that adds a branch must add a fixture before
+  `--engine rust` is trusted again. The audit refusal is documented as strictly stricter on the
+  Python side (it prints `audit.py`'s own output), so an audit refusal is taken before Rust runs.

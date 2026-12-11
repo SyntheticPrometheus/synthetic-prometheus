@@ -7,7 +7,8 @@ self-improve suite, or a shell where no TUI is running.
 
   pi-delegate plan  "<task>" [--cwd DIR] [--files N]     decide solo / delegate / parallel
   pi-delegate run   --agent NAME --task "..." [--cwd DIR] [--model M] [--timeout S] [--sandbox]
-                                                          dispatch one agent, fold its output;
+                    [--plan PATH]                         dispatch one agent, fold its output;
+                                                          exploration needs --plan, one line per step;
                                                           --sandbox keeps auth.json out of the wall
                                                           and has the host proxy inject the key
   pi-delegate local --agent NAME --task "..." [--items JSONL] [--choice a,b] [--second-model M]
@@ -16,8 +17,9 @@ self-improve suite, or a shell where no TUI is running.
                                                           is trusted, residue escalates to cloud
   pi-delegate record --agent window:<name> --task "..." [--cwd DIR] [--cost X]
                                                           log a human-visible window (pi-term) as a dispatch
-  pi-delegate verdict pass|fail [--sha SHA|--last] [--note "..."]
-                                                          record the real outcome of a dispatch
+  pi-delegate verdict pass|fail [--sha SHA|--last] [--note "..."] [--criterion "..."]
+                                                          record the real outcome; a verifier pass
+                                                          must quote the acceptance line
   pi-delegate report [--min-n N]                          posteriors + proposals
   pi-delegate flow  [--days N] [--json]                  flow/economics metrics for the retro
   pi-delegate backlog [--days N] [--json] [--quiet] [--file-task]
@@ -101,6 +103,35 @@ WINDOW_MODE = "window"
 # A window opened by `pi-text`'s resume route is named for the agenda task it serves, so the task's
 # outcome is the only evidence that can judge it (`pi-delegate reconcile`, task #484).
 TEXT_WINDOW = re.compile(r"^window:text-(\d+)$")
+
+# Exploration loses work when it is not checkpointed: after a long recon the only artefact is the
+# transcript, so a resumed run repeats experiments it already ran (Knuth's Claude cycles —
+# research/rr/knuth-claude-cycles.md). These buckets must name a plan file, and the child appends
+# one line per step. A plan that gained no line is not a handover, so the dispatch is refused.
+EXPLORE_BUCKETS = {"recon", "understand", "research"}
+PLAN_INSTRUCTION = """Plan checkpoint (required for this exploration dispatch):
+- Before the first step, read {plan}. It is the state of this dispatch, not a summary.
+- After EVERY exploration step (each file read, search, script run, probe or experiment),
+  append exactly one line to {plan}: `- <what you tried> -> <what it returned> -> <next step>`.
+- Never repeat a step already logged there; start from the last line.
+The plan file is the handover: a resumed run with no new lines repeats work."""
+
+
+def checkpoint_count(path: Path) -> int:
+    try:
+        return sum(1 for line in path.read_text(errors="replace").splitlines()
+                   if line.startswith("- "))
+    except OSError:
+        return 0
+
+
+def acceptance_line(task: str) -> str:
+    """The ACCEPTANCE clause a verifier must quote — the spec, not the child's narrative."""
+    m = re.search(r"\bACCEPTANCE\b\s*[:\-]?\s*(.+)", task, re.I | re.S)
+    if not m:
+        return task.strip()
+    spec = re.split(r"\b(?:SCOPE|BUDGET|GOAL|INPUTS|OUTPUT)\b\s*[:\-]", m.group(1), maxsplit=1)[0]
+    return spec.strip()
 
 
 # ordered by specificity: an execution cue beats a reading cue when both match
@@ -270,7 +301,14 @@ def local_primary(model: str | None) -> str:
 
 
 def posteriors(rows: list[dict]) -> dict:
-    """Beta(1,1)+evidence per (agent, bucket), joined with the latest verdict per task_sha."""
+    """Beta(1,1)+evidence per (agent, bucket), one verdict claiming one dispatch row.
+
+    `task_sha` hashes the task TEXT, so re-dispatching the same text (a probe, a retry) gives every
+    row that sha and the latest verdict used to join to all of them. Measured 2026-12-06:
+    `bulker/other` read 4 verified failures from one `fail` verdict plus three unverified rows, and
+    that artefact was the report's only DROP. A verdict now claims the newest dispatch of its sha
+    it could have judged (dispatch ts <= verdict ts); earlier duplicates stay unverified.
+    """
     verdicts: dict[str, dict] = {}
     dispatches = []
     for r in rows:
@@ -278,11 +316,24 @@ def posteriors(rows: list[dict]) -> dict:
             verdicts[r.get("task_sha", "")] = r
         elif r.get("agent"):
             dispatches.append(r)
+    claimed: dict[str, int] = {}
+    newest: dict[str, str] = {}
+    for d in dispatches:
+        sha = d.get("task_sha", "")
+        v = verdicts.get(sha)
+        if not v:
+            continue
+        dts, vts = d.get("ts") or "", v.get("ts") or ""
+        if vts and dts > vts:
+            continue
+        if sha not in claimed or dts >= newest[sha]:
+            claimed[sha] = id(d)
+            newest[sha] = dts
     stats: dict[tuple[str, str], dict] = {}
     for d in dispatches:
         buckets = d.get("bucket") or classify(d.get("task", ""))
         v = verdicts.get(d.get("task_sha", ""))
-        outcome = v["verdict"] if v else None
+        outcome = v["verdict"] if v and claimed.get(d.get("task_sha", "")) == id(d) else None
         for b in buckets:
             s = stats.setdefault((d["agent"], b), {"n": 0, "pass": 0, "fail": 0, "unverified": 0,
                                                    "expired": 0,
@@ -373,6 +424,9 @@ def cmd_plan(args) -> int:
     if "bulk" in cues:
         notes.append("independent items: local-batch first (free, offline, agreement gate), bulker "
                      "for the residue; keep the rule in the contract, not the child's judgement")
+    if EXPLORE_BUCKETS & set(cues):
+        notes.append("exploration: pass --plan PATH; the child appends one line per step and a run "
+                     "with no new line is refused (research/rr/knuth-claude-cycles.md)")
     if "window" in cues:
         notes.append("visible work: `pi-term --name ...` opens it tiled, records it, closes it on exit "
                      "(policy §6b)")
@@ -475,6 +529,26 @@ def sandbox_credential() -> tuple[str, str, int, str, str, str, dict]:
     return provider, host, port, base, envvar, key, settings
 
 
+def pi_release_bin(pi_entry: Path) -> Path:
+    """The launcher's own rule, in Python: the release current-version names if it is runnable,
+    else the newest one that is. A `sudo pi update` has left a root-owned 0700 release pointed at
+    (2026-11-27), which must not turn a sandboxed dispatch into "managed Pi executable is
+    missing" while an older release on the same disk runs fine (task #543)."""
+    install = pi_entry.parent.parent / "install"
+    try:
+        version = (install / "current-version").read_text().strip()
+    except OSError:
+        version = ""
+    candidate = install / "releases" / version / "node_modules" / ".bin" / "pi"
+    if os.access(candidate, os.X_OK):
+        return candidate
+    def key(p: Path) -> tuple:
+        return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.+-]", p.parts[-4]))
+    runnable = [p for p in (install / "releases").glob("*/node_modules/.bin/pi")
+                if os.access(p, os.X_OK)]
+    return max(runnable, key=key) if runnable else candidate
+
+
 def sandbox_wrap(cmd: list[str], cwd: Path, provider: str, model: str | None,
                  default_model: str | None, host: str, port: int, base: str, envvar: str,
                  key: str, timeout: int, prompt: Path,
@@ -486,11 +560,11 @@ def sandbox_wrap(cmd: list[str], cwd: Path, provider: str, model: str | None,
         {"defaultProvider": provider, "defaultModel": model or default_model}))
     (conf / "models.json").write_text(json.dumps({"providers": {provider: {
         "baseUrl": f"http://127.0.0.1:3128{base}"}}}))
-    pi = Path(shutil.which(PI) or PI).resolve()
-    install = pi.parent.parent / "install"
-    version = (install / "current-version").read_text().strip()
-    inner = ["/usr/bin/node",
-             str(install / "releases" / version / "node_modules" / ".bin" / "pi")] + cmd[1:]
+    pi_entry = Path(shutil.which(PI) or PI).resolve()
+    # the install root the launcher lives in, read-only inside the sandbox: the release binary and
+    # its node_modules come from here, and pi_release_bin resolves it the same way (INC-30 skew)
+    install = pi_entry.parent.parent / "install"
+    inner = ["/usr/bin/node", str(pi_release_bin(pi_entry))] + cmd[1:]
     up_host, up_port = host, port
     if upstream:
         h, _, p = upstream.rpartition(":")
@@ -636,6 +710,17 @@ def cmd_run(args) -> int:
     agent = load_agent(args.agent)
     cwd = Path(args.cwd or ".").resolve()
     model = args.model or agent["model"]
+    cues = classify(args.task)
+    # "SCOPE: read-only" is not an exploration verb: stripping it keeps a verifier dispatch from
+    # demanding a plan because its scope happens to contain the word "read".
+    explore = bool(EXPLORE_BUCKETS & set(classify(re.sub(r"\bread[- ]only\b", "", args.task,
+                                                         flags=re.I))))
+    plan_path = Path(args.plan).expanduser().resolve() if args.plan else None
+    if explore and plan_path is None:
+        sys.exit("pi-delegate: an exploration dispatch (recon/understand/research) needs a plan "
+                 "checkpoint — name the handover file and the child appends one line per step:\n"
+                 f"  pi-delegate run --agent {args.agent} --plan <dir>/plan.md --task ...\n"
+                 "A resumed run with no plan repeats experiments (research/rr/knuth-claude-cycles.md).")
     # The gate must read the model pi will actually use, not only the explicit/agent one: `worker`
     # has no model line, so when pi-rail engages its dispatch silently follows the local default
     # (that is #577 — the refusal missed exactly the case it existed for).
@@ -679,7 +764,15 @@ def cmd_run(args) -> int:
     else:
         prompt_file = Path("/tmp") / f"pi-delegate-{os.getpid()}.md"
     prompt_file.write_text(agent["prompt"])
-    cmd += ["--append-system-prompt", str(prompt_file), f"Task: {args.task}"]
+    prefix = ""
+    checkpoints_before = 0
+    if plan_path is not None:
+        plan_path.parent.mkdir(parents=True, exist_ok=True)
+        if not plan_path.exists():
+            plan_path.write_text(f"# plan — {' '.join(args.task.split())[:200]}\n\n")
+        checkpoints_before = checkpoint_count(plan_path)
+        prefix = PLAN_INSTRUCTION.format(plan=plan_path) + "\n\n"
+    cmd += ["--append-system-prompt", str(prompt_file), f"{prefix}Task: {args.task}"]
     sandbox_env = {}
     sandbox_probe = None
     if sandbox_conf is not None:
@@ -808,6 +901,12 @@ def cmd_run(args) -> int:
                 stop_reason = msg.get("stopReason") or stop_reason
     final = "\n".join(t for t in text if t).strip()
     status = "completed" if rc == 0 and stop_reason != "error" else "failed"
+    checkpoints = checkpoint_count(plan_path) - checkpoints_before if plan_path else 0
+    if status == "completed" and explore and plan_path is not None and checkpoints == 0:
+        status = "failed"
+        print(f"pi-delegate: REFUSED {args.agent}: exploration completed with no new line in "
+              f"{plan_path}. That run has no handover and a resumed run would repeat it; the "
+              "Comparator audits the spec and the plan is the state (Knuth cycles).", file=sys.stderr)
     if sandbox_conf is not None:
         # Pi may materialise an empty auth.json inside its writable agent dir on first credential
         # read. An empty JSON object is not a credential; anything larger means key material
@@ -824,6 +923,7 @@ def cmd_run(args) -> int:
            "cwd": str(cwd), "bucket": classify(args.task), "sandbox": bool(args.sandbox),
            "sandbox_probe": sandbox_probe, "sandbox_auth_bytes": row_auth,
            "task": " ".join(args.task.split())[:200], "task_sha": task_sha(args.task),
+           "plan": str(plan_path) if plan_path else None, "checkpoints": checkpoints,
            **{k: usage[k] for k in ("input", "output", "cacheRead", "cacheWrite", "contextTokens", "turns", "cost")},
            "wall_ms": wall_ms}
     row["cache_read"], row["cache_write"], row["context_tokens"] = row.pop("cacheRead"), row.pop("cacheWrite"), row.pop("contextTokens")
@@ -834,6 +934,11 @@ def cmd_run(args) -> int:
         print(final or "(no output)")
         print(f"\n[{args.agent}] {status} {usage['turns']}t in={usage['input']} out={usage['output']} "
               f"ctx={usage['contextTokens']} ${usage['cost']:.4f} {wall_ms/1000:.1f}s", file=sys.stderr)
+        # The verdict is the only thing that closes a dispatch, and the parent needed the sha to
+        # write it. Six of the seven rows in task #754 were found by a weekly backlog count because
+        # the dispatch printed the summary and not the command; one paste beats remembering a hash.
+        print(f"record: pi-delegate verdict pass|fail --sha {row['task_sha']} --note '...'",
+              file=sys.stderr)
     if err.strip():
         print(err[-2000:], file=sys.stderr)
     return 0 if status == "completed" else 1
@@ -888,8 +993,26 @@ def cmd_verdict(args) -> int:
             sys.exit("pi-delegate: every dispatch already has a verdict")
     if not sha:
         sys.exit("pi-delegate: no dispatch in the ledger to attach a verdict to")
+    dispatch = next((r for r in reversed(rows) if r.get("agent") and r.get("task_sha") == sha), None)
+    criterion = (args.criterion or "").strip()
+    is_verifier = bool(dispatch and (dispatch.get("agent") == "verifier"
+                                     or "verify" in (dispatch.get("bucket") or [])))
+    spec = acceptance_line(dispatch.get("task", "")) if dispatch else ""
+    if args.verdict == "pass" and is_verifier and not criterion:
+        sys.exit("pi-delegate: a verifier pass must quote the acceptance line, not the child's "
+                 "narrative (the Lean Comparator audits Challenge.lean — "
+                 "research/rr/knuth-claude-cycles.md):\n"
+                 f"  rerun with --criterion {shlex.quote(spec[:160])}")
+    if criterion:
+        norm = " ".join(criterion.split()).lower()
+        if len(norm) < 8:
+            sys.exit("pi-delegate: --criterion must quote at least 8 characters of the acceptance line")
+        if spec and norm not in " ".join(spec.split()).lower():
+            sys.exit("pi-delegate: --criterion is not a quote from the dispatch's acceptance line "
+                     "(the spec is what is audited):\n"
+                     f"  spec: {spec[:300]}\n  criterion: {criterion[:300]}")
     append([{"ts": now(), "type": "verdict", "task_sha": sha, "verdict": args.verdict,
-             "note": args.note or "", "by": "parent"}])
+             "note": args.note or "", "criterion": criterion or None, "by": "parent"}])
     print(f"verdict {args.verdict} -> {sha}")
     return 0
 
@@ -1264,6 +1387,13 @@ def cmd_report(args) -> int:
         proposals.append(f"MEASURE {len(expired_cells)} cell(s) are >50% expired unjudged "
                          f"(worst: {worst}) — a cell with no judged row cannot carry a default; "
                          f"dispatch it with a checkable ACCEPTANCE and record the verdict")
+    agent_of = {r["task_sha"]: r.get("agent") for r in rows if r.get("agent")}
+    verifier_pass = [v for v in rows if v.get("type") == "verdict" and v.get("verdict") == "pass"
+                     and agent_of.get(v.get("task_sha")) == "verifier"]
+    quoted = [v for v in verifier_pass if v.get("criterion")]
+    if verifier_pass:
+        print(f"\nverifier-spec: {len(quoted)}/{len(verifier_pass)} verifier passes quote the "
+              f"acceptance line (the metric for research/rr/knuth-claude-cycles.md)")
     n_all = sum(s["n"] for s in stats.values())
     n_unv = sum(s["unverified"] for s in stats.values())
     if n_all and n_unv * 10 > n_all * 3:
@@ -1928,6 +2058,9 @@ def main() -> int:
                    help="refuse a local-model dispatch instead of taking the local-batch fallback "
                         "while pi-rail is engaged")
     p.add_argument("--timeout", type=int, default=900)
+    p.add_argument("--plan", metavar="PATH",
+                   help="handover file the child appends one line to after every exploration step "
+                        "(required for recon/understand/research; reused by a resumed dispatch)")
     p.add_argument("--sandbox", action="store_true",
                    help="run the worker in pi-sandbox: the API key is injected by the host proxy, "
                         "so no auth.json exists inside the wall")
@@ -1976,6 +2109,8 @@ def main() -> int:
     p.add_argument("--sha")
     p.add_argument("--last", action="store_true")
     p.add_argument("--note")
+    p.add_argument("--criterion", help="the acceptance line this verdict audits (required for a "
+                                       "verifier pass; must be a quote from the dispatch's ACCEPTANCE)")
     p.set_defaults(func=cmd_verdict)
 
     p = sub.add_parser("expire")

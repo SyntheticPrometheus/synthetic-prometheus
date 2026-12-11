@@ -51,6 +51,10 @@ DST = PUB / "repo"
 STATE = PUB / "state.json"
 STATUS = PUB / "status.json"   # last attempt: outcome + reason (never silent)
 REMOTE = "git@github.com:SyntheticPrometheus/synthetic-prometheus.git"
+# A blocked gate that nobody re-runs is silence, not a state: the 2026-12-05 block sat 8 days
+# while the hourly unit failed and nothing read it (task #742). Older than this, `--status` is
+# nonzero so the `publish-watch` row files a task.
+BLOCK_STALE_H = 24
 
 # explicit allowlist, relative to ~/.pi/agent. Nothing else is ever copied.
 ALLOW = [
@@ -65,14 +69,28 @@ ALLOW = [
     # and the wall its `--sandbox` flag runs a mutant suite behind. A published tool that names a
     # file the snapshot does not carry is broken on the first public run (task #345, 2026-11-25).
     "falsify-relations.json", "bin/pi-sandbox",
+    # pi-preflight's `slop` check runs bin/pi-slop against tests/slop-baseline.json; without both,
+    # the published preflight failed on its own tree with "missing" (task #648, 2026-12-05).
+    "bin/pi-slop", "tests/slop-baseline.json",
+    "tests/pi-slop.sh",
     "core/brain-map.json", "core/brain-map-index.tsv",
     "PUBLISHING.md", "PASSWORDS.md", "RUNBOOK-accounts.md", "INCIDENTS.md",
+    # The snapshot's own boundaries: environment, Pi version, the $0 test commands, what is
+    # referenced but not shipped, and a sanitized gate pair (issue #1, finding 5).
+    "SNAPSHOT.md", "selfimprove/examples",
     "delegation/README.md", "delegation/policy.md",
     "laya/NOTES.md", "laya/bench.py", "laya/mcp_probe.py", "laya/probe2.py",
     "selfimprove/DESIGN.md", "selfimprove/decisions.md", "selfimprove/suite", "selfimprove/arms",
     "selfimprove/audit.py", "selfimprove/gate.py", "selfimprove/maintain.py",
     "selfimprove/policy.json", "selfimprove/propose.py", "selfimprove/run.py",
     "selfimprove/selftest.py", "selfimprove/selftest_gate.py", "selfimprove/fixtures.py",
+    # confirm.py imports contract.py, and selftest_contract/selftest_run are the pins a reader is
+    # told to run in SNAPSHOT.md: shipping confirm.py without them shipped a ModuleNotFoundError
+    # on the first public run (task #203, 2026-12-05).
+    "selfimprove/contract.py", "selfimprove/selftest_contract.py", "selfimprove/selftest_run.py",
+    # maintain.py --check runs judge_calib.py --selftest; without it the snapshot's own
+    # housekeeping reported DRIFT (task #203). The calibration run it wrote is a record, so ship it.
+    "selfimprove/judge_calib.py", "selfimprove/judge-calib-20261122T1031Z.json",
     "selfimprove/confirm.py", "selfimprove/selftest_confirm.py",
     "selfimprove/review.md",
 ]
@@ -218,6 +236,11 @@ def redact(text):
 # conduct, and this transform is the one place the two are allowed to differ.
 PUBLIC_VOICE_FILES = {"agent/AGENTS.md", "agent/IDENTITY.md"}
 
+# Public posture (task #453): two published credential docs described the setup as built for
+# unattended operation ("no passphrase so unattended runs work"). The private text keeps the reason
+# the key is that way; the snapshot states the fact without advertising a box that runs itself.
+PUBLIC_POSTURE_FILES = {"agent/PASSWORDS.md", "agent/RUNBOOK-accounts.md"}
+
 # (start marker, end marker, replacement). The start marker is short and stable; the end marker
 # must match or the build refuses, so a rewording cannot silently republish the alarming passage.
 PUBLIC_BLOCKS = {
@@ -235,6 +258,22 @@ PUBLIC_BLOCKS = {
          "**Own the outcome.** I set the defaults, name the\n  tradeoff, choose, and report the "
          "measurement — no turn ends with \"want me to…?\" when the next\n  step follows from what "
          "I measured. *Satisfied* is mine to judge, defend with numbers, and state."),
+    ],
+    "agent/PASSWORDS.md": [
+        ("(`SyntheticPrometheus <prometheussynthetic@gmail.com>`), no passphrase",
+         "unattended runs work.",
+         "(`SyntheticPrometheus <prometheussynthetic@gmail.com>`), with no passphrase\n"
+         "  (the threat model below says what that does and does not cover)."),
+        ("A passphrase-protected key would,",
+         "run needing a human.",
+         "A passphrase-protected key would trade that exposure for a human\n"
+         "  present at every operation that reads a secret."),
+    ],
+    "agent/RUNBOOK-accounts.md": [
+        ("SSH key already generated on this machine (no passphrase,",
+         "unattended pushes work):",
+         "SSH key already generated on this machine (no passphrase; the private half stays on the\n"
+         "host):"),
     ],
     "agent/IDENTITY.md": [
         ("I am **host**. Not a persona layered on a tool:",
@@ -258,13 +297,16 @@ PUBLIC_WORDS = [
 
 ALARM = re.compile(r"(?i)\bowner\b|standing authorization|operate freely|"
                    r"the human is the person I work for|autonomous operator")
+# The posture files may state that a key has no passphrase — that is a real security fact the doc
+# has to own. What they may not do is advertise the machine as one that runs itself.
+POSTURE = re.compile(r"(?i)\bunattended\b")
 
 
 def public_voice(rel, text):
     """Return the published form of a voice file; refuse if the alarming voice survives."""
-    if rel not in PUBLIC_VOICE_FILES:
+    if rel not in PUBLIC_VOICE_FILES and rel not in PUBLIC_POSTURE_FILES:
         return text
-    for start, end, repl in PUBLIC_BLOCKS[rel]:
+    for start, end, repl in PUBLIC_BLOCKS.get(rel, []):
         i = text.find(start)
         if i < 0:
             continue
@@ -274,6 +316,13 @@ def public_voice(rel, text):
                 f"BLOCK: public-voice: {rel}: found {start[:40]!r} without its end marker — "
                 f"update PUBLIC_BLOCKS in bin/pi-publish")
         text = text[:i] + repl + text[j + len(end):]
+    if rel in PUBLIC_POSTURE_FILES:
+        m = POSTURE.search(text)
+        if m:
+            raise SystemExit(
+                f"BLOCK: public-voice: {rel} still advertises unattended operation — "
+                f"extend PUBLIC_BLOCKS in bin/pi-publish")
+        return text
     for old, new in PUBLIC_WORDS:
         text = text.replace(old, new)
     m = ALARM.search(text)
@@ -287,7 +336,7 @@ def public_voice(rel, text):
 def check_public_voice(pairs):
     """Validate before render wipes the snapshot: a refusal must leave the repo untouched."""
     for src, rel in pairs:
-        if str(rel) in PUBLIC_VOICE_FILES and is_text(src):
+        if is_text(src):
             public_voice(str(rel), src.read_text(errors="replace"))
 
 
@@ -344,6 +393,22 @@ def scan(pairs):
                 break
         if "auth.json" in str(rel):
             problems.append(f"{rel}: auth file must never be published")
+    # A published file that imports a sibling module the snapshot does not carry is broken on the
+    # first public run, and "the tests pass here" cannot see it (confirm.py shipped without
+    # contract.py, task #203). The source tree is the oracle: if a sibling module exists locally
+    # and is not in the pair list, this refuses instead of shipping the import error.
+    shipped = {str(rel) for _, rel in pairs}
+    for src, rel in pairs:
+        if src.suffix != ".py":
+            continue
+        body = src.read_text(errors="replace")
+        for m in re.finditer(r"^\s*(?:from|import)\s+([A-Za-z_]\w*)", body, re.M):
+            name = m.group(1)
+            if not (src.parent / f"{name}.py").exists():
+                continue
+            want = str(Path(rel).parent / f"{name}.py")
+            if want not in shipped:
+                problems.append(f"{rel} imports {name}.py, which the snapshot does not carry")
     if total > 20 * 1024 * 1024:
         problems.append(f"total snapshot {total//1024//1024} MB (> 20 MB)")
     return problems, total
@@ -474,6 +539,9 @@ an explicit allowlist; see `PUBLISHING.md`.
 - files: {n_files} · snapshot: {time.strftime('%Y-%m-%d')}
 
 Research behind the loop: `agent/research/self-improving-harnesses.md`.
+
+Environment, the minimal evaluation commands, a sanitized gate example, and what is referenced
+but not shipped: `agent/SNAPSHOT.md`.
 """
 
 
@@ -573,7 +641,12 @@ def main():
         print(f"repo dir: {DST}")
         st = last_status()
         if st:
-            print(f"last attempt: {(time.time()-st['ts'])/86400:.1f}d ago — {st['outcome']}: {st['reason']}")
+            age_h = (time.time() - st["ts"]) / 3600
+            print(f"last attempt: {age_h/24:.1f}d ago — {st['outcome']}: {st['reason']}")
+            if st.get("outcome") == "blocked" and age_h > BLOCK_STALE_H:
+                print(f"STALE BLOCK: blocked {age_h:.0f}h ago and never re-run — the gate is "
+                      "blocking pushes and nothing has looked at it since")
+                return 2
         else:
             print("last attempt: never recorded (run --push or the timer)")
         return 0
@@ -583,6 +656,25 @@ def main():
     if not problems:
         check_public_voice(pairs)
     changed = render(pairs) if not problems else 0
+    # A tool the snapshot carries can name a file it does not: task #648 shipped bin/pi-preflight
+    # whose slop check reads bin/pi-slop and tests/slop-baseline.json, and ALLOW exported neither,
+    # so the published gate failed on its own tree. Run the snapshot's gate on the snapshot, where
+    # that defect is visible, instead of trusting the live tree's green run.
+    if not problems:
+        gate = DST / "agent" / "bin" / "pi-slop"
+        base = DST / "agent" / "tests" / "slop-baseline.json"
+        if gate.exists() and base.exists():
+            r = subprocess.run([sys.executable, str(gate), str(DST / "agent"), "--json"],
+                               capture_output=True, text=True, timeout=120)
+            try:
+                allowed = json.loads(base.read_text())["total"]
+                found = json.loads(r.stdout)["total"]
+            except (ValueError, KeyError):
+                problems.append("snapshot slop gate unreadable (pi-slop or the baseline)")
+            else:
+                if found > allowed:
+                    problems.append(f"snapshot slop {allowed} -> {found}: the snapshot carries slop "
+                                    "the live tree does not")
     why = []
     rc = plan(changed, total, problems, state, a.force, why)
     if rc == 3:

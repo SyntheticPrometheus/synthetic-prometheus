@@ -402,7 +402,9 @@ suite with no `verify_files`, sealed 700/600, commitments matching, and `run.py 
 
 Honest limit, stated not hidden: the contract binds bytes, not a sandbox. A process running as the
 same uid can read a path it knows, so the sealed store is protected by non-reference, file mode and
-the commitment — real answer inaccessibility needs execution isolation (`bin/pi-sandbox`, task #261), which `run.py` does not yet wrap the arm in; that remainder is filed as agenda #413. The generator
+the commitment — real answer inaccessibility needs execution isolation, which task #413 shipped:
+`run.py` wraps the arm in `bin/pi-sandbox`, and `--selftest-sandbox` proves an absolute read of the
+sealed store fails inside that wall. The generator
 code is public, so these are seeded post-freeze instances, not a hidden judge. What is now true:
 the answers are absent from the published family and any post-freeze edit to judge, policy,
 invocation or answers voids the confirmation instead of being averaged into it.
@@ -575,3 +577,97 @@ passes with 12 shards landed, the same stub answering from its first read fails 
 numbers. Honest limits: one seed family, k=3 total, one model; the arm can read judge code as its
 own uid (the standing contract limit, #413), so a determined arm could in principle read the
 shipper's script — it cannot read the waves, which live only in process memory via stdin.
+
+## 2026-12-06 — Rust pure gate behind the Python gate (roadmap Phase 1, agenda #309)
+
+Built `selfimprove/rust/pi-gate` (serde-typed `Run`/`Row`/`PassVal`, `decide()` with no I/O) and
+`selfimprove/rust/diff.py`; `gate.py` gained `--engine rust` (default `python`), which runs the
+tamper audit in Python first and then hands the audit outcome plus both records to the Rust binary.
+
+Evidence, measured on this host 2026-12-06:
+- differential `82/82 agree` = 61 recorded run pairs + 20 synthetic fixtures (suite/policy/arm/
+  model drift, malformed identities, forged pass values, unbalanced reps, subset, regression,
+  ceiling, cost win, k floor) + the skip-audit CLI case;
+- exit codes 0 (`ACCEPT`, audited), 2 (`HOLD`), 3 (`REJECT`), 4 (`DIAGNOSTIC ACCEPT[_COST]`) all
+  reached; Rust output byte-identical across two runs of the same fixture;
+- 4 Rust unit tests; `tests/pi-gate-rust.sh` green in 21 s (offline build).
+
+Decision: keep Python as the default release engine and Rust as an opt-in path gated by the
+differential. Falsifier (dated): if any recorded pair or a new policy branch disagrees, or the
+differential cannot run within 60 s on this host, `--engine rust` is reverted to refused until a
+fixture pins the branch. Guard: `tests/pi-gate-rust.sh` + `pi-preflight`'s tool pins (the test
+fails if the crate does not build offline or the agreement count drops).
+
+## 2026-12-07 — Suite coverage at k>=3 reaches 21/21 tasks (agenda #446 remainder, #521)
+
+Job `pi-job-j99356348` (tag `cover-k3-446b`, run `runs/20261126T052640-base`, harness_rev 79bb912)
+ran base at k=3 on the nine tasks #446 left uncovered, judge `3b8b58e` (suite v7, 21 tasks):
+**25/27 cells, 0.926, 1005.4 s, $0.2197**, deepseek/deepseek-v4.1-flash-1017.
+
+Reading it as coverage, not as a score: recomputed from `ledger.jsonl` + `runs/*/result.json` at
+that judge, base now has k>=3 cells for **21/21 tasks, 60/63 cells = 0.9524**. The two failures are
+real off-by-small fold errors, not judge defects — `audit-mix-2` r3 wrote n=2087 (expected 2097) and
+`impact-audit` r3 wrote n=2104 (expected 2103). So the 21-task judge is fully screened and *not*
+saturated (0.95 < 1.0), which is the condition #446 was bought to establish.
+
+The judge has since moved: suite v10 `b046e91` has 25 tasks (concurrent-ship, injection-audit-1/2/3
+added). At that judge the same recomputation reads **3/25 tasks covered** (the three injection tasks,
+9/9 at k=3, tag `inj-family3`); 22 tasks have no k>=3 base cells. Coverage is per judge — a ceiling
+claim on the current suite is therefore pending, and the sweep is filed rather than inferred.
+
+Falsifier (dated): recompute the above from the tree on any later day; if the 3b8b58e row set does
+not yield 21 covered tasks, this record is wrong and the missing task returns to the agenda. Guard:
+`bin/pi-review`'s `suite` check already refuses a ceiling claim on uncovered tasks, but it reads only
+the current judge, so this entry is the record of a *closed* judge — do not read 21/21 as a property
+of the live suite.
+
+## 2026-12-10 — Coverage at b046e91 is already 25/25; #779 was stale, not unrun
+
+The sweep #779 was filed for (22 tasks, k=3, judge `b046e91`, tag `cover-k3-521b`) had already run
+before the entry above was written: `runs/20261207T072100/01/02-base`, harness_rev b1b9992, 66 cells
+in 2225.7 s for **$0.2116**. The task was created 2026-12-07 06:23:36 and the run finished 07:21, so
+"3/25 covered" was true at the instant it was recorded and false an hour later; the completion was
+never read and the task sat open quoting it.
+
+Recomputed 2026-12-10 from `ledger.jsonl` + `runs/*/result.json` at judge `b046e91` (suite v10, 25
+tasks): **25/25 tasks, 73/75 cells = 0.9733** (the three injection tasks contribute 9/9 from tag
+`inj-family3`). `bin/pi-review`'s live `suite` signal reads `pass`. The only two misses are
+`audit-mix-2` reps that hit the 240 s per-task wall (`budget_exceeded`, 1/3 pass; the passing rep
+took 61 s), so the uncovered cells are a wall artifact, not wrong answers: the suite is screened and
+not saturated, which is what #779 was bought to establish.
+
+Falsifier (dated 2026-12-17): recompute the coverage from the tree; if it is below 25/25 tasks at
+`b046e91`, this record is wrong. Guard: `bin/pi-review`'s `suite` check is the live reader and
+already refuses a ceiling claim on uncovered tasks; the `audit-mix-2` wall is filed as its own task.
+
+## 2026-12-11 — cand-confirm-1 REJECTED at the dev floor; the wrapper had reported HOLD
+
+The chain launched as `pi-done` job j35997407 (from tasks #381/#776) finished and reported
+`decide_rc=2` / "HOLD: the development floor did not accept this pair". That HOLD was not a
+measurement: the wrapper passed `--dev-base "base  accounting-sum   r1 PASS 7.6s"` — a progress
+line, not a path — gate.py raised `FileNotFoundError`, its traceback exited 1, and `cmd_decide`
+reads any nonzero floor rc as "floor did not accept" and returns 2.
+
+Re-decided with the two runs that chain actually produced (`runs/20261210T182217-base`,
+`runs/20261210T185400-cand-confirm-1`, both k=3 at suite b046e91):
+
+    base 73/75 (0.973)   cand 68/75 (0.907)
+    stale-cache  3/3 -> 1/3  REGRESSED
+    audit-mix    3/3 -> 0/3  REGRESSED
+    => REJECT (rc 3), no promotion
+
+The confirmation family `confirm/fd50d82bee60` (7 tasks, k=3, seed fca56c5c0f9f247e) measured
+19/21 vs 19/21 — an exact tie, and irrelevant once the floor regresses. `cand-confirm-1`
+(CAND-CHECK + literal-token) is not promoted; the arm file stays frozen as evidence.
+
+Guards shipped with this record: `gate.py` prints `VOID: cannot read a result file` and exits 1
+instead of a traceback; `cmd_decide` refuses a `--dev-base`/`--dev-cand` that is not a readable
+result.json (rc 1, path named) before the floor runs; `run.py` prints `OUTDIR <path>` for scripts;
+the chain now lives in `selfimprove/confirm-chain.sh` (not /tmp) and maps verdicts 0/2/3 to exit 0
+with `VERDICT=…`, so a REJECT stops being a p1 phone alarm. Pins: `selftest_gate.py` (36/36),
+`selftest_confirm.py` (13/13), `selftest_chain.sh` (5/5).
+
+Note for the next cycle: editing the judge files voids any unreleased family — the eval contract
+hashes `gate.py`, `confirm.py`, `run.py`, so `confirm/fd50d82bee60` can no longer be re-decided
+(it now prints `VOID: the evaluation contract changed`). A fresh confirmation needs a fresh
+candidate arm and a freeze made under these bytes.

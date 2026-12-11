@@ -69,9 +69,10 @@ retrieval.
   too small**: one query is 4.5 pp, so no selection change can be resolved on it. Filed as a task,
   not done here.
 - `~/.pi/agent/local/prompt-layers.json`, `bin/pi-delegate partition` — no change — evidence Thm
-  3.3 — before applying D-optimal selection to either, the pool's off-diagonal coherence has to be
-  measured; with few, dissimilar candidates the objective is plain score order and the machinery is
-  dead weight.
+  3.3 + the coherence test below (`research/rr/dopt-pool-coherence.py`) — measured 2026-12-06:
+  prompt layers mean |off-cos| 0.184 / max 0.334 and roster mean 0.287 / max 0.404, both below the
+  0.733 crossing where a det term first changes a pick; partition is a coverage constraint, not a
+  k-of-n choice. The machinery would be dead weight, so it is not added.
 - `bin/local-batch` / local model roster — remove nothing — evidence the paper's memory argument
   ("MoE needs all expert params resident") — does not apply: every local checkpoint is dense, so
   there is no resident-expert budget to reclaim.
@@ -127,3 +128,32 @@ retrieval.
 - path: `tests/mem-dopt.sh` — check: `pi-tool check mem-dopt` (runs twice, diffs) — status: done
 - task #322 — the 22-query eval set cannot resolve a 4.5 pp change, so a 40-query held-out set is the precondition for any further retrieval claim.
 - task #321 — applying D-optimal selection to `bin/pi-delegate partition` and `local/prompt-layers.json`, gated on measuring pool coherence first (Thm 3.3 makes it a no-op on small, dissimilar pools).
+
+## Coherence test — task #321 (2026-12-06)
+
+Before applying DO-ACP's selection anywhere else, the pool's redundancy decides whether the det
+term can fire at all (Thm 3.3: large λ, or a dissimilar pool, collapses the objective to the
+diagonal, i.e. plain score order). Measured with `research/rr/dopt-pool-coherence.py` (reuses the
+shipped `dopt_pick`/`cos_gram` from `bin/mem.py`; two consecutive runs print identical output).
+
+- **prompt layers** (`local/prompt-layers.json`, the five layers `extensions/local-slim.ts`
+  decides about, texts rebuilt from the live tree; importance = the layer's measured token cost):
+  n=5, mean |off-diagonal cos| **0.184**, max **0.334**. At k=2 and k=4 the greedy returns exactly
+  the importance-ordered set — **no-op**. With tied scores it reorders the pool instead, i.e. the
+  only effect it could ever have there is inventing a preference the caller never gave.
+- **pi-delegate partition**: not a k-of-n choice at all. Every file must be owned by exactly one
+  shard, so there is no free subset to diversify — the gate buys race-safety, not redundancy. The
+  nearest selector in a fan-out is the roster cap (≤4 concurrent, ≤8 per fan-out), so that is the
+  pool measured: n=8 (`agents/*.md`), mean |off-diagonal cos| **0.287**, max **0.404**, importance
+  = dispatch count in `delegation/ledger.jsonl`. At k=4 and k=7 — **no-op**.
+- **where a det term would start to matter** (synthetic sweep, n=5, k=2, scores 5..1, one
+  near-duplicate pair): the pick first changes at pairwise |cos| **0.733** (λ=0.25 and λ=0.5), at
+  **1.0** (λ=1.0) and never for λ=2.0 — Thm 3.3's large-λ degeneracy, measured. Both real pools sit
+  below 0.41, so no λ in the useful range can make the term change their set. Note mem's *old* hard
+  filter was jaccard > 0.72 — within noise of that crossing, which is why it was not crazy, only
+  unpriced.
+- decision: **do not ship** D-optimal selection into `pi-delegate partition` or the local prompt
+  profile. The pools are 2-4x below the crossing, the partition gate is a coverage constraint rather
+  than a selection, and the prompt layers are a fixed drop list whose ties are real (distinct token
+  costs), not the kind a det term should break. Nothing in either tool changes; the measurement is
+  kept because it is the precondition any future attempt has to clear.

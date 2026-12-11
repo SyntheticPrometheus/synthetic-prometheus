@@ -1,0 +1,97 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/TaIzrD+Wa0Aqr0kL6Y5Py9vyER4</id>
+  <title>arXiv Query: search_query=all:"agent memory"&amp;id_list=&amp;start=0&amp;max_results=3</title>
+  <updated>2026-12-06T03:21:44Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:%22agent+memory%22&amp;start=0&amp;max_results=3&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>3</opensearch:itemsPerPage>
+  <opensearch:totalResults>674</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2607.13157v1</id>
+    <title>Oracle Agent Memory as an Enterprise Memory Substrate for Long-Horizon AI Agents</title>
+    <updated>2026-07-14T18:06:53Z</updated>
+    <link href="https://arxiv.org/abs/2607.13157v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2607.13157v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Agent memory is a systems problem for long-horizon agents. Practical deployments require retention of task state across extended conversations, recovery of user-specific facts and preferences across sessions, and accumulation of procedural knowledge from prior outcomes. These requirements extend beyond document retrieval: a memory layer must determine which interactions become durable state, how that state is scoped, how it is retrieved under latency constraints, and how it is revised or removed over time. This report studies Oracle Agent Memory as a database-native memory substrate built on Oracle Database. Three themes organize the discussion: memory as a lifecycle spanning ingestion, extraction, consolidation, retrieval, summarization, and revision or removal; a layered architecture that separates an active memory core from a passive memory-store interface with explicit scope control across users, agents, and threads; and evaluation methodology in which downstream task accuracy is complemented by memory-centric measures such as evidence retrieval, recall, latency, and estimated token use. The report summarizes LongMemEval results, reaching 93.8% accuracy, compares Oracle Agent Memory against flat-history baselines, using about 10.7x fewer tokens, and published or reported external baselines where available, and closes with implementation-oriented appendix material covering setup, thread lifecycle, and search semantics.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.DB" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-07-14T18:06:53Z</published>
+    <arxiv:comment>23 pages, 7 figures. Technical report on Oracle Agent Memory</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name>Richmond Alake</name>
+    </author>
+    <author>
+      <name>Cesare Bernardis</name>
+    </author>
+    <author>
+      <name>Paul Cayet</name>
+    </author>
+    <author>
+      <name>Luca Engel</name>
+    </author>
+    <author>
+      <name>Damien Hilloulin</name>
+    </author>
+    <author>
+      <name>Sungpack Hong</name>
+    </author>
+    <author>
+      <name>Allen Hosler</name>
+    </author>
+    <author>
+      <name>Nickolas Kavantzas</name>
+    </author>
+    <author>
+      <name>Ingo Kossyk</name>
+    </author>
+    <author>
+      <name>Son Le</name>
+    </author>
+    <author>
+      <name>Rhicheek Patra</name>
+    </author>
+    <author>
+      <name>Kartik Talamadupula</name>
+    </author>
+    <author>
+      <name>Valentin Venzin</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2611.05791v1</id>
+    <title>FlyHash for LLM Agent Memory: An Empirical Validation and a New Application</title>
+    <updated>2026-11-04T00:57:24Z</updated>
+    <link href="https://arxiv.org/abs/2611.05791v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2611.05791v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Large language model (LLM) agents increasingly rely on external memory stores to retain information across conversations, typically via dense vector embeddings searched with approximate nearest-neighbor methods. The fruit fly's olfactory circuit computes a locality-sensitive hash of sensory input using a strikingly different mechanism - sparse random projection followed by winner-take-all competition - and prior work (Dasgupta et al., 2017) showed this scheme, dubbed FlyHash, preserves neighbor structure better per bit than conventional random-hyperplane hashing (SimHash) on several benchmarks. We apply FlyHash, to our knowledge for the first time, to LLM agent memory retrieval, and ask three questions a practitioner actually needs answered: does the quality advantage hold under a correctly matched-bit protocol (it does, robustly, across 10 seeds and four datasets spanning two modalities, with one specific, previously undocumented comparison pitfall identified and corrected along the way); does that advantage translate into real memory and latency savings, including against the dense-vector indexing (HNSW) practitioners default to today (no: at equal bits FlyHash's codes are larger and slower to compare than SimHash's, and HNSW dominates both hash methods at ordinary scale; a sparse-set comparison we introduce recovers most but not all of a naive latency gap, leaving hashing's practical case narrower and more specific than the quality result alone implies); and does the advantage survive genuine, non-circular agent-memory relevance labels rather than the nearest-neighbor-by-embedding proxy this literature otherwise relies on (it does). We report all three answers precisely, including the two that narrow rather than flatter the headline result, and release our implementation, a working agent-memory demo, and a full account of the methodological pitfalls we found and corrected.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-11-04T00:57:24Z</published>
+    <arxiv:comment>19 pages. Code, data and interactive demo: https://github.com/mohanji/flyhash-agent-memory (archived at https://doi.org/10.5281/zenodo.23903302)</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name>Mohan Bheemadolu</name>
+    </author>
+    <author>
+      <name>Chrisogonas O. Odhiambo</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2603.04428v1</id>
+    <title>Agent Memory Below the Prompt: Persistent Q4 KV Cache for Multi-Agent LLM Inference on Edge Devices</title>
+    <updated>2026-02-17T05:46:20Z</updated>
+    <link href="https://arxiv.org/abs/2603.04428v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2603.04428v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Multi-agent LLM systems on edge devices face a memory management problem: device RAM is too small to hold every agent's KV cache simultaneously. On Apple M4 Pro with 10.2 GB of cache budget, only 3 agents fit at 8K context in FP16. A 10-agent workflow must constantly evict and reload caches. Without persistence, every eviction forces a full re-prefill through the model -- 15.7 seconds per agent at 4K context. We address this by persisting each agent's KV cache to disk in 4-bit quantized format and reloading it directly into the attention layer, eliminating redundant O(n) prefill computation via direct cache restoration. The system comprises three components: a block pool providing per-agent isolated Q4 KV caches in safetensors format, a BatchQuantizedKVCache for concurrent inference over multiple agents' quantized caches, and cross-phase context injection that accumulates attention state across conversation phases without re-computation. Evaluated on three architectures (Gemma 3 12B, dense GQA, 48 layers; DeepSeek-Coder-V2-Lite 16B, MoE MLA, 27 layers; Llama 3.1 8B, dense GQA, 32 layers), cache restoration reduces time-to-first-token by up to 136x (Gemma: 22--136x at 4K--32K; DeepSeek: 11--76x at 4K--32K; Llama: 24--111x at 4K--16K; 3--10x at 1K). Q4 quantization fits 4x more agent contexts into fixed device memory than FP16. Perplexity measured with actual Q4 KV caches shows -0.7% for Gemma, +2.8% for Llama, and +3.0% for DeepSeek. Open-source at https://github.com/yshk-mxim/agent-memory</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-02-17T05:46:20Z</published>
+    <arxiv:comment>24 pages, 6 figures, 16 tables. Open-source implementation at https://github.com/yshk-mxim/agent-memory</arxiv:comment>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name>Yakov Pyotr Shkolnikov</name>
+    </author>
+  </entry>
+</feed>

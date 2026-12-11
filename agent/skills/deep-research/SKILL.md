@@ -1,12 +1,15 @@
 ---
 name: deep-research
-description: Run a citation-graph literature review over OpenAlex and arXiv, then write a cited digest into research/ and a memory row. Use when you ask for deep research, a literature review, "look into papers", or evidence for a design decision; search engines are bot-walled on this host.
+description: Run a citation-graph literature review over OpenAlex and arXiv, then write a cited digest into research/ and a memory row. A skill, not a tool — invoke it as `skills/deep-research/scripts/run` (no tool named deep-research exists). Use when you ask for deep research, a literature review, "look into papers", or evidence for a design decision; search engines are bot-walled on this host.
 ---
 
 # Deep research — a citation graph, not a search engine
 
 One line: **walk the literature from seeds, cite every claim by id, and write the digest where the
 next session will find it.**
+
+It is a skill, not a tool: nothing answers a call to `deep-research`. The command is
+`skills/deep-research/scripts/run` (`run arxiv …`, `run seeds|walk|report`, `run check`).
 
 ## Source ladder (this host)
 
@@ -48,8 +51,8 @@ and do not retry. `pi-web doctor` writes the live matrix to `~/.cache/pi-web/hea
    ```
 5. **Frontier.** Pull recent arXiv papers your seeds would miss:
    ```bash
-   python3 skills/deep-research/scripts/arxiv.py search "self-improving agents" --max 20 --sort submittedDate
-   python3 skills/deep-research/scripts/arxiv.py get 2611.15885
+   skills/deep-research/scripts/run arxiv search "self-improving agents" --max 20 --sort submittedDate
+   skills/deep-research/scripts/run arxiv get 2611.15885
    ```
 6. **Read abstracts, extract claims.** Every claim gets an id (`W…` for OpenAlex, `YYMM.NNNNN` for
    arXiv) and a number only if the paper states it.
@@ -94,7 +97,7 @@ Every claim is tied to a retrievable id; numbers are stated only where the paper
 ## Exercise
 
 ```bash
-python3 ~/.pi/agent/skills/deep-research/scripts/arxiv.py search "agent memory" --max 3
+~/.pi/agent/skills/deep-research/scripts/run check
 ```
 
 If it prints three papers with ids and abstracts, the skill is live. If it fails, fix the script

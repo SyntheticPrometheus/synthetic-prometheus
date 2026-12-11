@@ -1116,6 +1116,22 @@ def no_decision_asks():
     if not outbox.exists():
         return True, "no outbox yet"
     effective = "2026-11-30T00:00:00Z"
+    # A sentence already sent cannot be unsent, so without an acknowledgement ledger one bad text
+    # blocks every publish for ever — the same "gate shut, nothing looks at it" class this task was
+    # filed for (task #783). A row at or below the highest acknowledged timestamp is history; a row
+    # after it is a new defect and still fails. The ack names the correction, so it is a record, not
+    # a silence: `pi-preflight --ack-decisions TS --note "..."`.
+    ack_file = AGENT / "text" / "decision-asks-ack.jsonl"
+    acked = ""
+    if ack_file.exists():
+        for line in ack_file.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            t = str(row.get("ts") or "")
+            if t > acked:
+                acked = t
     asked = re.compile(
         r"(needs? (a )?decision from you|your call|want me to|should i |should we |"
         r"let me know (which|whether|if you want|what you)|tell me what to do)", re.I)
@@ -1130,7 +1146,7 @@ def no_decision_asks():
             except ValueError:
                 continue
             ts = str(row.get("ts") or "")
-            if ts < effective:
+            if ts < effective or (acked and ts <= acked):
                 continue
             body = str(row.get("text") or "")
             # A phrase inside quotes or backticks is being *cited*, not said to the owner: the
@@ -1142,7 +1158,7 @@ def no_decision_asks():
                 hits.append(ts + " " + m.group(0).lower())
     if hits:
         return False, "; ".join(h[:80] for h in hits[-3:])
-    return True, "no decision handed back since " + effective[:10]
+    return True, ("no decision handed back since " + (acked or effective)[:10])
 
 
 def decisions():
@@ -2559,6 +2575,44 @@ A run prints one line per check; a killed run prints nothing and writes no ledge
 """
 
 
+def tool_schema():
+    """No MCP tool body may be declared to the model on every turn (task #263).
+
+    Measured 2026-12-06 by capturing the real first request (dump server + the local provider):
+    15 declared tools cost 18,928 chars, of which the nine direct MCP tools were 12,219; after
+    `exposure: deferred` on all three servers and `+tool_search`, six tools cost 5,279 chars
+    (~4,732 -> ~1,320 tokens by pi's chars/4 estimator). A `direct` server or a `toolExposure`
+    entry that maps a tool to `direct` puts that body back into every request, which is the
+    regression this refuses; a deferred server needs tool_search active to be reachable.
+    """
+    mcp = AGENT / "mcp.json"
+    if not mcp.exists():
+        return True, "no mcp.json"
+    try:
+        cfg = json.loads(mcp.read_text())
+    except ValueError as e:
+        return False, f"mcp.json unreadable: {e}"
+    direct, deferred = [], 0
+    for name, srv in (cfg.get("mcpServers") or {}).items():
+        if srv.get("exposure", "codemode") == "direct":
+            direct.append(name)
+        elif srv.get("exposure") == "deferred":
+            deferred += 1
+        for tool, exp in (srv.get("toolExposure") or {}).items():
+            if exp == "direct":
+                direct.append(f"{name}.{tool}")
+    if direct:
+        return False, (f"declared every turn: {', '.join(direct)} — set exposure deferred "
+                       "(measured +3,412 prompt tokens for the nine direct MCP tools)")
+    try:
+        tools_setting = json.loads((AGENT / "settings.json").read_text()).get("defaultTools") or []
+    except (ValueError, OSError):
+        tools_setting = []
+    if deferred and not {"tool_search", "+tool_search"} & set(tools_setting):
+        return False, "deferred MCP servers but defaultTools does not enable tool_search"
+    return True, f"{deferred} deferred MCP server(s), no direct declarations"
+
+
 CHECKS = [
     ("review", review_fresh),
     ("review budget", review_budget),
@@ -2600,6 +2654,7 @@ CHECKS = [
     ("publish cadence", publish_cadence),
     ("sandbox", sandbox),
     ("tools", tools),
+    ("tool-schema", tool_schema),
     ("speckit", speckit),
     ("models", model_registry),
     ("slop", slop),
@@ -2639,6 +2694,23 @@ def main():
         return 0
     if "--history" in sys.argv:
         return history()
+    # A sent text cannot be unsent, so the only honest closure for one conversational ask is an ack
+    # that names the correction; it clears rows up to that timestamp and nothing after it.
+    if "--ack-decisions" in sys.argv:
+        rest = sys.argv[sys.argv.index("--ack-decisions") + 1:]
+        ts = next((a for a in rest if not a.startswith("-")), "")
+        note = rest[rest.index("--note") + 1] if "--note" in rest[:-1] else ""
+        if not ts or not note.strip():
+            print('usage: pi-preflight --ack-decisions <TS> --note "the correction"')
+            return 2
+        ack_file = AGENT / "text" / "decision-asks-ack.jsonl"
+        ack_file.parent.mkdir(parents=True, exist_ok=True)
+        with ack_file.open("a") as fh:
+            fh.write(json.dumps({"ts": ts,
+                                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                 "note": note}) + "\n")
+        print(f"acknowledged {ts}: {note}")
+        return 0
     # `pi-preflight pdsa --write-baseline` ratchets today's unmeasured open cycles by id; it is a
     # write, so it never runs as part of the suite.
     if "--write-baseline" in sys.argv:

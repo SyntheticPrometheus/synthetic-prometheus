@@ -17,6 +17,10 @@ never for role-play. Output tokens are the expensive ones; children return folds
 3. **WIP ≤ what can be integrated.** Little's law: cycle time = WIP / throughput. Four concurrent
    children is the cap; eight per fan-out is the ceiling, not a target.
 4. **Contract before dispatch (Definition of Ready).** Missing ACCEPTANCE or SCOPE means not ready.
+   An exploration dispatch (recon/understand/research) also names a `--plan` file and appends one
+   line per step; a run that adds no line is refused as `failed` (`pi-delegate run`). A verifier's
+   `pass` quotes the ACCEPTANCE line (`--criterion`), so the spec is audited rather than the child's
+   narrative (Knuth cycles, `research/rr/knuth-claude-cycles.md`).
 5. **Authority comes from reproduced evidence, never from an agent's name.** A fold is an address;
    the parent re-reads one reference, the verifier re-runs the command.
 
@@ -496,6 +500,34 @@ task while the count is non-zero.
 
 ## 10. Changelog
 
+- **v4.7 (2026-12-06, `delegation-retro`)** — one verdict judges one row. Study artefact
+  `delegation/retro-2026-12-06.json` (`pi-delegate flow --days 30`): 181 dispatches, 125 verified
+  (113 pass / 12 fail), 56 expired, first-pass yield 0.904, rework 0.096, wall median 37.8 s
+  p90 123.9 s, $6.835, **$0.0547 per verified pass** (10,666 out-tok). Windows 68: 50 verified
+  (5 pass / 45 fail), 18 expired, window yield 0.10.
+
+  **v4.5's falsifier resolved, in its own terms:** `verifier/verify` now reads 13 rows, 3 judged
+  passes, 0 fails, 10 expired, **mean 0.80** — at the ≥0.8 branch, so the 2026-11-29 MEASURE line
+  was a reporting gap, not an independence cue served badly. Coverage is still 3/13 (23%), so the
+  cell stays a MEASURE; it is not promoted on three rows.
+
+  **Instrument defect found and fixed the same turn:** `task_sha` hashes the task *text*, so the
+  four dispatches of the "Is 2+2 four?" probe shared one sha and a single `fail` verdict joined all
+  four rows — `report` read `bulker/other` as 4 verified failures (mean 0.17) and emitted its only
+  DROP from a probe. `posteriors` now lets a verdict claim one dispatch row, the newest of its sha
+  with `ts <= verdict ts`; the older duplicates stay unverified. Re-measured after the fix:
+  `bulker/other` 4 rows, 1 fail, 3 unverified, mean 0.33, and its proposal is MEASURE, not DROP.
+  Pinned in `tests/pi-delegate.sh` ("one verdict is counted once, not once per duplicate row").
+
+  `verifier-spec` is **0/14**: no historical verifier pass quotes its acceptance line. The gate
+  that refuses such a pass is in the tree and pinned (task #265's criterion check), so this is a
+  pre-gate population, not a live hole — the next retro's number is what tests the gate.
+
+  **Not promoted:** the 19 KEEPs the posteriors support restate §1a's existing defaults, and the
+  only DROP the report had was the probe artefact above; no cue-table change this cycle (v4's gate
+  limit stands). Falsifier for this entry: the next retro shows `verifier-spec` with at least one
+  quoted criterion among post-gate verifier passes, and `bulker/other`'s fail column equal to its
+  verdict count rather than its row count.
 - **v4.6 (2026-12-04, task #111)** — tester-lens yield measured on 3 real changes (§1e.1):
   keep `oracle` ($0.0169/unique root, 0 false) and `state` (1 unique, n=1), cut `boundaries`
   (0 unique, 1 false) and `recovery` (0 unique, 2 false). Solo found 2 of 3 seeded defects, the

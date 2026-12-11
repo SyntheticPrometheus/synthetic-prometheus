@@ -26,6 +26,13 @@ Options: `--since 24h|7d|YYYY-MM-DD|all`, `--cwd SUBSTR`, `--out FILE`, `--json`
 It is a finder, not a judge. Read the excerpts; the context decides whether a signal is a
 missing skill or just a hard task.
 
+## Price the friction first
+
+Run `bin/pi-tok-audit --since 7` before mining: it buckets the same journals by stored chars
+(thinking / assistant text / tool results / user) and prints the billed input, cacheRead, output and
+cost. Friction you can see in the token split (tool output at 54.9% of stored volume, 2026-12-10)
+outranks a prose annoyance found in a transcript — fix the expensive class first.
+
 ## Classify each signal
 
 | Signal | Artifact |

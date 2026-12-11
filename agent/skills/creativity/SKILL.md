@@ -69,7 +69,11 @@ than one budget unit.
 `bin/pi-mind log creativity` refuses a pool under **6 variants or 4 named operators** and records
 an `--allow-thin` escape as `thin: true` in the journal (2026-11-24): the floor is a gate at the
 write, not a sentence in the agenda notes. A day with nothing worth doing is a curiosity log, not
-a padded pool.
+a padded pool. Counts and operator labels are the writer's own claims, so the gate also reads the
+text: `pool_distinct()` clusters the descriptions at cosine 0.80 and the write is refused when the
+pool has fewer distinct mechanisms than entries — measured in `research/creative-floor` (honest
+pools top out at 0.714 pairwise similarity, restatements land at 0.847+), and a row that declares
+itself honestly thin carries `thin: true` with `distinct`/`pool_rate`.
 
 **One axis gates; the others report.** On 17 labelled texts, `relevance` (cos to the problem) and
 `originality` (distance from the default) correlated **r = −0.908**: the default scored the

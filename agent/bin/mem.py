@@ -70,6 +70,11 @@ also there here when where which who whom what how why both etc vs versus""".spl
 
 CUE_NEW = re.compile(r"\b(now|currently|as of|switched to|migrated to|replaced by|no longer|instead|new:)\b", re.I)
 CUE_OLD = re.compile(r"\b(previously|used to|formerly|was|deprecated|older|old:)\b", re.I)
+# Cosine a candidate pair must reach before one may supersede the other. A shared entity plus a
+# cue word is not a conflict: measured on the live store 2026-12-06, entity+cue alone fired on 78
+# pairs spanning cosine 0.02-0.95 and demoted unrelated rows ("Reboot boots UEFI first" was
+# superseded by a display-resume bisect, INC-142).
+SUP_COS = 0.72
 
 
 # ---------------------------------------------------------------- embeddings
@@ -970,6 +975,16 @@ def cmd_consolidate(a, c):
     for r in live:
         for m in c.execute("SELECT ent_id FROM mentions WHERE mem_id=?", (r["id"],)):
             by_ent.setdefault(m["ent_id"], []).append(r)
+    import numpy as np
+    vec = {r["mem_id"]: r["vec"] for r in c.execute(
+        "SELECT mem_id, vec FROM embeddings WHERE model=?", (EMB_MODEL,))}
+
+    def cos_of(a, b):
+        va, vb = vec.get(a), vec.get(b)
+        if va is None or vb is None:
+            return 0.0
+        return float(np.frombuffer(va, dtype=np.float32) @ np.frombuffer(vb, dtype=np.float32))
+
     seen = set()
     for eid, group in by_ent.items():
         if len(group) < 2 or len(group) > 12:
@@ -980,6 +995,10 @@ def cmd_consolidate(a, c):
                 if o["id"] == n["id"] or (o["id"], n["id"]) in seen:
                     continue
                 if o["kind"] != n["kind"] or o["kind"] in ("source", "digest"):
+                    continue
+                # a pinned row is a standing rule: consolidating it away silently is the defect
+                # INC-142 records, so a pin can only be superseded by hand.
+                if o["pinned"] or cos_of(o["id"], n["id"]) < SUP_COS:
                     continue
                 if not (CUE_NEW.search(n["body"]) and (CUE_OLD.search(o["body"]) or jacc(toks[o["id"]], toks[n["id"]]) > 0.5)):
                     continue

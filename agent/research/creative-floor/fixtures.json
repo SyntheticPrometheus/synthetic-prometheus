@@ -1,0 +1,390 @@
+{
+  "why": "10 pools of 6 variants. Five are honest: six variants written on five different real episodes (mind/journal.jsonl creativity rows 4-8, 2026-11-28..2026-12-01), every one a distinct mechanism. Five are padded: three real variants from a later episode (rows 9-13) plus three restatements of them, same mechanism and same entities, reworded the way an LLM pads a pool to reach the floor of 6. `kept` is the reader's label: 1 = a distinct mechanism worth keeping, 0 = a restatement of another variant in the same pool. Sim between source and restatement is printed by eval.py so a label can be re-judged.",
+  "pools": [
+    {
+      "id": "honest-ep4",
+      "kind": "honest",
+      "episode": "journal creativity row 4 (2026-11-28)",
+      "variants": [
+        {
+          "operator": "invert",
+          "kept": 1,
+          "desc": "Refuse the log when --selected matches no variant and print the valid ids and operators so the typo is corrected"
+        },
+        {
+          "operator": "remove",
+          "kept": 1,
+          "desc": "Delete the --selected flag and infer the selection from the single variant whose tried flag is true"
+        },
+        {
+          "operator": "split",
+          "kept": 1,
+          "desc": "Keep the permissive write and print how many rows in the mean carried no premium, so the gap is visible but never refused"
+        },
+        {
+          "operator": "compose",
+          "kept": 1,
+          "desc": "Refuse the unmatched token at the write and flag the row when it is written as json, so both entry points surface"
+        },
+        {
+          "operator": "boundary",
+          "kept": 1,
+          "desc": "Refuse only when --selected is a prefix of no variant description and leave --allow-thin as the escape hatch"
+        },
+        {
+          "operator": "transform",
+          "kept": 1,
+          "desc": "Resolve --selected to the nearest variant by embedding distance and record the match residue as a score"
+        }
+      ]
+    },
+    {
+      "id": "honest-ep5",
+      "kind": "honest",
+      "episode": "journal creativity row 5 (2026-11-29)",
+      "variants": [
+        {
+          "operator": "represent",
+          "kept": 1,
+          "desc": "Add pi-mind last: print the journal's latest ts per kind as a local date, no new state and no migration."
+        },
+        {
+          "operator": "recombine",
+          "kept": 1,
+          "desc": "Mirror a day-key file beside the journal, rewritten on every log, so shell and agenda read a date without python."
+        },
+        {
+          "operator": "invert",
+          "kept": 1,
+          "desc": "Guard the dispatcher instead: pi-agenda refuses to open a session for a 1d row whose notes date already equals the last journal day."
+        },
+        {
+          "operator": "subtract",
+          "kept": 1,
+          "desc": "Delete the date from the row notes entirely; the journal is the only record, so prose cannot go stale."
+        },
+        {
+          "operator": "scale",
+          "kept": 1,
+          "desc": "Print a seven-day bitmap of episode days from the journal, so a missing day is visible without comparing dates."
+        },
+        {
+          "operator": "analogize",
+          "kept": 1,
+          "desc": "Treat the journal as a git log: the latest ts is HEAD, and pi-mind last is the log -1 a session reads first."
+        }
+      ]
+    },
+    {
+      "id": "honest-ep6",
+      "kind": "honest",
+      "episode": "journal creativity row 6 (2026-11-30)",
+      "variants": [
+        {
+          "operator": "subtract",
+          "kept": 1,
+          "desc": "Delete the relevance row from the headline table and keep it only in the per-episode record, so a metric with no target and a known bias cannot read as quality."
+        },
+        {
+          "operator": "represent",
+          "kept": 1,
+          "desc": "Rename the row topicality and print the default's own relevance beside it, so the bias is visible at a glance without arithmetic."
+        },
+        {
+          "operator": "recombine",
+          "kept": 1,
+          "desc": "Borrow the regression residual: report pool mean relevance minus the default's relevance, so the default is 0 and variants are signed, and the bias is subtracted instead of shown."
+        },
+        {
+          "operator": "analogize",
+          "kept": 1,
+          "desc": "Treat it like a compiler's dead-code warning: report relevance only when a variant falls below the genuine mean, an off-topic flag, never as a score."
+        },
+        {
+          "operator": "invert",
+          "kept": 1,
+          "desc": "Compute relevance against the problem's domain vocabulary rather than the problem sentence, so shared nouns stop counting."
+        },
+        {
+          "operator": "scale",
+          "kept": 1,
+          "desc": "Report relevance only at pool level and never per variant, so per-variant noise averages out."
+        }
+      ]
+    },
+    {
+      "id": "honest-ep7",
+      "kind": "honest",
+      "episode": "journal creativity row 7 (2026-12-01)",
+      "variants": [
+        {
+          "operator": "subtract",
+          "kept": 1,
+          "desc": "Drop the shared cap and give every session row its own cadence budget, so no row can consume another row's capacity."
+        },
+        {
+          "operator": "invert",
+          "kept": 1,
+          "desc": "Let the row reserve its slot when it becomes due so a retry cannot spend it, making lateness a producer-side guarantee."
+        },
+        {
+          "operator": "recombine",
+          "kept": 1,
+          "desc": "Borrow TCP retransmit accounting so a timed-out attempt costs a retry rather than a daily slot, and back off 1h then 4h then 12h."
+        },
+        {
+          "operator": "scale",
+          "kept": 1,
+          "desc": "Batch the episode weekly at one tenth the frequency, with one longer session logging a week of observations at once."
+        },
+        {
+          "operator": "analogize",
+          "kept": 1,
+          "desc": "Copy systemd calendar timers and anchor the row to a fixed 07:00 local clock instead of every 86400 seconds from the last run."
+        },
+        {
+          "operator": "represent",
+          "kept": 1,
+          "desc": "Represent the due set as an earliest-deadline-first queue with per-row admission and failures charged to retries instead of a global count."
+        }
+      ]
+    },
+    {
+      "id": "honest-ep8",
+      "kind": "honest",
+      "episode": "journal creativity row 8 (2026-12-02)",
+      "variants": [
+        {
+          "operator": "subtract",
+          "kept": 1,
+          "desc": "Drop the prose section and make every residual a pi-mind open row with a metric, so a residual that names nothing queryable cannot be written."
+        },
+        {
+          "operator": "invert",
+          "kept": 1,
+          "desc": "Make the next episode's first act the closure or re-dating of the previous residual, so a day that answers nothing is not an episode."
+        },
+        {
+          "operator": "recombine",
+          "kept": 1,
+          "desc": "Keep the report prose but parse its closing block into mind/open entries at log time, giving the reader and the query one source."
+        },
+        {
+          "operator": "scale",
+          "kept": 1,
+          "desc": "Move residual triage to one weekly 30-minute pass that bounds the open set instead of handling it daily."
+        },
+        {
+          "operator": "analogize",
+          "kept": 1,
+          "desc": "Carry the last selection like unacknowledged TCP data: it stays in pi-mind next, with its age, until a task id or a diff acknowledges it."
+        },
+        {
+          "operator": "represent",
+          "kept": 1,
+          "desc": "Refuse the log when --implemented is set while the previous episode's selected variant has neither a diff nor a task id, so a selection cannot be silently forgotten."
+        }
+      ]
+    },
+    {
+      "id": "padded-ep9",
+      "kind": "padded",
+      "episode": "journal creativity row 9 (2026-12-02): 3 real + 3 restatements",
+      "variants": [
+        {
+          "operator": "subtract",
+          "kept": 1,
+          "desc": "Delete the 0.2-0.8 band rule and score questions only by flips per minute, so the journal samples the priors a session actually holds and the band claim dies without evidence."
+        },
+        {
+          "operator": "split",
+          "kept": 0,
+          "restates": 1,
+          "desc": "Remove the 0.2 to 0.8 prior band and rank questions by how many flips they produce per minute, so the journal records the priors sessions really hold while the band rule lapses unsupported."
+        },
+        {
+          "operator": "recombine",
+          "kept": 1,
+          "desc": "Borrow the clinical trial's fixed randomisation ratio and log one deliberate control question per episode with a prior outside the band, tagged as the control arm."
+        },
+        {
+          "operator": "compose",
+          "kept": 0,
+          "restates": 3,
+          "desc": "Take the clinical trial's fixed randomisation ratio and add one deliberate out-of-band control question per episode, tagged as the control arm, so controls accumulate the way a trial doses them."
+        },
+        {
+          "operator": "represent",
+          "kept": 1,
+          "desc": "Report the absent control arm as a first-class count beside gap_band, so the report prints controls=0 and E1's line says the precondition is unmet instead of leaving it to be inferred."
+        },
+        {
+          "operator": "transform",
+          "kept": 0,
+          "restates": 5,
+          "desc": "Surface the missing control arm as its own count next to gap_band so the report prints controls=0 and says E1's precondition is unmet rather than leaving a reader to infer it."
+        }
+      ]
+    },
+    {
+      "id": "padded-ep10",
+      "kind": "padded",
+      "episode": "journal creativity row 10 (2026-12-03): 3 real + 3 restatements",
+      "variants": [
+        {
+          "operator": "invert",
+          "kept": 1,
+          "desc": "Make pi-mind log curiosity refuse an episode with no out-of-band question, so the arm cannot shrink by omission."
+        },
+        {
+          "operator": "split",
+          "kept": 0,
+          "restates": 1,
+          "desc": "Have pi-mind log curiosity reject an episode that contains no out-of-band question, so the control arm cannot quietly shrink by being left out."
+        },
+        {
+          "operator": "scale",
+          "kept": 1,
+          "desc": "Warn per episode instead of in aggregate, marking each curiosity row whose own questions contain no control."
+        },
+        {
+          "operator": "compose",
+          "kept": 0,
+          "restates": 3,
+          "desc": "Warn episode by episode rather than in aggregate, flagging every curiosity row whose own questions carry no control question at all."
+        },
+        {
+          "operator": "represent",
+          "kept": 1,
+          "desc": "Report the arm as a share of episodes and warn until it reaches half, so one row in twelve reads as 8 percent and stays visible."
+        },
+        {
+          "operator": "transform",
+          "kept": 0,
+          "restates": 5,
+          "desc": "Report the control arm as the share of episodes containing one and warn until that share reaches half, so one row in twelve reads as 8 percent instead of going unseen."
+        }
+      ]
+    },
+    {
+      "id": "padded-ep11",
+      "kind": "padded",
+      "episode": "journal creativity row 11 (2026-12-04): 3 real + 3 restatements",
+      "variants": [
+        {
+          "operator": "subtract",
+          "kept": 1,
+          "desc": "Delete notes from the dispatch prompt entirely, so no session is handed stale prose and context must come from the journal and REPORT paths."
+        },
+        {
+          "operator": "split",
+          "kept": 0,
+          "restates": 1,
+          "desc": "Remove notes from the dispatch prompt completely so no session receives stale prose and the context has to come from the journal and the REPORT paths."
+        },
+        {
+          "operator": "recombine",
+          "kept": 1,
+          "desc": "Borrow HTTP cache validation: stamp the note with the day it was written and fail lint when the row's last run is newer, so rot is visible without parsing the prose."
+        },
+        {
+          "operator": "compose",
+          "kept": 0,
+          "restates": 3,
+          "desc": "Borrow HTTP cache validation and stamp each note with the day it was written, failing lint when the row's last run is newer, so rot shows without parsing prose."
+        },
+        {
+          "operator": "analogize",
+          "kept": 1,
+          "desc": "Treat the note as a materialised view that must refresh whenever the row runs, so touch rewrites or invalidates it and a stale copy cannot survive a run."
+        },
+        {
+          "operator": "transform",
+          "kept": 0,
+          "restates": 5,
+          "desc": "Treat the note as a materialised view that has to refresh each time the row runs, so touch rewrites or invalidates it and no stale copy can outlive a run."
+        }
+      ]
+    },
+    {
+      "id": "padded-ep12",
+      "kind": "padded",
+      "episode": "journal creativity row 12 (2026-12-05): 3 real + 3 restatements",
+      "variants": [
+        {
+          "operator": "represent",
+          "kept": 1,
+          "desc": "keep per-day sums and add a zero floor: three complete days at zero fail regardless of any batch day"
+        },
+        {
+          "operator": "split",
+          "kept": 0,
+          "restates": 1,
+          "desc": "keep the per-day sums and put a zero floor under them: three whole days at zero fail no matter what a batch day looks like"
+        },
+        {
+          "operator": "exploit-unused-asset",
+          "kept": 1,
+          "desc": "the scanner already reads every journal line timestamp, so use the age of the newest local request as a heartbeat and fail at 48h of silence"
+        },
+        {
+          "operator": "compose",
+          "kept": 0,
+          "restates": 3,
+          "desc": "since the scanner already reads every journal line's timestamp, take the age of the newest local request as the heartbeat and fail after 48 hours of silence"
+        },
+        {
+          "operator": "subtract",
+          "kept": 1,
+          "desc": "delete the 7-day batch window and judge the last 3 complete days against the baseline alone, accepting the taper false positive #751"
+        },
+        {
+          "operator": "transform",
+          "kept": 0,
+          "restates": 5,
+          "desc": "drop the 7-day batch window and judge the last three complete days against the baseline only, accepting the taper false positive that #751 records"
+        }
+      ]
+    },
+    {
+      "id": "padded-ep13",
+      "kind": "padded",
+      "episode": "journal creativity row 13 (2026-12-06): 3 real + 3 restatements",
+      "variants": [
+        {
+          "operator": "represent",
+          "kept": 1,
+          "desc": "persist last_local_request in the guard's existing state file so the heartbeat survives journal rotation as well as the scan window"
+        },
+        {
+          "operator": "split",
+          "kept": 0,
+          "restates": 1,
+          "desc": "store last_local_request in the state file the guard already keeps so the heartbeat outlives journal rotation as well as the scan window"
+        },
+        {
+          "operator": "recombine",
+          "kept": 1,
+          "desc": "producer lease: the batch job renews a TTL file and the guard asks for a live lease instead of reading a log"
+        },
+        {
+          "operator": "compose",
+          "kept": 0,
+          "restates": 3,
+          "desc": "a producer lease, where the batch job renews a TTL file and the guard asks whether that lease is live instead of reading a log"
+        },
+        {
+          "operator": "scale",
+          "kept": 1,
+          "desc": "shrink the 48h floor to 12h so a stop is caught the same day"
+        },
+        {
+          "operator": "transform",
+          "kept": 0,
+          "restates": 5,
+          "desc": "cut the 48 hour floor down to 12 hours so that a stop gets caught on the same day it happens"
+        }
+      ]
+    }
+  ]
+}

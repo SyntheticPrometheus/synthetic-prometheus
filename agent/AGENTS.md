@@ -109,6 +109,12 @@ at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs ou
   scaffolds `.specify/` with `--integration none` (the `pi` integration also writes nine `.pi/prompts/speckit.*.md`,
   148K measured, duplicating the skills), and `bin/pi-speckit check` fails a half-tree, a broken script, duplicate
   prompts or CLI/scaffold skew.
+- **A tool body is loaded on demand, not declared every turn** (task #263, measured 2026-12-06): the
+  real first request declared 15 tools for 18,928 chars (~4.7k tokens), 12,219 of them the nine
+  `direct` MCP tools; `mcp.json` sets `exposure: deferred` on laya/repomap/web and `settings.json`
+  enables `tool_search`, which took it to six tools / 5,279 chars (~1.3k tokens), verified end to end
+  (search found `web_search`, the call returned). `bin/pi-preflight`'s `tool-schema` check refuses a
+  `direct` server, a `direct` `toolExposure` entry, or deferred servers with no `tool_search`.
 - **Interface order** (browser is last resort): **MCP tool or real API** → **shell** against the same API →
   **browser/GUI** only when no API exists or it is credential-walled (say so in one line). Prefer a *persistent*
   credential to scripted clicks: those die with the session. Internet: `web_search`/`web_get`/`web_api`
@@ -166,9 +172,12 @@ at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs ou
   versions named), and an unresolvable or cache-aged version is exit 2, never fresh. "Pacman says it is
   current" answers a different question — Arch's `llama-cpp` was 567 builds behind upstream the day this
   was written. Registry `techwatch/instruments.json`, weekly `instruments` row, new instruments get an
-  entry. The reflex, not the reminder: any sentence of the form "X cannot / does not / is unsupported" is
-  a measurement of X *with* an instrument, so name the instrument and its version first — if it is the
-  distro's copy of a fast-moving runtime, check upstream before the negative becomes a task.
+  entry. A registry entry may also carry `runs` — the version of the binary *answering right now* — and
+  a `runs` that differs from the measured `local` is `mismatch`, exit 1 (2026-12-10, INC-147: the registry
+  dated a prebuilt b12925 while the router answered from pacman's b12359, so "fresh" described a binary
+  nothing used). The reflex, not the reminder: any sentence of the form "X cannot / does not / is
+  unsupported" is a measurement of X *with* an instrument, so name the instrument and its version first —
+  if it is the distro's copy of a fast-moving runtime, check upstream before the negative becomes a task.
 - **Updates run on a clock, not on memory** (user, 2026-11-20): `bin/pi-update` owns both sides. `check`
   measures with a throw-away sync db (never `pacman -Sy <pkg>` — that partial upgrade is the failure this
   avoids), `apply` runs **detached** as the weekly `updates` row: snap-pac's automatic pre/post snapshot,
@@ -257,7 +266,10 @@ for the next slot (user, 2026-11-17). Behind-ness is the strike column of `pi-ag
 row files one task, not one per tick (`file_failure`). **A task filed because a command fails names that
 command** (`--gate "bin/pi-research check"` → `ref gate:<cmd>`): `pi-agenda lint` re-runs it, and an open task
 whose gate now exits 0 is a FAIL until it is closed — four tasks about one green research gate bought four
-sessions before that existed (INC-121).
+sessions before that existed (INC-121). **The same gate goes on a task that asks for a commit**
+(`--ref "gate:git diff --quiet HEAD -- bin/pi-cadence tests/pi-cadence.sh"`): a tree lease can refuse the
+commit and the work can land in a later session's commit, so the task sits open against a clean tree and
+`pi-agenda lint` cannot say so (task #538, open 10 days on a fix committed four days after it was filed).
 
 ## PDSA — self-improving by default
 
@@ -280,6 +292,12 @@ license (cite and link). `bin/pi-publish` builds a sanitized allowlist snapshot 
 for `github.com/SyntheticPrometheus/synthetic-prometheus`; gates are `PUBLISHING.md`, `pi-preflight`,
 `pi-publish.timer`. `bin/pi-secret` (`pass`, GPG) is the only place a password may live — generated, never reused,
 never written to disk, git, memory or chat (`PASSWORDS.md`); keys stay in `auth.json`/env, never code.
+- **A pre-ship audience review is a blind A/B against a control that removes the claim** (task #486,
+  proof `~/Projects/overfit/design/audience.mjs`): `bin/pi-audience pack|rate|submit|score` takes two
+  artifacts, counterbalances the order, rates engagement per step 1-5 and freezes the gate at pack time
+  in `key.json`; an identity control (identical bytes), an unequal-step pair, a tampered artifact, a
+  one-rater panel and a one-order panel are all refused, so a VALID line means the panel separates the
+  build from the ablation, not that it flattered it (`tests/pi-audience.sh`).
 
 ## Texts — a text is a request, and the channel opens a session for it
 
@@ -299,3 +317,11 @@ while the user is texting; `pi-text check` (blocking in
 <topic>` means run `skills/research-to-ship` on `<topic>` (user, 2026-11-20). `pi-text`'s `route()` decides it
 before the word-count rule (`skill_call`), the prompt names the SKILL.md, and a one-typo skill name still
 resolves; the case that cost a dropped task (#306) is pinned in `tests/pi-text.sh`.
+
+**A sleep must not outlive the channel's memory** (measured 2026-12-10: the box slept 2 d 8 h with the lid shut
+on battery, and ntfy.sh keeps a message 12 h, so every text in that window was gone — `expires - time = 43200`
+on each event). `bin/pi-sleep` is the guard: the systemd sleep hook arms an RTC wake 4 h out (`pi-sleep arm`),
+so a blind window is bounded below the cache; a resume over 2 h appends `events/sleep.jsonl` and sends one text
+(`pi-sleep resume`), and a wake on a still-shut lid and battery re-suspends after a 300 s drain unless work is
+running. Verified on this hardware: `echo <epoch> > /sys/class/rtc/rtc0/wakealarm`, `systemctl suspend`, resume
+245 s later at the armed second; `tests/pi-sleep.sh` pins the arithmetic, the notice and the decision.
