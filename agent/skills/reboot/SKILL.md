@@ -100,6 +100,10 @@ channel; do not assume a panic was captured.
 
 ## Reading the state afterwards
 
+- `pi-rtc status` — the RTC alarm and its marker. A reboot that falls through to `poweroff`
+  (measured 2026-12-12: 1466 s off, `mode=cold type=acpi`, no panic) comes back only on that
+  alarm: `pi-rtc arm --secs 180` before it, `pi-rtc s5-report` compares the boot epoch with the
+  armed second so an S5 probe lands as a measurement instead of a guess.
 - `pi-boot status` exit 1 lists problems; `--json` for the full measurement.
 - `pi-boot forensics` (`--json`) answers "did the previous boot end cleanly"; `--ack` clears the
   block after a session has read `forensics/last-crash.md`.

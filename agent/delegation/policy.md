@@ -1,4 +1,4 @@
-# Delegation policy (v4.6, 2026-12-04)
+# Delegation policy (v4.7, 2026-12-17)
 
 How this agent decides *whether*, *what*, *to whom* and *in what order* to delegate. The prose is
 the hypothesis; `delegation/ledger.jsonl` and `pi-delegate flow` are the evidence. Change a rule only
@@ -308,6 +308,37 @@ harness on the next 6 cases; a lens with 0 unique roots over 6 is cut, a lens wi
 positives over 6 is cut. One silent parser would report a cheaper lens than the one measured
 (INC-65), which is why the scorer, not the prose, is pinned.
 
+### 1e.2 The falsifier applied to the next 6 changes (2026-12-17, task #733)
+
+Cases: `828b550`, `d11cef0`, `dc5e5b9`, `5c07b6e`, `460a112`, `9426cc5` — six real fix commits in
+this repo, tree = `fix^`, solo + two lenses each (18 dispatches, 120 s / 12 calls both arms,
+$0.194 total, 43 findings judged by root identity against the pre-fix tree and each fix's diff).
+
+| role | n | roots | unique | false | cost |
+|---|---|---|---|---|---|
+| solo | 5 | 8 | 2 (`attempts-alltime`, `suite-pins-shape`) | 0 | $0.0740 |
+| `boundaries` | 3 | 6 | 2 (`gate-blank`, `said-blank`) | 0 | $0.0334 |
+| `oracle` | 2 | 5 | 2 (`cooldown-flat`, `suite-pins-silence`) | 0 | $0.0287 |
+| `state` | 2 | 5 | 2 (`orphan-verdict`, `reconcile-skip`) | 0 | $0.0307 |
+| `recovery` | 3 | 3 | 1 (`stalled-default`) | 0 | $0.0270 |
+
+**Falsifier result: it did not fire. No lens is cut.** Every lens produced at least one root no
+other role found, and the false-positive count was 0 for all five arms — including `boundaries` and
+`recovery`, whose v4.6 cut is therefore refuted on fresh cases. Two measured cautions before this is
+read as a reprieve: (a) each lens ran only 3 of the 6 new cases, so its combined n with §1e.1 is
+4–5, still short of the 6 the rule asks for — the remaining 3 case/lens pairs are filed as a task;
+(b) a lens's unique root here is a *cheap* instrument defect once (a lint limit of 3, a blank
+`--gate`), which solo and the panel only see because the areas are small. Zero false positives in
+43 judged findings also means the judged bar was applied leniently: a finding was `real` when its
+repro ran twice and the pre-fix code showed the promise broken, without me re-running every repro a
+third time.
+
+Harness defect found and fixed in the same run: `pi-delegate` now requires `--plan` for an
+exploration dispatch, so 12 of the first 18 dispatches died with rc 1 and an empty fold (they were
+scored as `n=0`, which would have reported a lens as free). `dispatch()` passes
+`<role>.plan.md`; admission refusals (rc 3) also cost 4 folds and are queued with
+`PI_ADMIT_DELEGATE_WAIT` on a rerun.
+
 ## 1f. A worker that needs a model key runs behind a credential gateway (task #393)
 
 `pi-sandbox` isolates arbitrary code, but a Pi worker is not arbitrary code: it needs the model
@@ -377,7 +408,7 @@ integration point and a retrospective. This harness has the same artefacts; use 
 | Organizational artefact | Harness artefact | Rule |
 |---|---|---|
 | Backlog / epic | `pi-agenda` tasks and goals | p1 bugs preempt; a new recurring item is a row, not a system |
-| Ticket / issue | one dispatch row in `delegation/ledger.jsonl` | id = `task_sha`; never rewritten, superseded by verdict |
+| Ticket / issue | one dispatch row in `delegation/ledger.jsonl` | id = `run_id` (`task_sha` is only the text hash); never rewritten, superseded by verdict |
 | Claim / assignee lock | `bin/pi-claim` + SCOPE field | claim the tree before the first write; one writer per file |
 | Definition of Ready | `pi-delegate plan` contract check (6 fields) | <6 fields → not dispatched |
 | WIP limit | `MAX_CONCURRENCY=4`, `MAX_PARALLEL_TASKS=8` | count `pi-delegate flow`; don't raise the cap to hide a stall |
@@ -477,7 +508,8 @@ cut cost 94.2% while raising success).
 ## 9. Learn — the loop (PDSA)
 
 1. Every dispatch appends a ledger row (extension and `pi-delegate run` alike).
-2. The parent records the real outcome: `pi-delegate verdict pass|fail --sha ... --note ...`.
+2. The parent records the real outcome: `pi-delegate verdict pass|fail --run ... --note ...`
+   (`--sha` still works: it judges the newest run of that text that has no verdict).
    A text-resume window (`window:text-N`) is judged from task #N's own fate by
    `pi-delegate reconcile`, not by a parent reading a terminal; a manual window is judged by §6b.
    `pi-delegate backlog` reports the rows nobody judged without mutating the ledger, counts
@@ -500,6 +532,14 @@ task while the count is non-zero.
 
 ## 10. Changelog
 
+- **v4.8 (2026-12-19, task #982)** — a run, not a task hash, is judged. Two dispatch rows for sha
+  `802848469d16` (and four for `6512b2dad0af`) shared one verdict each, so `backlog` reported 0
+  while both runs counted as verified. Every dispatch now carries `run_id`; a verdict names the run
+  (`--run`), and `--sha` advances to the newest run of that text without a verdict instead of
+  re-judging the same row. Legacy rows keep the v4.7 join. The extension also stores the whole task
+  (it cut at 200 chars), so a panel criterion quoted from an ACCEPTANCE clause is no longer
+  recorded `criterion_unchecked`. Guard: `tests/pi-delegate.sh` pins two runs of one sha, the
+  legacy duplicate, and a criterion past char 200.
 - **v4.7 (2026-12-06, `delegation-retro`)** — one verdict judges one row. Study artefact
   `delegation/retro-2026-12-06.json` (`pi-delegate flow --days 30`): 181 dispatches, 125 verified
   (113 pass / 12 fail), 56 expired, first-pass yield 0.904, rework 0.096, wall median 37.8 s
@@ -528,6 +568,11 @@ task while the count is non-zero.
   limit stands). Falsifier for this entry: the next retro shows `verifier-spec` with at least one
   quoted criterion among post-gate verifier passes, and `bulker/other`'s fail column equal to its
   verdict count rather than its row count.
+- **v4.7 (2026-12-17, task #733)** — the §1e.1 falsifier run on the next 6 fix commits (§1e.2):
+  no lens reached 0 unique roots or 2 false positives over its cases, so nothing is cut, and the
+  v4.6 cut of `boundaries`/`recovery` does not survive fresh cases (each found a root no other role
+  did). Combined n per lens is 4–5, not 6 — the missing pairs are filed, not assumed. Harness fix:
+  `--plan` for every tester dispatch (12 folds were silently empty, INC-65 class).
 - **v4.6 (2026-12-04, task #111)** — tester-lens yield measured on 3 real changes (§1e.1):
   keep `oracle` ($0.0169/unique root, 0 false) and `state` (1 unique, n=1), cut `boundaries`
   (0 unique, 1 false) and `recovery` (0 unique, 2 false). Solo found 2 of 3 seeded defects, the

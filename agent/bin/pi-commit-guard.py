@@ -135,9 +135,20 @@ def map_problems(paths):
                        timeout=120)
     if r.returncode == 0:
         return []
-    line = next((l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l or "stale" in l),
-                "pi-map --check failed")
-    return [f"MAP.md is stale ({line.strip()[:90]}) — run bin/pi-map --write and stage MAP.md"]
+    # `pi-map --check` fails for reasons `--write` cannot clear (an undocumented top-level entry,
+    # an empty dir, an orphan tool, a stale map.json entry). Reporting all of them as "MAP.md is
+    # stale" sends the author through a --write that changes nothing and leaves the commit blocked
+    # (task #1046: three stray files named 0/1/3 at the agent root were reported as a stale index).
+    # So this partitions the FAIL lines: the MAP.md ones take --write, the rest name what to fix.
+    findings = [l.strip()[len("FAIL "):] for l in (r.stdout + r.stderr).splitlines()
+                if l.strip().startswith("FAIL ")]
+    unfixable = [f for f in findings if not f.startswith("MAP.md")]
+    problems = []
+    if len(unfixable) != len(findings):
+        problems.append("MAP.md is stale — run bin/pi-map --write and stage MAP.md")
+    for f in unfixable[:3]:
+        problems.append(f"pi-map --check: {f[:120]} (bin/pi-map --write cannot clear this)")
+    return problems or ["pi-map --check failed — run bin/pi-map --check to see the findings"]
 
 
 def claims(root: Path):
@@ -194,6 +205,9 @@ def main():
             hints.append("resolve the markers (pi-skills resolve) or unstage the file")
         if any("MAP.md is stale" in p for p in problems):
             hints.append("run bin/pi-map --write, then stage MAP.md in the same commit")
+        if any(p.startswith("pi-map --check:") for p in problems):
+            hints.append("fix the pi-map finding it names (map.json entry, stray path, empty dir, "
+                         "orphan tool); MAP.md --write does not clear it")
         if any("pi-skills verify" in p for p in problems):
             hints.append("run bin/pi-skills verify, register the edit in upstream/LOCAL-CHANGES.md")
         if any("REFUSED" in p or "owns" in p for p in problems):

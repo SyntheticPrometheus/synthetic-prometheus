@@ -162,6 +162,27 @@ and spends no tokens. A check that cannot run (exit 126/127, timeout) counts as 
 would retire a row forever. `pi-text dispatch --due --dry-run` prints the `idle` lines, so the decision is
 inspectable without scheduling anything.
 
+## Does it still reach anyone? (`bin/pi-agenda-selfcheck`)
+
+An installed timer, a written digest and a tick loop that stopped look identical from `systemctl status`, so the
+14-day measurement is a tool instead of a habit (task #639):
+
+```
+pi-agenda-selfcheck [--days 14] [--max-gap-min 60] [--json]
+```
+
+- **timers** — every `*.timer` in the systemd user unit dir plus every `timer:` row must be active; a dead unit is
+exit 1 and names the row it strands.
+- **reads** — `next` reads in the window vs the schedule's own demand (`sum 86400/every_s` over the enabled
+  `session` rows); reading less often than the schedule asks is the digest being written to nobody.
+- **ticks** — the longest gap between `tick` rows; the part of it **not** covered by a reboot (`last -x -F`), an S3
+  stretch (`journalctl` `systemd-sleep`) or an `events/sleep.jsonl` record is a stall once it passes the limit. A
+  peak gap that is a box-off is reported as explained, with the interval, not as a pass.
+
+Exit 0 only when all three are inside their bound, 1 for findings, 2 when the store cannot be read (a check
+that cannot run is not a pass). Measured 2026-12-12: 9/9 timers, 14.3 reads/day vs 4.3/day demand, and a 3410 min
+max gap explained by the 12-07/12-09 suspend. Pinned by `tests/pi-agenda-selfcheck.sh`.
+
 ## Rules
 
 - **One recurring thing = one obligation row.** Do not create a new timer for a new cadence; add
@@ -174,7 +195,8 @@ inspectable without scheduling anything.
 - **A failure becomes a priority-1 task automatically** (exec obligation non-zero, or `sync` finds
   a dead timer). Fix the class, then close the task: see INCIDENTS.md.
 - **`timer:<unit>` obligations are checks, not work.** They exist so a silent timer cannot hide:
-  `sync` strikes them when the unit is inactive or has not fired for 21 days.
+  `sync` strikes them when the unit is inactive or has not fired for 21 days. `bin/pi-agenda-selfcheck`
+  is the wider net: every timer unit, the read rate and the tick gap in one run.
 - **Goals carry numbers, not adjectives** (`gate items green 2/5`, `USDC 0/25`). `set-goal` after
   measuring; a goal that has not moved in a month is either wrong or dead — say which.
 - **Keep the default set small.** Every obligation is a claim on future attention; delete it

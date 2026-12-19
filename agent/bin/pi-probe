@@ -15,7 +15,7 @@ A probe comes in two shapes, because both are honest:
 A probe that could not run (exit 126/127, timeout, signal) is an ERROR, never a survival.
 
   pi-probe add --claim TEXT [--name SLUG] (--falsifier CMD | --holds-if CMD)... [--review-by DATE]
-  pi-probe run NAME... | --all [--timeout SEC] [--json]
+  pi-probe run NAME... | --all | --due [--timeout SEC] [--json]
   pi-probe list
 
 A **survived** run is the re-examination, so it moves review_by to run date + REVIEW_EVERY_DAYS
@@ -32,7 +32,10 @@ the exit must not mistake an incomplete run for a complete falsification.
 Records live in $PI_FALSIFY_DIR/claims/ (default ~/.pi/agent/falsify/claims), one JSON file per
 claim; PI_FALSIFY_DIR also holds pi-falsify's own last-scan.json/findings, which are not claims.
 `--all` reads claims/ only, so a scan artifact can never become a probe. Every run appends to
-falsify/log.jsonl so "I ran the falsifier" is auditable.
+falsify/log.jsonl so "I ran the falsifier" is auditable. `--due` runs exactly what `pi-probe due`
+would report — the row that exists to catch overdue claims runs them, so `due` is never a nag with
+no one holding the probe (task #1007, 2026-12-17: five claims sat past review-by while the daily
+row only printed their names).
 """
 from __future__ import annotations
 
@@ -128,11 +131,27 @@ def _date(value: str) -> str | None:
         return None
 
 
+def probe_env() -> dict:
+    """The caller's environment with this tree's bin/ in front of PATH.
+
+    A probe command is shell text I write in the agent tree (`pi-text check`, `bin/pi-tool lint`),
+    and it has to mean the same thing in every caller: an interactive shell, a session, and the
+    `probe-review` agenda row, whose systemd env carries `/usr/local/bin:/usr/bin` and no
+    `~/.pi/agent/bin` (measured 2026-12-19, task #1041: `pi-text check` exited 127 under the row
+    and 0 by hand, so text-channel-alive reported `error` for a channel that was answering).
+    """
+    env = {**os.environ, "LC_ALL": "C"}
+    bin_dir = str(AGENT / "bin")
+    parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and p != bin_dir]
+    env["PATH"] = os.pathsep.join([bin_dir, *parts])
+    return env
+
+
 def probe(mode: str, cmd: str, timeout: float) -> dict:
     """Run one probe. mode=kills fires on 0; mode=holds fires on non-zero. 126/127 -> error."""
     try:
         r = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True,
-                           timeout=timeout, env={**os.environ, "LC_ALL": "C"})
+                           timeout=timeout, env=probe_env())
         rc = r.returncode
         out, err = r.stdout, r.stderr
     except subprocess.TimeoutExpired:
@@ -170,13 +189,19 @@ def cmd_add(a) -> int:
     if not claim:
         print("refused: --claim is empty", file=sys.stderr)
         return 2
-    probes = [{"mode": "kills", "cmd": c} for c in (a.falsifier or [])]
-    probes += [{"mode": "holds", "cmd": c} for c in (a.holds_if or [])]
+    # `sh -c` on a backticked command substitutes it and runs its output instead of the command
+    # (task #959): a probe command is shell text, never markdown.
+    probes = [{"mode": "kills", "cmd": c.strip().strip("`").strip()} for c in (a.falsifier or [])]
+    probes += [{"mode": "holds", "cmd": c.strip().strip("`").strip()}
+               for c in (a.holds_if or [])]
     if not probes:
         print("refused: a claim needs at least one --falsifier or --holds-if probe",
               file=sys.stderr)
         return 2
     for p in probes:
+        if not p["cmd"]:
+            print("refused: a probe command is empty", file=sys.stderr)
+            return 2
         if p["cmd"].strip() in TRIVIAL:
             print(f"refused: {p['cmd']!r} cannot falsify anything (always or never fires)",
                   file=sys.stderr)
@@ -245,12 +270,35 @@ def _print_one(p: dict) -> None:
         print(f"COMPLETE   no ({bad} probe error{'s' if bad != 1 else ''})")
 
 
+def late_claims() -> list[tuple[str, str]]:
+    """Claims whose review-by has passed and that no probe has falsified."""
+    today = dt.date.today()
+    late = []
+    for p in claim_files():
+        try:
+            r = json.loads(p.read_text())
+        except ValueError:
+            continue
+        d = _date(r["review_by"]) if r.get("review_by") else None
+        if d and dt.date.fromisoformat(d) <= today and (r.get("last") or {}).get("verdict") != "falsified":
+            late.append((r.get("name", p.stem), d))
+    return late
+
+
 def cmd_run(a) -> int:
     names = a.names
     if a.all:
         names = [p.stem for p in claim_files()]
+    if a.due:
+        if a.all or a.names:
+            print("pi-probe run --due takes no names (it is the due set)", file=sys.stderr)
+            return 2
+        names = [name for name, _ in late_claims()]
+        if not names:
+            print(f"claims: {len(claim_files())} recorded, none due")
+            return 0
     if not names:
-        print("usage: pi-probe run NAME... | --all", file=sys.stderr)
+        print("usage: pi-probe run NAME... | --all | --due", file=sys.stderr)
         return 2
     seen: set[str] = set()
     order: list[str] = []
@@ -324,17 +372,8 @@ def cmd_show(a) -> int:
 
 
 def cmd_due(a) -> int:
-    today = dt.date.today()
-    late = []
+    late = late_claims()
     rows = claim_files()
-    for p in rows:
-        try:
-            r = json.loads(p.read_text())
-        except ValueError:
-            continue
-        d = _date(r["review_by"]) if r.get("review_by") else None
-        if d and dt.date.fromisoformat(d) <= today and (r.get("last") or {}).get("verdict") != "falsified":
-            late.append((r.get("name", p.stem), d))
     for name, d in late:
         print(f"DUE {name} — review-by {d}, still not falsified")
     if late:
@@ -387,6 +426,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("run", help="run probes and report survived / falsified / error")
     p.add_argument("names", nargs="*")
     p.add_argument("--all", action="store_true")
+    p.add_argument("--due", action="store_true",
+                   help="run exactly the claims `pi-probe due` would report")
     p.add_argument("--timeout", type=float, default=30.0)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_run)

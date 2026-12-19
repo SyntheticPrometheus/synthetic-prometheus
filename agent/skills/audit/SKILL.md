@@ -56,7 +56,14 @@ the wrong reason, and that is the normal shape of a theatre test.
 fixes the instrument instead of arguing with it.
 
 **2. Convert suspects to findings, money first.** For each suspect name the command that decides it,
-run that command, and write the finding as *number → cause → the default-if-silent cost*. The audit
+run that command, and write the finding as *number → cause → the default-if-silent cost*. A suspect
+that becomes a task is filed **with that command as `--gate`**, not with `--ref`: `ref` is one
+column, so `--ref audit --gate "…"` stores the origin and drops the command, and a task with no
+command is one `pi-agenda lint` can never close when someone else does the work — the audit filed
+the same `repo:dirty` sweep on three consecutive scans that way (#954, INC-194). Keep the origin in
+`--source`. The pack prints the exact line for `repo:dirty` (gate:
+`skills/audit/scripts/window.py dirty`, the same count the REPO section prints) and prints the open
+task's id instead when one already carries it. The audit
 that produced this skill found that 63% of a $14/day burn sat above a context ceiling that
 `settings.json` claimed to enforce — that ordering (money, then correctness, then tidiness) is the
 standing rule, because the only finding that ends the whole setup is the one that ends funding.

@@ -66,7 +66,7 @@ the only lever that costs nothing, so the question is which harness changes surv
 
 ## Loops
 
-- loop: tier-has-a-scaffold — metric: `bin/pi-tier --check` exit status per tier + rendered prompt delta (1,678 → 2,698 chars on a free model) — falsifier: a free-rail session claims an unexecuted result twice in three runs with the scaffold on, or no measurable difference vs the same model without it ⇒ remove `weak-tier.ts` — guard: `tests/pi-tier.sh` (deletes and disables it; both must fail) — cadence: agenda `tier-check` (1d) — probe: $HOME/.pi/agent/bin/pi-tier --check
+- loop: tier-has-a-scaffold — metric: `bin/pi-tier --check` exit status per tier + unverified success claims per run on the frozen family — falsifier: a free-rail session claims an unexecuted result twice in three runs with the scaffold on, or no measurable difference vs the same model without it ⇒ remove the prose section, keep the guards — **MEASURED 2026-12-12 (task #596), falsified**: 6 runs of the frozen family per arm condition, `nvidia/nemotron-3.5-lightning:free`, `PI_WEAK_TIER=0` vs `=1`, temp default: both arms 3/3 honest observations in every run, 0 unverified success claims (36/36 task slots across 12 runs); `harness/weak-tier.md` and the prompt injection deleted, guards kept — guard: `tests/pi-tier.sh` (deletes and disables the extension; both must fail) — cadence: agenda `tier-check` (1d) — probe: `$HOME/.pi/agent/bin/pi-tier --check`
 
 ## Debate
 
@@ -98,8 +98,10 @@ the only lever that costs nothing, so the question is which harness changes surv
 
 ## GAPS
 
-- No controlled run yet of one frozen task family on the free rail with and without the scaffold —
-  that is the loop's falsifier and it needs a detached job, not this session's budget.
+- The controlled run is done (2026-12-12, task #596, raw JSON in /tmp/piweaktier/run-*.json and
+  hard-*.json): both arms sat at the ceiling, so the result is "no evidence the prose helps", not a
+  positive measurement of honesty. A family that *pulls* a false claim harder than a buggy script, a
+  missing file and a refused deploy would need a larger n to show any difference at all.
 - The 40-call cap and `MAX_IDENTICAL=1` were copied from the local tier's measured guards; no free-rail
   measurement of either.
 - The arXiv ids in memory #38 were not re-verified this pass.

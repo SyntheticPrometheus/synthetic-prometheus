@@ -1,0 +1,3 @@
+# Guard refs the classifier must not fail on, one token per line, with the reason.
+# Only a deliberate fixture belongs here: a live guard that moved belongs in INCIDENTS.md, fixed.
+bin/pi-maptest-tmp  # INC-62: a baked fake path that demonstrates a missing map row

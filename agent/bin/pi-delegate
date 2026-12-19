@@ -17,9 +17,12 @@ self-improve suite, or a shell where no TUI is running.
                                                           is trusted, residue escalates to cloud
   pi-delegate record --agent window:<name> --task "..." [--cwd DIR] [--cost X]
                                                           log a human-visible window (pi-term) as a dispatch
-  pi-delegate verdict pass|fail [--sha SHA|--last] [--note "..."] [--criterion "..."]
+  pi-delegate verdict pass|fail [--run RUN|--sha SHA|--last] [--note "..."] [--criterion "..."]
                                                           record the real outcome; a verifier pass
-                                                          must quote the acceptance line
+                                                          must quote the acceptance line. --run
+                                                          names one dispatch; --sha picks the
+                                                          newest dispatch of that task text without
+                                                          a verdict (a re-run is its own run)
   pi-delegate report [--min-n N]                          posteriors + proposals
   pi-delegate flow  [--days N] [--json]                  flow/economics metrics for the retro
   pi-delegate backlog [--days N] [--json] [--quiet] [--file-task]
@@ -58,8 +61,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 AGENT_DIR = Path(os.environ.get("PI_AGENT_DIR") or Path.home() / ".pi" / "agent")
+sys.path.insert(0, str(AGENT_DIR))
+try:
+    from core.ocall import log as _ocall          # off-transcript spend ledger (burn/calls.jsonl)
+except Exception:                                # noqa: BLE001  the ledger is never load-bearing
+    def _ocall(*a, **k):
+        return None
 AGENTS = AGENT_DIR / "agents"
 LEDGER = AGENT_DIR / "delegation" / "ledger.jsonl"
+# The source name the open/close pair in burn/calls.jsonl carries; pi-spend-audit reads the pair
+# as a visibility record (an open row with no close = a killed dispatch) and prices the ledger row.
+DELEGATE_SOURCE = "bin/pi-delegate run (dispatch)"
 PI = os.environ.get("PI_BIN") or "pi"
 
 # --- task cue taxonomy -------------------------------------------------------
@@ -239,6 +251,47 @@ def read_ledger() -> list[dict]:
     return rows
 
 
+def claimed(rows: list[dict]) -> dict[int, dict]:
+    """id(dispatch row) -> the verdict that judged it. One verdict judges one run.
+
+    A dispatch is identified by `run_id`: re-running identical task text is a new dispatch with a
+    new id, so a retry can never inherit the earlier run's verdict (task #982: two probe rows for
+    sha 802848469d16 shared one verdict and the backlog read 0 while both counted as verified).
+    Rows written before run ids existed join the old way — the newest *still unclaimed* dispatch of
+    that sha at or before the verdict — so history is read the way it was recorded, one verdict per
+    row. Task #993: taking only the newest verdict (and letting it claim the newest row) meant a sha
+    with N pre-run-id rows could never drain — seven rows sat unverified while their verdicts
+    existed, because every new verdict stole the previous claim and left an older row open.
+    """
+    dispatches = [r for r in rows if r.get("agent") and r.get("type") != "verdict"]
+    by_run: dict[str, dict] = {}
+    legacy: dict[str, list[dict]] = {}
+    for r in rows:
+        if r.get("type") != "verdict":
+            continue
+        if r.get("run_id"):
+            by_run[r["run_id"]] = r          # a later verdict on the same run supersedes the first
+        else:
+            legacy.setdefault(r.get("task_sha", ""), []).append(r)
+    claims: dict[int, dict] = {}
+    for d in dispatches:
+        if d.get("run_id") and d["run_id"] in by_run:
+            claims[id(d)] = by_run[d["run_id"]]
+    for sha, vs in legacy.items():
+        # One verdict judges one row: walk the verdicts oldest-first and give each the newest row of
+        # its sha that is still free and no later than it, which is the row a parent could have seen
+        # when it wrote the verdict. A re-run needs its own verdict; an extra verdict claims nothing.
+        for v in sorted(vs, key=lambda v: v.get("ts") or ""):
+            vts = v.get("ts") or ""
+            cands = [d for d in dispatches
+                     if not d.get("run_id") and d.get("task_sha") == sha
+                     and id(d) not in claims
+                     and (not vts or (d.get("ts") or "") <= vts)]
+            if cands:
+                claims[id(max(cands, key=lambda d: d.get("ts") or ""))] = v
+    return claims
+
+
 def append(rows: list[dict]) -> None:
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     with LEDGER.open("a") as fh:
@@ -304,36 +357,18 @@ def posteriors(rows: list[dict]) -> dict:
     """Beta(1,1)+evidence per (agent, bucket), one verdict claiming one dispatch row.
 
     `task_sha` hashes the task TEXT, so re-dispatching the same text (a probe, a retry) gives every
-    row that sha and the latest verdict used to join to all of them. Measured 2026-12-06:
+    row that sha; the run id is what a verdict claims (`claimed`). Measured 2026-12-06:
     `bulker/other` read 4 verified failures from one `fail` verdict plus three unverified rows, and
-    that artefact was the report's only DROP. A verdict now claims the newest dispatch of its sha
-    it could have judged (dispatch ts <= verdict ts); earlier duplicates stay unverified.
+    that artefact was the report's only DROP; and on 2026-12-19 two probes of one sha again shared
+    a verdict (task #982). One verdict now judges one run; legacy rows keep their recorded join.
     """
-    verdicts: dict[str, dict] = {}
-    dispatches = []
-    for r in rows:
-        if r.get("type") == "verdict":
-            verdicts[r.get("task_sha", "")] = r
-        elif r.get("agent"):
-            dispatches.append(r)
-    claimed: dict[str, int] = {}
-    newest: dict[str, str] = {}
-    for d in dispatches:
-        sha = d.get("task_sha", "")
-        v = verdicts.get(sha)
-        if not v:
-            continue
-        dts, vts = d.get("ts") or "", v.get("ts") or ""
-        if vts and dts > vts:
-            continue
-        if sha not in claimed or dts >= newest[sha]:
-            claimed[sha] = id(d)
-            newest[sha] = dts
+    claims = claimed(rows)
+    dispatches = [r for r in rows if r.get("agent") and r.get("type") != "verdict"]
     stats: dict[tuple[str, str], dict] = {}
     for d in dispatches:
         buckets = d.get("bucket") or classify(d.get("task", ""))
-        v = verdicts.get(d.get("task_sha", ""))
-        outcome = v["verdict"] if v and claimed.get(d.get("task_sha", "")) == id(d) else None
+        v = claims.get(id(d))
+        outcome = v["verdict"] if v else None
         for b in buckets:
             s = stats.setdefault((d["agent"], b), {"n": 0, "pass": 0, "fail": 0, "unverified": 0,
                                                    "expired": 0,
@@ -673,10 +708,12 @@ def cmd_local(args) -> int:
         status = "completed"
     else:
         status = "unverified"
+    run_id = f"local-{os.getpid()}-{int(t0)}"
     row = {"ts": now(), "mode": "local-batch", "agent": args.agent, "agent_source": "user",
+           "run_id": run_id,
            "model": f"local/{primary}", "status": status,
            "stop_reason": "escalated" if unresolved else None, "cwd": str(cwd),
-           "bucket": classify(task), "task": task[:200], "task_sha": sha,
+           "bucket": classify(task), "task": task, "task_sha": sha,
            "input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
            "context_tokens": 0, "turns": len(recs), "cost": 0.0, "wall_ms": wall_ms,
            "items": len(recs), "answered": len(answered), "verified": len(verified),
@@ -848,6 +885,15 @@ def cmd_run(args) -> int:
               file=sys.stderr)
         return 3
     t0 = time.time()
+    # Task #957: the dispatch row used to be written only after the child exited, so a run
+    # killed at the wall clock (pi-text's --timeout, a reboot, SIGKILL) left no row at all and
+    # its spend was residue with no name. The open row is written *before* the child starts and
+    # closed after it, sharing one run id; a kill leaves the open row behind for the audit to
+    # count (pi-spend-audit --sources names the killed set). The price still lives in the
+    # ledger row below, so the pair is the visibility record, not a second charge (`mirror`).
+    run_id = f"delegate-{os.getpid()}-{int(t0)}"
+    _ocall(DELEGATE_SOURCE, model or effective or "?", None, run_id,
+           run=run_id, phase="open", agent=args.agent, pid=os.getpid())
     sandbox_auth_left = 0
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=args.timeout,
@@ -922,12 +968,18 @@ def cmd_run(args) -> int:
            "model": model_seen or model, "status": status, "stop_reason": stop_reason,
            "cwd": str(cwd), "bucket": classify(args.task), "sandbox": bool(args.sandbox),
            "sandbox_probe": sandbox_probe, "sandbox_auth_bytes": row_auth,
-           "task": " ".join(args.task.split())[:200], "task_sha": task_sha(args.task),
+           "task": " ".join(args.task.split()), "task_sha": task_sha(args.task),
+           "run_id": run_id,
            "plan": str(plan_path) if plan_path else None, "checkpoints": checkpoints,
            **{k: usage[k] for k in ("input", "output", "cacheRead", "cacheWrite", "contextTokens", "turns", "cost")},
            "wall_ms": wall_ms}
     row["cache_read"], row["cache_write"], row["context_tokens"] = row.pop("cacheRead"), row.pop("cacheWrite"), row.pop("contextTokens")
     append([row])
+    _ocall(DELEGATE_SOURCE, row["model"], {"cost": usage["cost"],
+                                          "prompt_tokens": usage["input"],
+                                          "completion_tokens": usage["output"]},
+           run_id, run=run_id, phase="close", agent=args.agent, status=status,
+           wall_ms=wall_ms, mirror="delegation/ledger.jsonl")
     if args.json:
         print(json.dumps({"row": row, "output": final}, indent=1))
     else:
@@ -937,8 +989,8 @@ def cmd_run(args) -> int:
         # The verdict is the only thing that closes a dispatch, and the parent needed the sha to
         # write it. Six of the seven rows in task #754 were found by a weekly backlog count because
         # the dispatch printed the summary and not the command; one paste beats remembering a hash.
-        print(f"record: pi-delegate verdict pass|fail --sha {row['task_sha']} --note '...'",
-              file=sys.stderr)
+        print(f"record: pi-delegate verdict pass|fail --run {row['run_id']} "
+              f"--sha {row['task_sha']} --note '...'", file=sys.stderr)
     if err.strip():
         print(err[-2000:], file=sys.stderr)
     return 0 if status == "completed" else 1
@@ -960,10 +1012,11 @@ def cmd_record(args) -> int:
             if r.get("mode") == WINDOW_MODE and r.get("win_id") == args.win_id:
                 print(f"window:{agent.split(':', 1)[-1]} already recorded sha={r.get('task_sha')}")
                 return 0
+    run_id = f"window-{args.win_id}" if args.win_id else f"record-{os.getpid()}-{int(time.time() * 1000)}"
     row = {"ts": now(), "mode": WINDOW_MODE, "agent": agent, "agent_source": "window",
            "model": args.model or "", "status": "open", "stop_reason": None,
            "cwd": str(cwd), "bucket": classify(task),
-           "task": task[:200], "task_sha": sha,
+           "task": task, "task_sha": sha, "run_id": run_id,
            "input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
            "context_tokens": 0, "turns": 0, "cost": float(args.cost or 0.0),
            "wall_ms": int(args.wall_ms or 0), "win_id": args.win_id or None}
@@ -972,28 +1025,45 @@ def cmd_record(args) -> int:
         print(json.dumps({"row": row, "sha": sha}, indent=1))
     else:
         print(f"recorded {agent} bucket={','.join(row['bucket'])} status=open sha={sha} "
-              f"cost=${row['cost']:.4f}")
+              f"run={run_id} cost=${row['cost']:.4f}")
     return 0
 
 
 def cmd_verdict(args) -> int:
     rows = read_ledger()
+    claims = claimed(rows)
     sha = args.sha
-    if args.last or not sha:
+    dispatch = None
+    if getattr(args, "run", None):
+        # A run id names exactly one dispatch. Naming an already judged run writes a superseding
+        # verdict (the claim map keeps the last one), which is how a mistaken verdict is corrected.
+        dispatch = next((r for r in reversed(rows)
+                         if r.get("agent") and r.get("run_id") == args.run), None)
+        if dispatch is None:
+            sys.exit(f"pi-delegate: no dispatch with run id {args.run} in the ledger "
+                     f"(`pi-delegate backlog` lists the open ones)")
+        sha = dispatch.get("task_sha")
+    elif args.last or not sha:
         # `--last` used to mean "the newest dispatch row", verdict or not: two verdicts in a row
         # both attached to the *same* dispatch and the older one stayed unverified forever
         # (measured 2026-11-20: two testers, one verdict recorded, yield still 0.5 for the pair).
-        # The newest dispatch that has no verdict yet is the one the caller just finished.
-        done = {r.get("task_sha") for r in rows if r.get("type") == "verdict"}
+        # Judged means the claim map, so a re-run of the same task text is its own row (#982).
         for r in reversed(rows):
-            if r.get("agent") and r.get("task_sha") not in done:
+            if r.get("agent") and r.get("type") != "verdict" and id(r) not in claims:
+                dispatch = r
                 sha = r.get("task_sha")
                 break
         else:
             sys.exit("pi-delegate: every dispatch already has a verdict")
-    if not sha:
+    if not sha and dispatch is None:
         sys.exit("pi-delegate: no dispatch in the ledger to attach a verdict to")
-    dispatch = next((r for r in reversed(rows) if r.get("agent") and r.get("task_sha") == sha), None)
+    if dispatch is None:
+        dispatch = next((r for r in reversed(rows) if r.get("agent")
+                         and r.get("type") != "verdict" and r.get("task_sha") == sha
+                         and id(r) not in claims), None)
+        if dispatch is None:
+            sys.exit(f"pi-delegate: every dispatch with sha {sha} already has a verdict — "
+                     f"name the run with --run RUN to supersede one (`backlog` shows run ids)")
     criterion = (args.criterion or "").strip()
     is_verifier = bool(dispatch and (dispatch.get("agent") == "verifier"
                                      or "verify" in (dispatch.get("bucket") or [])))
@@ -1003,17 +1073,29 @@ def cmd_verdict(args) -> int:
                  "narrative (the Lean Comparator audits Challenge.lean — "
                  "research/rr/knuth-claude-cycles.md):\n"
                  f"  rerun with --criterion {shlex.quote(spec[:160])}")
+    unchecked = False
     if criterion:
         norm = " ".join(criterion.split()).lower()
         if len(norm) < 8:
             sys.exit("pi-delegate: --criterion must quote at least 8 characters of the acceptance line")
         if spec and norm not in " ".join(spec.split()).lower():
-            sys.exit("pi-delegate: --criterion is not a quote from the dispatch's acceptance line "
-                     "(the spec is what is audited):\n"
-                     f"  spec: {spec[:300]}\n  criterion: {criterion[:300]}")
-    append([{"ts": now(), "type": "verdict", "task_sha": sha, "verdict": args.verdict,
-             "note": args.note or "", "criterion": criterion or None, "by": "parent"}])
-    print(f"verdict {args.verdict} -> {sha}")
+            # rows written before 2026-12-13 stored task[:200], so an ACCEPTANCE clause past that
+            # cut cannot be quoted against; those verdicts are flagged, not silently trusted
+            truncated = not re.search(r"\bACCEPTANCE\b", spec, re.I) and len(spec) >= 200
+            if not truncated:
+                sys.exit("pi-delegate: --criterion is not a quote from the dispatch's acceptance line "
+                         "(the spec is what is audited):\n"
+                         f"  spec: {spec[:300]}\n  criterion: {criterion[:300]}")
+            unchecked = True
+            print("pi-delegate: warning: the stored task is truncated before its ACCEPTANCE clause "
+                  "(pre-2026-12-13 row); recording criterion_unchecked", file=sys.stderr)
+    append([{"ts": now(), "type": "verdict", "task_sha": sha,
+             "run_id": dispatch.get("run_id") if dispatch else None,
+             "verdict": args.verdict,
+             "note": args.note or "", "criterion": criterion or None, "by": "parent",
+             "criterion_unchecked": unchecked}])
+    print(f"verdict {args.verdict} -> {sha}"
+          + (f" run={dispatch['run_id']}" if dispatch and dispatch.get("run_id") else ""))
     return 0
 
 
@@ -1021,7 +1103,7 @@ def cmd_expire(args) -> int:
     """A dispatch nobody checked within the window can no longer be judged honestly; mark it, so
     the unverified share reflects what is still actionable instead of warning forever."""
     rows = read_ledger()
-    verdicts = {r.get("task_sha") for r in rows if r.get("type") == "verdict"}
+    claims = claimed(rows)
     cutoff = time.time() - args.days * 86400
     out = []
     # `--sha` makes expiry what the docstring always said it was: one manual decision on one row.
@@ -1031,7 +1113,7 @@ def cmd_expire(args) -> int:
     for r in rows:
         if r.get("type") == "verdict" or not r.get("agent"):
             continue
-        if r.get("task_sha") in verdicts:
+        if id(r) in claims:
             continue
         if only and r.get("task_sha") not in only:
             continue
@@ -1043,6 +1125,7 @@ def cmd_expire(args) -> int:
             ts = 0.0
         if only or ts < cutoff:
             out.append({"ts": now(), "type": "verdict", "task_sha": r["task_sha"],
+                        "run_id": r.get("run_id"),
                         "verdict": "expired", "by": "guard" if not only else "manual",
                         "note": args.note or f"unverifiable after {args.days}d without a verdict"})
     if not out:
@@ -1079,11 +1162,11 @@ def cmd_backlog(args) -> int:
     could honestly close. They are reported separately and never open the task by themselves.
     """
     rows = read_ledger()
-    verdicts = {r.get("task_sha") for r in rows if r.get("type") == "verdict"}
+    claims = claimed(rows)
     cutoff = time.time() - args.days * 86400
     open_rows: list[tuple[float, dict]] = []
     for r in rows:
-        if r.get("type") or not r.get("agent") or r.get("task_sha") in verdicts:
+        if r.get("type") or not r.get("agent") or id(r) in claims:
             continue
         try:
             ts = datetime.fromisoformat(r["ts"].replace("Z", "+00:00")).timestamp()
@@ -1102,7 +1185,8 @@ def cmd_backlog(args) -> int:
         "dispatches": len(disp_rows),
         "windows": len(win_rows),
         "oldest_days": oldest,
-        "rows": [{"sha": r.get("task_sha"), "agent": r.get("agent"),
+        "rows": [{"sha": r.get("task_sha"), "run_id": r.get("run_id"),
+                  "agent": r.get("agent"),
                   "age_days": round((time.time() - ts) / 86400, 1),
                   "task": (r.get("task") or "")[:120]}
                  for ts, r in open_rows],
@@ -1121,10 +1205,11 @@ def cmd_backlog(args) -> int:
         if not args.quiet:
             for ts, r in disp_rows:
                 age = round((time.time() - ts) / 86400, 1)
-                print(f"  {age:>5.1f}d  {r.get('task_sha')}  {(r.get('agent') or ''):<20} "
-                      f"{(r.get('task') or '')[:120]}")
-            print("close each dispatch with `pi-delegate verdict pass|fail --sha SHA`; `expire` is a "
-                  "manual decision that erases the evidence, so it is never a row")
+                print(f"  {age:>5.1f}d  {r.get('task_sha')}  {r.get('run_id') or '-':<24} "
+                      f"{(r.get('agent') or ''):<20} {(r.get('task') or '')[:120]}")
+            print("close each dispatch with `pi-delegate verdict pass|fail --run RUN` (or --sha "
+                  "SHA for the newest unjudged row of that text); `expire` is a manual decision "
+                  "that erases the evidence, so it is never a row")
     if args.file_task and n > 0:
         return _file_backlog_task(n, len(win_rows), oldest, args)
     return 0
@@ -1163,10 +1248,10 @@ def cmd_reconcile(args) -> int:
     dropped, and left alone while the task is still open (the one case not yet decidable).
     """
     rows = read_ledger()
-    verdicts = {r.get("task_sha") for r in rows if r.get("type") == "verdict"}
+    claims = claimed(rows)
     groups: dict[int, list[dict]] = {}
     for r in rows:
-        if r.get("type") or r.get("mode") != WINDOW_MODE or r.get("task_sha") in verdicts:
+        if r.get("type") or r.get("mode") != WINDOW_MODE or id(r) in claims:
             continue
         m = TEXT_WINDOW.match(str(r.get("agent") or ""))
         if not m:
@@ -1199,6 +1284,7 @@ def cmd_reconcile(args) -> int:
             else:
                 continue          # still open, or gone from the store: not yet decidable
             out.append({"ts": now(), "type": "verdict", "task_sha": r.get("task_sha"),
+                        "run_id": r.get("run_id"),
                         "verdict": verdict, "by": "guard", "note": why})
     if not out:
         print(f"{sum(len(v) for v in groups.values())} text window(s) await their task; none judged")
@@ -1292,12 +1378,12 @@ def report_agreement(rows: list[dict]) -> int:
     the right choice. Task #395 (2026-11-24) needed exactly this to see that `falsify` requests —
     which a tester had verified 3/3 — matched no cue at all and were routed to SOLO/verifier.
     """
-    verdicts = {r.get("task_sha"): r for r in rows if r.get("type") == "verdict"}
+    claims = claimed(rows)
     cells: dict[tuple[str, tuple[str, ...]], dict] = {}
     for d in rows:
         if not d.get("agent") or d.get("type") or not (d.get("task") or ""):
             continue
-        v = verdicts.get(d.get("task_sha"))
+        v = claims.get(id(d))
         if not v or v.get("verdict") != "pass":
             continue
         route, cues = decide(d["task"])
@@ -1387,9 +1473,11 @@ def cmd_report(args) -> int:
         proposals.append(f"MEASURE {len(expired_cells)} cell(s) are >50% expired unjudged "
                          f"(worst: {worst}) — a cell with no judged row cannot carry a default; "
                          f"dispatch it with a checkable ACCEPTANCE and record the verdict")
-    agent_of = {r["task_sha"]: r.get("agent") for r in rows if r.get("agent")}
+    claims = claimed(rows)
+    agent_of = {id(v): d.get("agent") for d in rows if d.get("agent") and d.get("type") != "verdict"
+                for v in [claims.get(id(d))] if v}
     verifier_pass = [v for v in rows if v.get("type") == "verdict" and v.get("verdict") == "pass"
-                     and agent_of.get(v.get("task_sha")) == "verifier"]
+                     and agent_of.get(id(v)) == "verifier"]
     quoted = [v for v in verifier_pass if v.get("criterion")]
     if verifier_pass:
         print(f"\nverifier-spec: {len(quoted)}/{len(verifier_pass)} verifier passes quote the "
@@ -1500,7 +1588,10 @@ def inkling_ask(task: str) -> dict | None:
             "https://openrouter.ai/api/v1/chat/completions", json.dumps(body).encode(),
             {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=90) as r:
-            ch = json.load(r)["choices"][0]
+            resp = json.load(r)
+        ch = resp["choices"][0]
+        _ocall("bin/pi-delegate inkling_ask", INKLING_MODEL, resp.get("usage"),
+               resp.get("id"))
         raw = (ch["message"].get("content") or "").strip()
         if not raw:
             return None
@@ -1683,7 +1774,7 @@ def cmd_flow(args) -> int:
     """Flow and economics for the weekly retro: throughput, cycle time, first-pass yield, rework,
     cost per verified pass. Posteriors answer 'who', this answers 'is the system getting better'."""
     rows = read_ledger()
-    verdicts = {r.get("task_sha"): r for r in rows if r.get("type") == "verdict"}
+    claims = claimed(rows)
     cutoff = time.time() - args.days * 86400
     ds = []
     for r in rows:
@@ -1702,14 +1793,14 @@ def cmd_flow(args) -> int:
     # a subagent denominator (a window's "cost" is not a model bill), so they get their own cells.
     wins = [d for d in ds if d.get("mode") == WINDOW_MODE]
     ds = [d for d in ds if d.get("mode") != WINDOW_MODE]
-    wv = [verdicts.get(d.get("task_sha")) for d in wins]
+    wv = [claims.get(id(d)) for d in wins]
     wpass = sum(1 for x in wv if x and x.get("verdict") == "pass")
     wfail = sum(1 for x in wv if x and x.get("verdict") == "fail")
     wexp = sum(1 for x in wv if x and x.get("verdict") == "expired")
     wunv = sum(1 for x in wv if not x)
     wver = wpass + wfail
     n = len(ds)
-    v = [verdicts.get(d.get("task_sha")) for d in ds]
+    v = [claims.get(id(d)) for d in ds]
     stale_unverified = 0
     for d, x in zip(ds, v):
         if x:
@@ -2106,7 +2197,9 @@ def main() -> int:
 
     p = sub.add_parser("verdict")
     p.add_argument("verdict", choices=["pass", "fail"])
-    p.add_argument("--sha")
+    p.add_argument("--run", help="the dispatch's run id (exactly one row; a re-run has its own)")
+    p.add_argument("--sha", help="task text hash: judges the newest dispatch of that text that "
+                   "has no verdict yet")
     p.add_argument("--last", action="store_true")
     p.add_argument("--note")
     p.add_argument("--criterion", help="the acceptance line this verdict audits (required for a "

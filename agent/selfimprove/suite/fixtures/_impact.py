@@ -73,8 +73,11 @@ def dur_ms(dur, units=True):
 
 def parse_events(files):
     """Rebuild the event list from the emitted shards, as a competent reader would: header lines
-    are not events, `note="..."` may contain spaces (shlex), and the `retry=1` line for an id is
-    the event (the spec says it re-issues the earlier draft; each id has at most two lines)."""
+    are not events, `note="..."` may contain spaces (shlex), shards are read in filename order,
+    and the *last* line for an id is the event — the spec says the `retry=1` flag does not decide
+    the winner, position does. This used to prefer the retry row, which was true of the generator's
+    row order and false of the files it ships (task #793/INC-206: 82 of 186 duplicated ids flip);
+    the fairness guard below caught the drift on 2026-12-18 (task #1037)."""
     seen = {}
     for name in sorted(n for n in files if n.startswith("logs/")):
         for line in files[name].splitlines():
@@ -84,16 +87,8 @@ def parse_events(files):
             if len(parts) < 5:
                 raise SystemExit(f"{name}: unparsable event line: {line[:80]!r}")
             eid, _ts, status, service, dur = parts[:5]
-            retry = any(p == "retry=1" for p in parts[5:])
-            seen.setdefault(eid, []).append((retry, status, service, dur))
-    events = []
-    for eid, rows in seen.items():
-        if len(rows) > 2 or sum(1 for r in rows if r[0]) > 1:
-            raise SystemExit(f"event {eid} has {len(rows)} lines; the spec assumes at most 2 "
-                             f"(one draft, one retry) — refusing to guess the truth")
-        win = next((r for r in rows if r[0]), rows[0])
-        events.append((eid, win[1], win[2], win[3]))
-    return events
+            seen.setdefault(eid, []).append((status, service, dur))
+    return [(eid, rows[-1][0], rows[-1][1], rows[-1][2]) for eid, rows in seen.items()]
 
 
 def fold(events, excl, disabled=()):

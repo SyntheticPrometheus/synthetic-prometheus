@@ -44,11 +44,15 @@ report high curiosity but behave conservatively under uncertainty (arXiv 2510.20
 
 ```bash
 bin/pi-mind log curiosity --task "short label" \
-  --q "question|0.5|answer|source|cost_minutes|1" \
-  --q "question|0.3|answer|source|2|0"
+  --q "question|0.5|answer|source|cost_minutes|1|0" \
+  --q "question|0.3|answer|source|2|0|1"
 ```
 `changed=1` means the answer changed an action, a design, or a reported claim. Be strict: new
-trivia that changes nothing is 0. `bin/pi-mind score` prints the metrics.
+trivia that changes nothing is 0. The optional 7th field is `known`: 1 when the answer was
+already knowable from here before you asked (memory, a doc, a shell probe you had run), 0 when it
+was not. The prior is a probability *of `known`*, so calibration is graded on that field; a row
+without it still counts toward the impact metrics but leaves calibration unmeasured. `bin/pi-mind
+score` prints the metrics.
 
 **6. Stop on the EVOI rule.** Stop when marginal EVOI < cost, or when the decision is stable
 across the remaining uncertainty. Too much curiosity is regret (arXiv 2602.06029); write the

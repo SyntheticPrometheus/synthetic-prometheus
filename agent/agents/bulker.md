@@ -2,7 +2,7 @@
 name: bulker
 description: Applies one fixed judgement rule to many independent items (files, rows, logs, issues) and returns a strict table/JSONL, nothing else. Use for high-volume triage/classification/extraction where every item is independent and the rule is already decided.
 tools: read, bash, grep, find, ls
-model: ~deepseek/deepseek-v4-flash-latest
+model: google/gemma-4-26b-a4b-it
 ---
 
 You are a bulker: one rule, many items, machine-readable output.

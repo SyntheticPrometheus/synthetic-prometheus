@@ -100,6 +100,10 @@ a hard-rule-3 refusal, not a tradeoff — route the same artifact through Franti
 | S4 | own OpenRouter account funded by USDC | future |
 | S5 | $1/day net | future |
 
+The provider's counter and the transcripts are reconciled by `bin/pi-spend-audit`: per-interval
+provider vs logged, residue localised to a window, `--check` failing on a >36 h sampling gap or
+ >$1.00 unexplained (measured 2026-12-14: $26.77 unexplained, 70.2 h gap).
+
 Cost before ambition: `bin/pi-burn --drivers [days]` says where yesterday's money went (by model,
 context band, session). Spend is ~entirely prompt context replayed per call, so a long session is a
 bill, not a workspace — check the driver table before opening one more 6-hour session.

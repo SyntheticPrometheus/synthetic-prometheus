@@ -212,13 +212,13 @@ because the literature's norms are for humans under lab tasks, not for an agent 
 
 | Metric | Formula | Construct / source | Known validity limit |
 |---|---|---|---|
-| `gap_band` | share of questions with prior 0.2–0.8 | inverted-U (Kang 2009; Dubey & Griffiths 2020) | prior is self-reported; calibrate against outcomes |
+| `gap_band` | share of questions with prior 0.2–0.8 | inverted-U (Kang 2009; Dubey & Griffiths 2020) | gated on the impact contrast (flip_per_cost in vs out of band, both arms ≥5), never on a per-item prior score — the prior and `changed` are different constructs (task #952) |
 | `resolve_rate` | answered / asked | curiosity as information *acquisition* (Kidd & Hayden) | answering is not learning |
 | `flip_rate` | answered questions that changed a decision / answered | expected value of information (resource-rational) | undercounts learning that pays later; log deferred effects |
 | `redundancy` | share with cosine ≥0.80 to an existing memory | metacognitive known-known failure (Markant) | embedding threshold is a heuristic |
 | `evoi_per_cost` | flips / (tokens+minutes proxy) | cost-aware curiosity (Kidd & Hayden; 2602.06029) | cost proxy coarse |
 | `breadth` | distinct resolver types used (mem/doc/api/shell/experiment/human) | I-type vs D-type (Litman) | type is inferred from source |
-| `calibration` | Brier score of prior vs binary outcome | metacognition; confidence–curiosity coupling | needs enough binary questions |
+| `calibration` | Brier score of prior vs `known` (was the answer already knowable here?) | metacognition; confidence–curiosity coupling | graded only on `known`; rows that record impact alone read unmeasured, because grading a knowability prior on `changed` measured neither construct (BSS −0.377 over 49 such questions, task #952) |
 
 ### Creativity
 

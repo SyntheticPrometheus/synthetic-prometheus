@@ -13,6 +13,7 @@ loop.
     window.py scan --fast          # skip pi-preflight (~60 s) and the session miner
     window.py close --findings 5 --fixed 4 --spend 2.10 --notes "..."
     window.py score                # the self-improving part: yield, repeats, cadence rule
+    window.py dirty                # gate: exit 0 only when the repo:dirty suspect is swept
 
 Self-improving rules (applied by `score`, stated in skills/audit/SKILL.md):
   * a suspect that appears in two consecutive runs is a REPEAT: the previous fix did not hold, and
@@ -153,14 +154,19 @@ def append_ledger(row: dict) -> None:
 
 
 def last_window() -> float:
-    """Start of this audit = end of the last recorded one (a future end is ignored, not obeyed)."""
+    """Start of this audit = the last `close`, never the last `scan`.
+
+    A scan advances nothing: the 2026-12-14 audit scanned 4.87 d at 19:14 and was killed before
+    it closed, and the next scan measured 67 min, so the whole evidence pack was thrown away.
+    A future close is ignored, not obeyed.
+    """
     rows, _ = read_ledger()
     now = time.time()
     for row in reversed(rows):
-        if row.get("event", "scan") != "scan":
+        if row.get("event") != "close":
             continue
         try:
-            end = float(row.get("window_end"))
+            end = float(row.get("ts"))
         except (TypeError, ValueError):
             continue
         if 0 < end <= now + 60:
@@ -344,8 +350,9 @@ def guards_section(fast: bool) -> dict:
     if fast:
         return {"skipped": "--fast"}
     rc, text = run([str(AGENT / "bin" / "pi-preflight")], 600)
-    return {"rc": rc, "error": (text.strip().splitlines() or ["no output"])[-1][:140]
-            if rc not in (0, 1) else None,
+    error = (text.strip().splitlines() or ["no output"])[-1][:140]
+    return {"rc": rc, "error": error if rc not in (0, 1) else None,
+            "timed_out": rc == 125 and "timed out" in text.lower(),
             "fails": [l[5:].strip() for l in text.splitlines() if l.startswith("FAIL ")],
             "warns": [l[5:].strip()[:120] for l in text.splitlines() if l.startswith("warn ")]}
 
@@ -418,13 +425,35 @@ def memory_section() -> dict:
             "pinned_dropped": int(pinned.group(1)) if pinned else 0}
 
 
-def repo_section(since: float) -> dict:
-    rc, text = run(["git", "-C", str(AGENT), "status", "--short"], 60)
+GENERATED = ("agenda/schedule.json", "self-funding/", "selfimprove/review.md", "percolation/")
+DIRTY_GATE = "skills/audit/scripts/window.py dirty"
+
+
+def real_dirt(root: Path) -> tuple[int, list[str]] | None:
+    """Uncommitted paths outside generated files, counted the way the REPO section prints them.
+
+    One definition serves both readers — the pack's `repo:dirty` suspect and the `dirty` gate the
+    task carries — because two counters disagree the moment one learns a new generated path, and
+    the gate then reads green on a tree the pack still calls dirty (task #978).
+
+    None means git could not answer, which is not the same fact as a clean tree.
+    """
+    rc, text = run(["git", "-C", str(root), "status", "--short"], 60)
+    if rc != 0:
+        return None
     lines = [l for l in text.splitlines() if l.strip()]
-    gen = ("agenda/schedule.json", "self-funding/", "selfimprove/review.md", "percolation/")
     # prefix, not substring: `my-percolation/real.py` is not a generated path
-    real = [l for l in lines if not any(l[3:].lstrip().startswith(g) for g in gen)]
+    real = [l for l in lines if not any(l[3:].lstrip().startswith(g) for g in GENERATED)]
+    return len(real), real
+
+
+def repo_section(since: float) -> dict:
     size = sum(p.stat().st_size for p in SESSIONS.glob("*/*.jsonl"))
+    dirt = real_dirt(AGENT)
+    if dirt is None:
+        return {"modified": None, "examples": [], "sessions_gb": size / 1e9, "held": "",
+                "error": "git could not read the tree"}
+    modified, real = dirt
     # Who is the dirt? `repo:dirty` was recorded "not converted: another session holds these
     # paths" for three consecutive audits (2026-11-23..26) and the holder was already dead by the
     # third; a lease nobody re-checks is a permanent excuse (task #445). Ask the registry each
@@ -442,8 +471,56 @@ def repo_section(since: float) -> dict:
             held = "unleased - sweep it"
         else:
             held = f"lease check failed (exit {rc})"
-    return {"modified": len(real), "examples": [l[:70] for l in real[:6]],
+    return {"modified": modified, "examples": [l[:70] for l in real[:6]],
             "sessions_gb": size / 1e9, "held": held}
+
+
+def dirty(args) -> int:
+    """Exit 0 only when the tree the audit calls dirty is swept.
+
+    `git status --porcelain` cannot be this gate: it exits 0 *on* a dirty tree, so `pi-agenda lint`
+    would report a freshly filed repo:dirty task as already stale — a false done (task #978). This
+    runs the pack's own count, so the gate and the suspect can never disagree.
+    """
+    root = Path(os.path.expanduser(args.root)) if args.root else AGENT
+    got = real_dirt(root)
+    if got is None:
+        print(f"dirty: {root}: git could not read the tree", file=sys.stderr)
+        return 2
+    n, examples = got
+    print(f"dirty: {n} uncommitted path(s) outside generated files in {root}")
+    for e in examples[:6]:
+        print(f"  {e[:70]}")
+    return 0 if n == 0 else 1
+
+
+def gate_task(gate: str) -> int | None:
+    """The open task that already carries this gate, if one does — a second filing is the repeat."""
+    try:
+        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+        r = c.execute("select id from tasks where status in ('open','doing') and ref like ?"
+                      " order by id limit 1", (f"%{gate}%",)).fetchone()
+        return r[0] if r else None
+    except sqlite3.Error:
+        return None
+
+
+def filing_hint(n: int) -> list[str]:
+    """The exact command that files this suspect, gate included, so it cannot be filed gateless.
+
+    #954 was filed on three consecutive scans as `--ref audit` with no gate, and no gate means no
+    command to re-run: when another session swept the 69 paths, neither lint nor the audit could
+    tell, and the next scan filed the same job again. `--gate` and `--ref` share one column, so the
+    origin rides on `--source` (pi-agenda refuses the pair rather than dropping the gate).
+    """
+    open_id = gate_task(DIRTY_GATE)
+    if open_id:
+        return [f"  open already: #{open_id} carries `gate:{DIRTY_GATE}` — sweep it, then"
+                f" `bin/pi-agenda done {open_id}`"]
+    title = (f"Sweep the {n} uncommitted path(s) in ~/.pi/agent (repeat audit suspect): "
+             "commit or delete each, namespaced per owner")
+    return [f"  file it: bin/pi-agenda add-task \"{title}\" --priority 2 --source audit "
+            f"--gate \"{DIRTY_GATE}\""]
 
 
 def suite_section() -> dict:
@@ -505,9 +582,11 @@ def scan(args) -> int:
     suspects: list[str] = []
     # an unreadable instrument is a suspect of its own: silence must never look like health
     for name, sec in (("cadence", sched), ("delegation", deleg), ("tasks", tasks),
-                      ("money", money)):
+                      ("money", money), ("repo", repo)):
         if sec.get("error"):
             suspects.append(f"instrument:{name}-unreadable")
+    if guards.get("timed_out"):
+        suspects.append("instrument:guard-timeout")
     if guards.get("rc") not in (0, 1, None):
         suspects.append("instrument:guard-unrun")
     if money.get("burn_bad_lines"):
@@ -584,6 +663,8 @@ def scan(args) -> int:
             print(f"  {k}: {', '.join(sched[k])}")
     print(f"\n## GUARDS  preflight rc={guards.get('rc', '-')}"
           + (f" ({guards['skipped']})" if guards.get("skipped") else ""))
+    if guards.get("error"):
+        print(f"  UNREADABLE: {guards['error']}")
     for f in guards.get("fails") or []:
         print(f"  FAIL {f}")
     for w in (guards.get("warns") or [])[:4]:
@@ -609,11 +690,16 @@ def scan(args) -> int:
     print(f"\n## MEMORY  brief {mem.get('used', '?')}/{mem.get('budget', '?')} tok"
           + (f" · pinned dropped {mem['pinned_dropped']}" if mem.get("pinned_dropped") else "")
           + (f" · cut: {', '.join(mem.get('drops') or [])}" if mem.get("drops") else ""))
-    print(f"\n## REPO  {repo.get('modified', '?')} uncommitted path(s) outside generated files · "
+    shown = repo.get("modified")
+    print(f"\n## REPO  {shown if shown is not None else '?'} uncommitted path(s) outside "
+          f"generated files · "
           f"sessions {repo.get('sessions_gb', 0):.2f} GB"
           + (f" · {repo['held']}" if repo.get("held") else ""))
     for e in repo.get("examples") or []:
         print(f"  {e}")
+    if repo.get("modified"):
+        for line in filing_hint(repo["modified"]):
+            print(line)
     print(f"\n## SUITE  {suite.get('covered_tags', '?')}/{suite.get('suite_tasks', '?')} tasks "
           f"covered at k>=3 · last base {suite.get('last_base', '?')}"
           + (f" ({suite['last_model']}, k={suite['last_k']})"
@@ -816,6 +902,45 @@ def selftest() -> int:
                 check(f"refuse-{bad_t}", "refused", "refused")
         check("accept-7d", abs(parse_when("7d") - (time.time() - 604800)) < 5, True)
 
+        # 3b. the `dirty` gate is the pack's own count, and it is never green by accident (#978)
+        import io
+
+        def quiet(fn, *fargs):
+            # both streams: a temp path in a message would differ between the two runs pi-tool
+            # diffs, and a selftest that fails a determinism check tests nothing
+            out, err, old = io.StringIO(), io.StringIO(), (sys.stdout, sys.stderr)
+            sys.stdout, sys.stderr = out, err
+            try:
+                return fn(*fargs)
+            finally:
+                sys.stdout, sys.stderr = old
+
+        fixture = t / "repo"
+        (fixture / "agenda").mkdir(parents=True)
+        (fixture / "tracked.txt").write_text("x\n")
+        (fixture / "agenda" / "schedule.json").write_text("{}\n")
+        for cmd in (["git", "init", "-q", "-b", "main", str(fixture)],
+                    ["git", "-C", str(fixture), "add", "tracked.txt", "agenda/schedule.json"],
+                    ["git", "-C", str(fixture), "commit", "-qm", "seed"]):
+            run(cmd, 30)
+        check("dirty-clean-tree-is-green", quiet(dirty, argparse.Namespace(root=str(fixture))), 0)
+        (fixture / "tracked.txt").write_text("y\n")
+        check("dirty-a-modified-path-is-red", quiet(dirty, argparse.Namespace(root=str(fixture))), 1)
+        (fixture / "tracked.txt").write_text("x\n")
+        # a tracked export is what the live tree has: rewritten every tick, never committed
+        (fixture / "agenda" / "schedule.json").write_text('{"exported": 2}\n')
+        # the export is rewritten every tick: counting it as dirt keeps the gate red forever
+        check("dirty-generated-export-is-not-dirt",
+              quiet(dirty, argparse.Namespace(root=str(fixture))), 0)
+        (t / "not-a-repo").mkdir()
+        check("dirty-unreadable-tree-is-never-green",
+              quiet(dirty, argparse.Namespace(root=str(t / "not-a-repo"))), 2)
+        hint = " ".join(filing_hint(3))
+        # assert the discriminating flags: `--ref audit` is the one that used to swallow the gate
+        check("dirty-hint-carries-the-gate",
+              ('--gate "skills/audit/scripts/window.py dirty"' in hint,
+               "--source audit" in hint, "--ref" in hint), (True, True, False))
+
         # 4. a stubbed instrument that cannot answer must not crash the pack or look healthy
         outputs = {"pi-cadence": (125, "cadence: locked"),
                    "pi-burn": (1, "burn: no settings"),
@@ -877,8 +1002,9 @@ def selftest() -> int:
               ("delegation:unverified" in fresh, "delegation:unverified" in stale,
                "delegation:unverified" in silent), (False, True, True))
         outputs["pi-delegate"] = (125, "timeout")
+        g = guards_section(False)
         check("guards-timeout-not-green",
-              (guards_section(False)["rc"], guards_section(False)["error"]), (125, "timed out"))
+              (g["rc"], g["error"], g["timed_out"]), (125, "timed out", True))
 
         # 5. scan itself survives all four, and says which instrument it could not read
         # run the real scan() with four unreadable instruments: it must not crash, must exit 1
@@ -908,7 +1034,10 @@ def selftest() -> int:
             scan(argparse.Namespace(since="1h", fast=False, record=False, json=False))
         finally:
             sys.stdout = old
-        check("scan-flags-a-guard-that-cannot-run", "instrument:guard-unrun" in buf.getvalue(), True)
+        gpack = buf.getvalue()
+        check("scan-flags-a-guard-that-cannot-run",
+              ("instrument:guard-unrun" in gpack, "instrument:guard-timeout" in gpack),
+              (True, True))
 
         # 6. score: REPEAT across two unclosed scans; cadence rule needs two runs
         LEDGER.write_text("".join(json.dumps(r) + "\n" for r in [
@@ -968,6 +1097,22 @@ def selftest() -> int:
         check("close-refuses-bad-lens",
               close(argparse.Namespace(findings=1, fixed=0, spend=0.0, lens=["x=abc"], notes="")), 2)
 
+        # 9. only a close moves the window: a killed audit's scan must not shrink the next pack
+        # (2026-12-14: 4.87 d scanned at 19:14, killed, and the next scan measured 67 min)
+        LEDGER.write_text("".join(json.dumps(r) + "\n" for r in [
+            {"event": "scan", "ts": 100, "window_end": 100},
+            {"event": "close", "ts": 200},
+            {"event": "scan", "ts": 300, "window_end": 300},
+            {"event": "scan", "ts": 400, "window_end": 400},
+        ]))
+        check("window-start-is-last-close-not-last-scan", last_window(), 200)
+        LEDGER.write_text(json.dumps({"event": "scan", "ts": 100, "window_end": 100}) + "\n"
+                         + json.dumps({"event": "close", "ts": 200}) + "\n"
+                         + json.dumps({"event": "close", "ts": time.time() + 10000}) + "\n")
+        check("window-ignores-a-future-close", last_window(), 200)
+        LEDGER.write_text(json.dumps({"event": "scan", "ts": 100, "window_end": 100}) + "\n")
+        check("window-without-a-close-is-the-7d-default", last_window(), lambda v: v <= time.time() - 6.9 * 86400)
+
     LEDGER, LENSES, run, AGENT = real
     SESSIONS, BURN, DB = real_paths
     # a file that lost its cases would otherwise pass trivially (the verifier found this)
@@ -991,6 +1136,8 @@ def main(argv: list[str]) -> int:
     c.add_argument("--lens", action="append", help="name=findings, e.g. tester/boundaries=2")
     c.add_argument("--notes", default="")
     sub.add_parser("score", help="yield, repeats and the cadence/lens rules")
+    d = sub.add_parser("dirty", help="gate: exit 0 when the repo:dirty suspect is swept")
+    d.add_argument("--root", default=None, help="tree to count (default: the agent tree)")
     sub.add_parser("selftest", help="re-prove the boundary cases a tester panel found")
     a = p.parse_args(argv)
     try:
@@ -1000,6 +1147,8 @@ def main(argv: list[str]) -> int:
             return score(a)
         if a.cmd == "selftest":
             return selftest()
+        if a.cmd == "dirty":
+            return dirty(a)
         return scan(a)
     except SystemExit:
         raise

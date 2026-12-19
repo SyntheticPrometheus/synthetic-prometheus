@@ -671,3 +671,36 @@ Note for the next cycle: editing the judge files voids any unreleased family —
 hashes `gate.py`, `confirm.py`, `run.py`, so `confirm/fd50d82bee60` can no longer be re-decided
 (it now prints `VOID: the evaluation contract changed`). A fresh confirmation needs a fresh
 candidate arm and a freeze made under these bytes.
+
+## 2026-12-19 — cand-cost-v2 REJECTED at the dev floor (confirm family never read)
+
+Candidate `arms/cand-cost-v2.md`, sha `a5d43caa931b`, frozen family `confirm/a5d43caa931b`
+(10 seeded tasks, k=3, seed 40b87d75…). The family was measured and a dev floor pair exists:
+
+    dev floor (25 tasks, k=3):  base 74/75 → cand 74/75, delta +0, out-tokens 142368 → 138784 (-2.5%)
+    confirm family:             base 30/30 → cand 29/30 (release-brief-conf-1 3/3 → 2/3)
+    decide rc=2: HOLD — "the development floor did not accept this pair"
+
+The floor's cost rule needs ≥10% fewer output tokens at equal pass (`policy.json` v2,
+`gate.cost_win_frac 0.10`); -2.5% is not that. The family's single regression would have rejected it
+anyway (gate never runs once the floor holds). The per-task token split shows why -2.5% is noise
+rather than a saving: `release-brief` alone went 17,559 → 29,186 (+66%) on one candidate rep, while
+`join-60` (-49%), `spec-10` (-49%) and `log-fanout-big` (-40%) cut as designed. A three-rep dev pair
+cannot separate a token arm from turn-count variance at this margin.
+
+Falsifier: if the same cand-cost-v2 dev pair re-run shows ≥10% fewer output tokens at equal pass,
+this reject is wrong. Arm kept frozen as evidence; no promotion. Next: `cand-cost-v3` (zero
+narration, one-pass writes, stop at first pass — 12 added lines, audit 0) measured by
+`devpair-cand-cost-v3.sh` as job `j62018291`; the floor is measured before any confirmation family
+is frozen.
+
+### Correction (same day, 09:26 EST)
+
+The `cand-cost-v3` plan above did not run: a 2-task smoke of v3 recorded a ledger row before the
+freeze, and `confirm.py freeze` refuses any arm with a prior measured run (correctly — freeze must
+precede the first result), so v3's bytes were consumed by development. Job j62018291 was stopped
+by the manager at 94 s (cancelled, `pi-done check` rc 0) before its candidate run existed.
+The refined arm is `arms/cand-cost-v4.md` (sha `6e0a22afdf3e`, audit 12/12 added lines): v3 plus
+one-pass planning, one-command computation, no repeated tool output. The canonical chain
+`confirm-chain.sh` now owns it — freeze (`confirm/frozen-6e0a22afdf3e.json`) and build happened
+first, then the dev floor pair, then measure, then decide — as job `j73291045`, ~45 min.

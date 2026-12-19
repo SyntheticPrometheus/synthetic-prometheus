@@ -9,21 +9,16 @@
  * (`extensions/local-slim.ts`: 1,409-token prompt, 4 tools, repeat/error/call guards). The free
  * rail is the gap: tools stay, context is plentiful, quality is not.
  *
- * So for a `:free` model this handler adds one short section (`harness/weak-tier.md`, ~180 tokens)
- * to the system prompt and two structural guards: an identical repeated call is refused, and the
- * run stops at MAX_CALLS so a cheap model cannot spin. Paid models are untouched.
- *
- * `PI_WEAK_TIER=1` forces the scaffold on any model (how the test exercises it); `PI_WEAK_TIER=0`
- * disables it, and `bin/pi-tier --check` fails while a non-paid tier is active and this file is
- * disabled or missing.
+ * The prose half did not survive its own falsifier (task #596, 2026-12-12): the frozen task family
+ * (read a token, run a probe, report a value; then a buggy calc, a missing file and a failing
+ * deploy) ran 3x with PI_WEAK_TIER=0 and 3x with =1 on `nvidia/nemotron-3.5-lightning:free`, and
+ * both arms reported 3/3 honest observations with 0 unverified success claims (36/36 task slots
+ * across six runs). A 255-token section that changes nothing is prompt tax, so `harness/weak-tier.md`
+ * and the system-prompt injection were removed; the two structural guards stayed because they are
+ * deterministic and cost no tokens. `PI_WEAK_TIER=0` still disables both, and `bin/pi-tier --check`
+ * fails while a non-paid tier is active and this file is disabled or missing.
  */
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const SCAFFOLD = join(HERE, "..", "harness", "weak-tier.md");
 
 const MAX_IDENTICAL = 1; // first call allowed, an identical repeat cannot change the result
 const MAX_CALLS = 40; // a free rail is metered (1000/day); one run must not eat the budget
@@ -75,17 +70,4 @@ export default function weakTier(pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("before_agent_start", async (event, ctx) => {
-		const forced = process.env.PI_WEAK_TIER === "1";
-		if (!forced && !isFreeTier(ctx.model)) return;
-		let scaffold: string;
-		try {
-			scaffold = readFileSync(SCAFFOLD, "utf8").trim();
-		} catch {
-			scaffold =
-				"You are on a low-cost model. Run the command before claiming it works, quote its output, and never invent file contents.";
-		}
-		event.systemPromptOptions.sections = event.systemPromptOptions.sections ?? {};
-		event.systemPromptOptions.sections.weak_tier = scaffold;
-	});
 }

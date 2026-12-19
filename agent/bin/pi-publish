@@ -75,6 +75,10 @@ ALLOW = [
     "tests/pi-slop.sh",
     "core/brain-map.json", "core/brain-map-index.tsv",
     "PUBLISHING.md", "PASSWORDS.md", "RUNBOOK-accounts.md", "INCIDENTS.md",
+    # INCIDENTS.md is append-only and outgrew the 512 KB per-file cap, so every hourly publish
+    # failed on it for two days (task #963). The rotation tool keeps the live file bounded and
+    # the archives are history a reader is told about, so both ship.
+    "incidents", "bin/pi-incidents", "tests/incidents-baseline.json",
     # The snapshot's own boundaries: environment, Pi version, the $0 test commands, what is
     # referenced but not shipped, and a sanitized gate pair (issue #1, finding 5).
     "SNAPSHOT.md", "selfimprove/examples",
@@ -193,11 +197,28 @@ def last_status():
         return None
 
 
+def pushed_at():
+    """Commit times of the local clone — one per snapshot that reached the remote.
+
+    The clone is the record of what went out, so state.json is reconstructible from it rather
+    than being a single point of failure (task #706): a push only happens after a commit, and
+    `git log` keeps that commit's time even when the file is gone.
+    """
+    try:
+        out = subprocess.run(["git", "-C", str(DST), "log", "--format=%ct"],
+                             capture_output=True, text=True, timeout=30).stdout.split()
+        return sorted(float(t) for t in out if t.isdigit())
+    except Exception:
+        return []
+
+
 def load_state():
     if STATE.exists():
         s = json.loads(STATE.read_text())
     else:
-        s = {}
+        # DEFAULTS alone would forget the pushes still inside the 7d window and let the limiter
+        # over-publish after the file is lost; the clone's commit times are that same history.
+        s = {"history": pushed_at()}
     return {**DEFAULTS, **s}
 
 
@@ -647,10 +668,29 @@ def main():
                 print(f"STALE BLOCK: blocked {age_h:.0f}h ago and never re-run — the gate is "
                       "blocking pushes and nothing has looked at it since")
                 return 2
+            # A daily timer keeps the block *fresh*, which the staleness rule above reads as
+            # "watched" — so a gate that refuses every run looks identical to one waiting its
+            # turn. When the cadence itself is missed, the block is the reason, not the schedule.
+            since_push_d = (time.time() - state["last_push"]) / 86400 if state["last_push"] else None
+            if (st.get("outcome") == "blocked" and since_push_d is not None
+                    and since_push_d > state["min_days"]):
+                print(f"BLOCKED PAST THE CADENCE: nothing has reached the remote for "
+                      f"{since_push_d:.1f}d while the cadence allows {state['min_days']}d and "
+                      "every attempt is refused — fix the failing checks, not the clock")
+                return 2
         else:
             print("last attempt: never recorded (run --push or the timer)")
         return 0
 
+    # Rotate first: the log grows every session and the cap is a hard refusal, so the size check
+    # must see a bounded file rather than a red timer nobody is watching (task #963).
+    rot = AGENT / "bin" / "pi-incidents"
+    if rot.exists():
+        r = subprocess.run([sys.executable, str(rot), "rotate"], capture_output=True, text=True)
+        if r.returncode != 0:
+            print("BLOCK: bin/pi-incidents rotate failed:",
+                  (r.stdout + r.stderr).strip()[:200])
+            return 3
     pairs = build_plan()
     problems, total = scan(pairs)
     if not problems:

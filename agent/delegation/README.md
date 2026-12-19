@@ -27,7 +27,7 @@ Related code, deliberately outside this directory so the log stays data:
 ```json
 {"ts":"...","mode":"single|parallel|chain|cli","agent":"scout","agent_source":"user",
  "model":"~google/gemini-flash-latest","status":"completed","stop_reason":"stop",
- "bucket":["recon"],"task":"<first 200 chars>","task_sha":"<12 hex>",
+ "bucket":["recon"],"task":"<the whole task>","task_sha":"<12 hex>","run_id":"<dispatch id>",
  "input":11905,"output":407,"cache_read":2915,"cache_write":0,
  "context_tokens":5285,"turns":3,"cost":0.0211,"wall_ms":12000}
 ```
@@ -39,8 +39,13 @@ evidence and gets a `verdict` or a superseding row instead (Raw-RAG rule).
 ## Row schema (verdict)
 
 ```json
-{"ts":"...","type":"verdict","task_sha":"<12 hex>","verdict":"pass|fail","note":"...","by":"parent|guard|manual"}
+{"ts":"...","type":"verdict","task_sha":"<12 hex>","run_id":"<dispatch id>","verdict":"pass|fail","note":"...","by":"parent|guard|manual"}
 ```
+
+`task_sha` is the task text's hash; it is not an identity. A re-run of the same text is a new
+`run_id`, and a verdict names the run it judged (`--run`; `--sha` picks the newest dispatch of that
+text still without a verdict). Rows written before 2026-12-19 have no `run_id` and keep the old
+join — the newest dispatch of the sha at or before the verdict.
 
 `by` says who could judge it: `parent` (a session read the output), `guard` (a rule did — a retry
 failing the window it superseded, or `reconcile` judging `window:text-N` by task N's outcome),

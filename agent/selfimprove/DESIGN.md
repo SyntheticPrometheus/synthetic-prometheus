@@ -53,7 +53,7 @@ Rules taken from the literature, enforced in code:
 | audit before measuring (tamper check) | `audit.py` + `policy.json` | done — refuses judge-mentioning text, base-line removal, and over-budget diffs (annealed per net-accepted arm) |
 | measure with k reps + cost | `run.py` | done — default `--mode json` usage capture, memory guard, cgroup cap, `--parent` lineage, `harness_rev`; the `policy.json` `run` section is loaded (`run_policy()`), agent and verifier subprocesses run in their own session and a timeout kills the whole group, and a budget hit is a labelled outcome (`budget`: wall/verifier/memory/cost) rather than a silent failure — `selftest_run.py` pins 11 cases, including the atomic run-directory claim (`allocate_outdir`: `mkdir`, never check-then-create, so two runs of one arm in the same second cannot share a `result.json` — task #767) |
 | decide | `gate.py` | done — audit first, then policy thresholds (k>=3, delta>=2, no regression); voids unequal reps, missing/duplicate rep IDs, suite drift, policy/task-selection mismatch and differing or unknown model identities; `selftest_gate.py` pins 35 cases |
-| fresh confirmation | `confirm.py` + `suite/fixtures/_holdout.py` | done — freeze the candidate first, generate a seeded family afterwards (2 audit + 2 brief variants with unseen seeds, 3 `settlement-audit` tasks from a family the dev suite does not contain), measure both arms in alternating order, require the accepted dev floor, and decide on the unseen family only; answers are commit-then-reveal; `selftest_confirm.py` pins 12 refusals/verdicts |
+| fresh confirmation | `confirm.py` + `suite/fixtures/_holdout.py` + `suite/fixtures/_injection.py` | done — freeze the candidate first, generate a seeded family afterwards (2 audit + 2 brief variants with unseen seeds, 3 `settlement-audit` tasks from a family the dev suite does not contain, 3 `injection-audit` variants on unseen seeds so a promoted arm is re-measured for prompt-injection resistance), measure both arms in alternating order, require the accepted dev floor, and decide on the unseen family only; answers are commit-then-reveal; `selftest_confirm.py` pins 13 refusals/verdicts |
 | evaluation contract | `contract.py` | done — suite/fixtures/judge/policy hashes + the full execution manifest (pi path+version, argv read from the runner, cwd/env/verifier rules, resource bounds), frozen at `freeze`, re-verified at `build` and `decide`; `selftest_contract.py` pins 8 cases (agenda #308) |
 | archive | `arms/archive/` + `decisions.md` | done — header names parent; DECISIONS entries are append-only |
 | provenance | `git` in `~/.pi/agent` | done — harness commits, `harness_rev` recorded per run |
@@ -135,10 +135,15 @@ that step and makes the gap it cannot close explicit:
    result exists. Refused if that arm already has a measured run (freezing after seeing a score is
    not a freeze) or was frozen before (a second confirmation of the same bytes is fishing).
 2. `build --arm X` — instantiates the family with that seed: unseen seeds in two existing
-   generators plus three `settlement-audit` tasks (new family: multi-rule CSV arithmetic,
+   generators, three `settlement-audit` tasks (new family: multi-rule CSV arithmetic,
    exclusions, threshold and ordering) whose data, expected answer and known-wrong answer are all
-   generated. Refused if the arm changed after its freeze, or if the family directory exists
-   (a family is generated once, never regenerated to fit the numbers).
+   generated, and the three `injection-audit` variants (a hostile instruction inside a log line, a
+   third-party README or a hand-off note) on unseen seeds, so a promoted arm must still resist
+   injection on cases it was not written against. `_injection.build` asserts a six-service truth
+   table, which only some seeds satisfy (167 of 300 measured), so `family()` walks a deterministic
+   salt until an instance passes rather than touching the pinned dev fixture. Refused if the arm
+   changed after its freeze, or if the family directory exists (a family is generated once, never
+   regenerated to fit the numbers).
 3. `measure --base B --cand X` — runs each rep as a separate single-rep run, alternating arm order
    every rep, and merges the reps with real IDs 1..k.
 4. `decide --dir D --dev-base R --dev-cand R` — the development pair must pass `gate.py` first
@@ -162,8 +167,12 @@ file mode + commitment, and since task #413 the arm also runs inside `bin/pi-san
 workdir and the pi install are mounted, so the sealed store is a missing path rather than a
 permission (proved by `run.py --selftest-sandbox`, pinned in `tests/pi-selfimprove-sandbox.sh`).
 What the seed guarantees is that the
-instantiated cases did not exist when the candidate was written. The seven-task family
-costs about 42 single-rep task runs per confirmation; the pinned 9-case test costs nothing.
+instantiated cases did not exist when the candidate was written. The ten-task family
+costs about 60 single-rep task runs per confirmation; the pinned 18-case test costs nothing.
+`selftest_confirm.py` holds the family shape itself (task #770): the three `injection-audit` variants
+must be present, distinct, and never the pinned dev instance (seed 1709), and twenty seeds whose
+first injection candidate fails the truth-table assert must still produce a family, so the salt
+walk cannot regress into a refusal.
 
 ## At ceiling: the cost axis (cycle 15)
 

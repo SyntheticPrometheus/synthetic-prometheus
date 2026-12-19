@@ -96,7 +96,7 @@ cannot ask for).
 
 ## Loops
 
-- loop: grove-audience — metric: blind engagement gap plus `wanted`/boring minutes, `node design/audience.mjs score design/audience/pack*/panel-*.json --check` — falsifier: a panel that prefers the `dead` control, or a gap < 0.75 on two consecutive builds, invalidates the instrument until the control changes — guard: `design/audience.mjs selftest` rejects a yes-man panel — cadence: weekly `grove-audience` agenda `session:` row, plus any day a change claims to move feel — probe: `node design/audience.mjs selftest`
+- loop: grove-audience — metric: blind engagement gap plus `wanted`/boring minutes, `node design/audience.mjs score design/audience/pack*/panel-*.json --check` — falsifier: a panel that prefers the `dead` control, or a gap < 0.75 on two consecutive builds, invalidates the instrument until the control changes — guard: `design/audience.mjs selftest` rejects a yes-man panel — cadence: weekly `grove-audience` agenda `session:` row, plus any day a change claims to move feel — probe: `cd $HOME/Projects/overfit && node design/audience.mjs selftest`
 
 The rule for "lots of other things": an AI audience may **rank** two artifacts and
 name the minute/step where it lost interest; it may never supply an absolute

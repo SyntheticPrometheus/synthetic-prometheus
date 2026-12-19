@@ -30,7 +30,7 @@ method: seeds -> hops -> primary sources (OpenAlex/arXiv abstracts read, not quo
 - `~/.pi/agent/memory` — create a source row citing this digest — evidence `10.1038/s42003-022-03036-1` — makes the finding recallable at session start instead of re-researched.
 
 ## Loops
-- loop: interlingua-instrument — metric: the top-1 mapped recall gap between a linearly related synthetic pair and an unrelated one, printed by the pinned test (measured gap 1.0 vs 0.067 mapped, 0.033 = chance on the unrelated pair) — falsifier: gap < 0.5 or |cka_z| >= 5 on the unrelated pair after any edit to measure() — guard: `sh tests/pi-interlingua.sh` — probe: `sh tests/pi-interlingua.sh` | cadence: none — a model-pair measurement is per-pair, not periodic; the instrument itself is pinned by `pi-tool check` and `pi-preflight`'s tools check.
+- loop: interlingua-instrument — metric: the top-1 mapped recall gap between a linearly related synthetic pair and an unrelated one, printed by the pinned test (measured gap 1.0 vs 0.067 mapped, 0.033 = chance on the unrelated pair) — falsifier: gap < 0.5 or |cka_z| >= 5 on the unrelated pair after any edit to measure() — guard: `sh tests/pi-interlingua.sh` — probe: `sh tests/pi-interlingua.sh` — cadence: none — a model-pair measurement is per-pair, not periodic; the instrument itself is pinned by `pi-tool check` and `pi-preflight`'s tools check.
 
 ## Debate
 - FOR: every model we run already carries a geometry of the world; measuring whether it is shared costs one embedding pass (0.79 s per sentence, measured) and a matmul, and when it holds we can hand off embeddings instead of prompts — measured same-family cross-scale top-1 recall (Qwen3-0.6B -> Qwen3-1.7B) 0.56 against a chance of 0.02 and a shuffled control of 0.10.

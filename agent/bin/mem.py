@@ -10,7 +10,7 @@ Every write is appended to journal/*.jsonl BEFORE the DB, so the DB is always re
 
 Commands: add brief search get core pin link supersede forget consolidate stats pdsa eval export reindex
 """
-import argparse, hashlib, json, math, os, re, sqlite3, sys, time
+import argparse, hashlib, json, math, os, re, sqlite3, sys, tempfile, time
 
 HOME = os.environ.get("HOME", "$HOME")
 FUND = os.path.join(HOME, ".pi", "agent", "memory")   # code assets: venv, model
@@ -162,6 +162,39 @@ def conn():
     c.execute("PRAGMA synchronous=NORMAL")
     c.executescript(SCHEMA)
     return c
+
+
+_FROZEN = []
+
+
+def free_frozen():
+    while _FROZEN:
+        f, tmp = _FROZEN.pop()
+        try:
+            f.close()
+        finally:
+            for suf in ("", "-wal", "-shm"):
+                if os.path.exists(tmp + suf):
+                    os.unlink(tmp + suf)
+
+
+def frozen_conn(c, cut):
+    """A copy of the store as of `cut`, for scoring a fixed collection.
+
+    The dev eval is a historical ratchet, and a ratchet has to be measured on a collection
+    that does not move: on the live store every added memory competes for the same six slots,
+    so recall falls as the store grows with the ranker untouched (2026-12-19: 0.955 with 617
+    rows, 0.909 with 785, same code, same queries). Held-out stays on the live store.
+    """
+    fd, tmp = tempfile.mkstemp(prefix="mem-frozen-", suffix=".db")
+    os.close(fd)
+    c.execute("VACUUM INTO ?", (tmp,))
+    f = sqlite3.connect(tmp, timeout=15)
+    f.row_factory = sqlite3.Row
+    f.execute("DELETE FROM memories WHERE ts > ?", (cut,))
+    f.commit()
+    _FROZEN.append((f, tmp))   # main() leaves via os._exit, so atexit never runs: free explicitly
+    return f
 
 
 def journal(rec):
@@ -890,6 +923,37 @@ def cmd_brief(a, c):
     return 1 if dropped_core else 0
 
 
+
+# ---------------------------------------------------------------- dedup head
+# A trained logistic head over frozen-encoder features, exported by
+# experiments/mem-dedup-asym/eval2.py (--write). It PROPOSES supersession
+# candidates and never archives: leak-free CV on the 884-pair / 285-positive
+# grown set puts its precision at 0.739, which is a candidate list, not a
+# licence to rewrite memory (task #764).
+HEADP = os.path.join(os.path.dirname(DBP), "dedup-head.json")
+HEAD_FEATURES = ["cos", "jaccard", "shared_ent", "num_overlap", "cos_l1diff", "len_ratio",
+                 "title_jac", "same_kind"]
+
+
+def head_load():
+    try:
+        with open(HEADP) as fh:
+            h = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if h.get("features") != HEAD_FEATURES or "w" not in h:
+        return None
+    return h
+
+
+def head_score(h, f):
+    """probability that the pair (f = head feature dict) is a closure/duplicate"""
+    w = h["w"]
+    z = w[-1]
+    for i, k in enumerate(HEAD_FEATURES):
+        z += w[i] * ((f[k] - h["mean"][i]) / h["std"][i])
+    return 1.0 / (1.0 + math.exp(-max(-60.0, min(60.0, z))))
+
 # ---------------------------------------------------------------- consolidate
 def build_digests(c, min_df=4, per=6):
     """extractive theme digests (RAPTOR-flavoured, but additive: originals stay primary)"""
@@ -933,6 +997,8 @@ def cmd_consolidate(a, c):
     dup_pairs, merge_budget = [], a.max_merges
     ids = list(toks)
     cos = {}
+    cos_raw = {}
+    by_kind = {r["id"]: r["kind"] for r in rows}
     if emb_ready():
         missing = [r for r in rows if not c.execute(
             "SELECT 1 FROM embeddings WHERE mem_id=? AND model=?", (r["id"], EMB_MODEL)).fetchone()]
@@ -945,9 +1011,32 @@ def cmd_consolidate(a, c):
         got = [(r["mem_id"], np.frombuffer(r["vec"], dtype=np.float32)) for r in c.execute(
             "SELECT e.mem_id, e.vec FROM embeddings e JOIN memories m ON m.id=e.mem_id "
             "WHERE m.archived=0 AND e.model=?", (EMB_MODEL,)).fetchall()]
+        cos_raw = dict(got)
         for i in range(len(got)):
             for j in range(i + 1, len(got)):
                 cos[(got[i][0], got[j][0])] = float(got[i][1] @ got[j][1])
+    head = head_load() if getattr(a, "head", False) else None
+    head_cands = []
+    ents_of = {r["id"]: {m["ent_id"] for m in c.execute(
+        "SELECT ent_id FROM mentions WHERE mem_id=?", (r["id"],))} for r in rows}
+    import numpy as _np
+    txt = {r["id"]: (r["title"] + " " + r["body"]) for r in rows}
+    ttl = {r["id"]: tokset(r["title"]) for r in rows}
+    num = {r["id"]: {w for w in set(txt[r["id"]].split()) if any(ch.isdigit() for ch in w)} for r in rows}
+
+    def pair_feats(x, y, j, dc):
+        na, nb = num[x], num[y]
+        la, lb = len(txt[x]), len(txt[y])
+        vx, vy = cos_raw.get(x), cos_raw.get(y)
+        return {
+            "cos": dc, "jaccard": j,
+            "shared_ent": float(len(ents_of[x] & ents_of[y])),
+            "num_overlap": len(na & nb) / max(len(na | nb), 1) if (na or nb) else 0.0,
+            "cos_l1diff": float(_np.abs(vx - vy).mean()) if vx is not None and vy is not None else 0.0,
+            "len_ratio": min(la, lb) / max(la, lb, 1),
+            "title_jac": jacc(ttl[x], ttl[y]),
+            "same_kind": 1.0 if by_kind.get(x) == by_kind.get(y) else 0.0,
+        }
     for i, x in enumerate(ids):
         for y in ids[i + 1:]:
             j = jacc(toks[x], toks[y])
@@ -955,6 +1044,15 @@ def cmd_consolidate(a, c):
             if j >= a.dedup_threshold or dc >= a.sem_dedup:
                 dup_pairs.append((max(j, dc), x, y))
                 event(c, "near-dup", {"a": x, "b": y, "jac": round(j, 3), "cos": round(dc, 3)})
+            elif head is not None:
+                # cheap prefilter: a closure pair shares an entity or reads alike; below
+                # this no head threshold has ever fired on the labelled set.
+                if dc < 0.25 and not (ents_of[x] & ents_of[y]):
+                    continue
+                f = pair_feats(x, y, j, dc)
+                p = head_score(head, f)
+                if p >= head["threshold"]:
+                    head_cands.append((round(p, 4), x, y))
     dup_pairs.sort(reverse=True)
     made = 0
     for s, x, y in dup_pairs[:200]:
@@ -1024,7 +1122,12 @@ def cmd_consolidate(a, c):
             c.execute("DELETE FROM memories WHERE id=?", (i,))
     if a.digest:
         dig = build_digests(c, min_df=a.digest_min_df, per=a.digest_per)
+    head_cands.sort(reverse=True)
+    for p, x, y in head_cands[: a.head_max]:
+        event(c, "head-candidate", {"a": x, "b": y, "p": p, "via": "dedup-head"})
     report = {"deduped": made, "superseded": sup, "archived": ar, "digests": dig,
+              "head_candidates": len(head_cands),
+              "head_top": [{"a": x, "b": y, "p": p} for p, x, y in head_cands[:10]],
               "live": c.execute(
         "SELECT COUNT(*) n FROM memories WHERE archived=0").fetchone()["n"]}
     if a.dry_run:
@@ -1135,6 +1238,13 @@ def cmd_eval(a, c):
         qs = [q for q in qs if q["split"] == split]
         if not qs:
             die(f"no {split} queries in {EVALP}")
+    corpus_asof = 0.0
+    if split == "dev":
+        corpus_asof = float((spec.get("corpus_asof") if isinstance(spec, dict) else None) or 0)
+        if not corpus_asof:
+            die("dev has no corpus_asof in eval.json: scoring the historical ratchet on the live "
+                "store measures memory volume, not retrieval (0.955@617 rows -> 0.909@785, same code)")
+        c = frozen_conn(c, corpus_asof)
     # A measurement must not move what it measures. Two leaks made a re-run disagree with the
     # previous one on identical code (#399, 2026-11-22: MRR 0.852 / 0.856 / 0.850): search()
     # bumped `accesses`, which feeds prior(); and prior()'s decay read the wall clock, so the
@@ -1176,6 +1286,8 @@ def cmd_eval(a, c):
            "mrr": round(rr / n, 3), "avg_tokens": round(sum(toks) / n, 0),
            "p50_ms": round(sorted(lat)[len(lat) // 2], 1)}
     res["split"] = split
+    if corpus_asof:
+        res["corpus_asof"] = round(corpus_asof, 0)
     for k2, s in sorted(per.items()):
         res[k2] = {"n": s["n"], f"recall@{getattr(a, 'k', 6)}": round(s["hit"] / s["n"], 3),
                    "mrr": round(s["rr"] / s["n"], 3)}
@@ -1189,6 +1301,7 @@ def cmd_eval(a, c):
             print(f"  q={m[0][:70]!r} want={m[1]} got={m[2]}")
     if a.save:
         json.dump(res, open(os.path.join(BASE, f"eval-{time.strftime('%Y%m%dT%H%M')}.json"), "w"), indent=1)
+    free_frozen()
     return 0
 
 
@@ -1336,6 +1449,10 @@ def main():
     s.add_argument("--digest-min-df", type=int, default=4)
     s.add_argument("--digest-per", type=int, default=5)
     s.add_argument("--refresh-digests", action="store_true")
+    s.add_argument("--head", action="store_true",
+                   help="also propose closure/duplicate candidates from the trained "
+                        "dedup head (memory/dedup-head.json); reports, never archives")
+    s.add_argument("--head-max", type=int, default=200)
 
     s = add_cmd("pdsa", cmd_pdsa)
     s.add_argument("action", choices=["new", "update", "list"])

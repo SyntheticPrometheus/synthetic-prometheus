@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""pi-incidents — keep INCIDENTS.md a bounded file by rotating old entries into incidents/.
+
+Why this exists (task #963, 2026-12-15): INCIDENTS.md is append-only by design and grew past the
+512 KB per-file cap `bin/pi-publish` refuses to push, so every hourly `pi-publish.service` run
+failed with `BLOCK: agent/INCIDENTS.md is 518 KB (> 512 KB)` for two days — 9 red units, no
+publish. The cap is right (a 500 KB markdown file is not readable and its diffs are noise); the
+log was wrong to be one file. Rotation makes the growth bounded instead of unbounded:
+
+  rotate   move the oldest entries into `incidents/INC-<min>-<max>.md` until INCIDENTS.md is
+           under the live budget; idempotent, and `bin/pi-publish` calls it before it scans, so
+           the class cannot repeat without anyone remembering to run it.
+  check    every `## INC-N` entry appears exactly once across INCIDENTS.md and incidents/*.md,
+           and INCIDENTS.md is under the cap. A rotation that dropped an entry fails here.
+
+Archives are ordered by incident number, the live file keeps the header and the newest entries.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+AGENT = Path(os.path.expanduser(os.environ.get("PI_AGENT_DIR", "~/.pi/agent")))
+DOC = AGENT / "INCIDENTS.md"
+ARCHIVE_DIR = AGENT / "incidents"
+ENTRY = re.compile(r"^## INC-(\d+)\b", re.M)
+LIVE_BUDGET = 200 * 1024      # what INCIDENTS.md may keep after a rotation
+ARCHIVE_MAX = 250 * 1024      # what one archive file may hold
+HARD_CAP = 512 * 1024         # bin/pi-publish's per-file refusal
+# h3, not h2: every tool in the tree splits this log on "## ", so an index written as an h2
+# heading reads as an incident with no guard (measured: `pi-guardclass --check` reported
+# "promise: archives names no guard that exists").
+INDEX_HEAD = "### Archives"
+
+
+def split(text):
+    """(header, [(number, entry_text), ...]) — the header is everything before the first entry."""
+    marks = [(m.start(), int(m.group(1))) for m in ENTRY.finditer(text)]
+    if not marks:
+        return text, []
+    header = text[:marks[0][0]]
+    out = []
+    for i, (pos, num) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
+        out.append((num, text[pos:end]))
+    return header, out
+
+
+def strip_index(header):
+    """Drop a previous `## Archives` block so a re-run does not stack indexes."""
+    i = header.find("\n" + INDEX_HEAD)
+    if i >= 0:
+        return header[:i].rstrip() + "\n\n"
+    return header
+
+
+def read_archives():
+    if not ARCHIVE_DIR.is_dir():
+        return []
+    return sorted(ARCHIVE_DIR.glob("INC-*.md"))
+
+
+def archive_entries():
+    """Every entry already archived, as (path, number, text) in file order."""
+    out = []
+    for p in read_archives():
+        _, entries = split(p.read_text())
+        out.extend((p, n, t) for n, t in entries)
+    return out
+
+
+def render_index(paths):
+    if not paths:
+        return ""
+    lines = [INDEX_HEAD + "\n",
+             "Older entries, rotated out so this file stays readable and publishable "
+             "(`bin/pi-incidents rotate`):\n"]
+    for p in paths:
+        _, entries = split(p.read_text())
+        nums = [n for n, _ in entries]
+        if nums:
+            lines.append(f"- `{p.relative_to(AGENT)}` — INC-{min(nums)} to INC-{max(nums)}, "
+                         f"{len(nums)} entries")
+    return "\n".join(lines) + "\n"
+
+
+def rotate(dry=False):
+    text = DOC.read_text()
+    header, entries = split(text)
+    if not entries:
+        return 0, "no entries"
+    live_bytes = len(text)
+    if live_bytes <= LIVE_BUDGET:
+        return 0, f"{live_bytes // 1024} KB, under the {LIVE_BUDGET // 1024} KB budget"
+
+    # Newest numbers stay live: keep the highest-numbered entries that fit the budget.
+    by_num = sorted(entries, key=lambda e: e[0])
+    keep, used = [], len(header) + 1024
+    for num, body in reversed(by_num):
+        if used + len(body) <= LIVE_BUDGET or not keep:
+            keep.append((num, body))
+            used += len(body)
+        else:
+            break
+    keep.sort()
+    # Identity is the heading line, never the number alone: four numbers in this log name two
+    # different incidents each, and pooling by number dropped the second one (measured: 189
+    # entries became 187 on the first rotation, which the baseline ratchet then caught).
+    def ident(entry):
+        return (entry[0], entry[1].splitlines()[0].strip())
+
+    keep_ids = {ident(e) for e in keep}
+    moved = [e for e in by_num if ident(e) not in keep_ids]
+
+    # Merge with what is already archived, then re-split into bounded files by number.
+    already = [(n, t) for _, n, t in archive_entries()]
+    pooled = sorted({ident(e): e for e in already + moved}.values())
+
+    chunks, cur, size = [], [], 0
+    for num, body in pooled:
+        if cur and size + len(body) > ARCHIVE_MAX:
+            chunks.append(cur)
+            cur, size = [], 0
+        cur.append((num, body))
+        size += len(body)
+    if cur:
+        chunks.append(cur)
+
+    if dry:
+        return 0, (f"would move {len(moved)} entries, keep {len(keep)} live, "
+                   f"{len(chunks)} archive file(s)")
+
+    new_files = {}
+    for chunk in chunks:
+        lo, hi = chunk[0][0], chunk[-1][0]
+        name = f"INC-{lo:03d}-{hi:03d}.md"
+        body = (f"# Incidents, archived (INC-{lo} to INC-{hi})\n\n"
+                f"Rotated out of `INCIDENTS.md` by `bin/pi-incidents rotate` so each file stays "
+                f"readable and under the publish cap. The rule is in `INCIDENTS.md`.\n\n")
+        body += "\n".join(t.rstrip() + "\n" for _, t in chunk)
+        new_files[name] = body
+
+    if new_files:
+        ARCHIVE_DIR.mkdir(exist_ok=True)
+    for old in read_archives():
+        old.unlink()
+    for name, body in new_files.items():
+        (ARCHIVE_DIR / name).write_text(body)
+
+    head = strip_index(header)
+    index = render_index(read_archives())
+    live = head + (index + "\n" if index else "") + \
+        "\n".join(t.rstrip() + "\n" for _, t in keep)
+    DOC.write_text(live)
+    return 0, (f"moved {len(moved)} entries to {len(new_files)} archive file(s), "
+               f"kept {len(keep)} live, INCIDENTS.md now {len(live) // 1024} KB")
+
+
+def check():
+    """Structural integrity: no entry lost, none duplicated, the live file publishable."""
+    problems = []
+    if not DOC.exists():
+        return 1, ["INCIDENTS.md is missing"]
+    header, live = split(DOC.read_text())
+    # A number is not unique in this log: INC-39, INC-118, INC-127 and INC-139 each name two
+    # different incidents filed under the same number, and both are history worth keeping. The
+    # identity of an entry is its heading line, so a rotation that duplicated one entry across
+    # two files still fails here while a reused number does not.
+    seen = {}
+    keyed = [(n, t) for n, t in live] + [(n, t) for _, n, t in archive_entries()]
+    for num, body in keyed:
+        key = (num, body.splitlines()[0].strip())
+        seen[key] = seen.get(key, 0) + 1
+    for (num, head), n in sorted(seen.items()):
+        if n > 1:
+            problems.append(f"{head} appears {n} times across INCIDENTS.md and incidents/")
+    # A ratchet, not a range check: this log reuses numbers and never used every one, so "the
+    # sequence has no gap" is false of the history itself. What must never fall is the number of
+    # entries — a rotation that loses one lowers it and fails here.
+    base = AGENT / "tests" / "incidents-baseline.json"
+    if base.exists():
+        try:
+            floor = int(json.loads(base.read_text())["entries"])
+        except (ValueError, KeyError):
+            problems.append("tests/incidents-baseline.json is not {\"entries\": N}")
+            floor = 0
+        if len(keyed) < floor:
+            problems.append(f"{len(keyed)} entries, baseline {floor}: an entry was lost")
+    size = DOC.stat().st_size
+    if size > HARD_CAP:
+        problems.append(f"INCIDENTS.md is {size // 1024} KB (> {HARD_CAP // 1024} KB); "
+                        f"run bin/pi-incidents rotate")
+    archived = len(archive_entries())
+    if problems:
+        return 1, problems
+    return 0, (f"{len(live)} live + {archived} archived, INCIDENTS.md {size // 1024} KB")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("rotate", help="move the oldest entries into incidents/")
+    r.add_argument("--dry-run", action="store_true")
+    sub.add_parser("check", help="verify no entry was lost or duplicated")
+    a = ap.parse_args()
+    rc, msg = rotate(a.dry_run) if a.cmd == "rotate" else check()
+    if isinstance(msg, list):
+        for m in msg:
+            print("FAIL:", m)
+    else:
+        print(msg)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

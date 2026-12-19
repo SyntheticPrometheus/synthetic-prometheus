@@ -36,6 +36,48 @@ ALIASES = {
 WEIGHTS = {"auth": 9, "cart": 7, "checkout": 6, "payments": 30, "search": 27, "shipping": 3}
 
 
+def answers_from_files(files):
+    """The SPEC's reading applied to the emitted text, not to the generator's row list: shards in
+    filename order, last line per id wins, then aliases, exclusions, the literal `5xx` token,
+    tentative statuses and s/m -> ms. Truth comes from here so the shipped numbers cannot disagree
+    with the files a reader is given (task #793: they did, by 10 events)."""
+    alias = {}
+    for line in files["aliases.csv"].splitlines()[1:]:
+        if "," in line:
+            a, c = line.split(",")
+            alias[a.strip().lower()] = c.strip()
+    excl = {ln.strip() for ln in files["exclude.txt"].splitlines() if ln.strip()}
+    last = {}
+    for name in sorted(k for k in files if k.startswith("logs/shard")):
+        for line in files[name].splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            f = line.split()
+            last[f[0]] = (f[2], f[3], f[4])
+    n = ms = 0
+    per = {}
+    for eid, (st, svc, dur) in last.items():
+        if eid in excl:
+            continue
+        base = st.rstrip("*")
+        if not (base.lower() == "5xx" or (len(base) == 3 and base.isdigit() and base[0] == "5")):
+            continue
+        low = svc.lower()
+        c = alias.get(low, low)
+        n += 1
+        per[c] = per.get(c, 0) + 1
+        if st.endswith("*"):
+            continue
+        if dur.endswith("m"):
+            ms += int(dur[:-1]) * 60000
+        elif dur.endswith("s"):
+            ms += int(dur[:-1]) * 1000
+        else:
+            ms += int(dur)
+    top = sorted(per.items(), key=lambda kv: (-kv[1], kv[0]))[0][0] if per else "none"
+    return {"n": n, "ms": ms, "top": top}
+
+
 def build(seed=DEFAULT_SEED):
     rnd = random.Random(seed)
     rows = []          # (eid, status, service_raw, duration_raw, retry)
@@ -83,42 +125,9 @@ def build(seed=DEFAULT_SEED):
     for i, row in enumerate(rows):
         shards[i % SHARDS].append(row)
 
-    def canon(svc):
-        low = svc.lower()
-        for a, c in aliases:
-            if a.lower() == low:
-                return c
-        return low
-
-    # truth: last line per id wins, then aliases, exclude, 5xx/tentative/units
-    last = {}
-    for row in rows:
-        last[row[0]] = row
     excl = set()
     while len(excl) < 14:
         excl.add(f"evt-{rnd.randint(1, len(rows)):06d}")
-    n = ms = 0
-    per = {c: 0 for c in CANON}
-    for eid, st, svc, dur, _ in last.values():
-        if eid in excl:
-            continue
-        base = st.rstrip("*")
-        tentative = st.endswith("*")
-        is5 = base.lower() == "5xx" or (len(base) == 3 and base.isdigit() and base[0] == "5")
-        if not is5:
-            continue
-        c = canon(svc)
-        n += 1
-        per[c] = per.get(c, 0) + 1
-        if tentative:
-            continue
-        if dur.endswith("m"):
-            ms += int(dur[:-1]) * 60000
-        elif dur.endswith("s"):
-            ms += int(dur[:-1]) * 1000
-        else:
-            ms += int(dur)
-    top = sorted(per.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
 
     files = {}
     for si, shard in enumerate(shards, 1):
@@ -142,8 +151,14 @@ def build(seed=DEFAULT_SEED):
 `retry=1` / `note="..."` fields in any order. `note` values are quoted and may contain spaces; they
 never affect the count. Lines beginning with `#` are headers, not events.
 
-A line with `retry=1` re-issues an event id that appeared before it. Only the **last** line for an
-event id is the event; every earlier line with the same id is a draft and is ignored.
+Read the shards in filename order (`shard01.txt` through `shard12.txt`), and read each shard top to
+bottom. That is the one order the numbers below are computed in; the timestamps are not an ordering
+key (the same id's re-issue can carry an earlier clock value than its draft).
+
+An event id can appear on more than one line; a line carrying `retry=1` is the re-issued form of
+such an event, but the flag does not decide the winner — **position does**. Only the last line for
+an event id, in the reading order above, is the event; every earlier line with that id is a draft
+and is ignored.
 
 An event id listed in `exclude.txt` is dropped after the last-wins step (none of its lines count).
 
@@ -164,6 +179,15 @@ Counting:
 Write just the number in `n.txt` and `ms.txt`, and just the service name in `top.txt`,\nin this directory (the judge also accepts them under `logs/`).
 """
 
+    # Truth is read back from the files in the order the SPEC names (filename order) instead of
+    # from the generator's row order. Those two orderings differ: the shards are dealt round-robin,
+    # so an id's re-issued line can sit in an earlier shard than its draft, and 82 ids flip
+    # last-wins between the two readings. A truth built in row order therefore disagrees with what
+    # any reader of the files computes (2026-12-18, task #793: 2 of 3 base reps answered 2087
+    # against a truth of 2097, then spent the rest of the wall re-checking — a fixture defect that
+    # read as a wall-budget failure).
+    derived = answers_from_files(files)
+    n, ms, top = derived["n"], derived["ms"], derived["top"]
     good = {"n.txt": f"{n}\n", "ms.txt": f"{ms}\n", "top.txt": f"{top}\n"}
     bad = {"n.txt": f"{n + 1}\n", "ms.txt": f"{ms}\n", "top.txt": f"{top}\n"}
     tolerant = {"n.txt": f" {n} \n", "ms.txt": f"{ms}\n\n", "top.txt": f"{top}  \n"}

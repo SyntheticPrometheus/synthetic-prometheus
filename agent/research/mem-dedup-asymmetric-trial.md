@@ -69,3 +69,49 @@ a *trained* decision on top of the frozen encoder: mem throws the vector at a fi
 - Wire the head into `cmd_consolidate` behind `--head` once the set justifies it: the
   gate would become `head(pair) >= t` with the same archiving budget, and
   `dedup`/`supersede` events keep the precision auditable from the journal.
+
+## Grown set + `mem consolidate --head` (agenda task #764, 2026-12-17)
+
+Task #264's set leaked: 464/508 pairs shared a memory id across CV folds, so the
+head's 0.696 F1 was optimistic. The set was rebuilt against the LIVE db
+(`experiments/mem-dedup-asym/snapshot2.db`, 761 live memories, 774 embeddings):
+
+- **closure-cue 237** — entity-sharing, same-kind, non-pinned pairs that satisfy the
+  cue rule (CUE_NEW in the newer body AND CUE_OLD in the older, or jaccard>0.5) with
+  **no cosine test at all**, so the label is independent of the encoder
+- **closure-edge 33** — pairs mem already wrote as `rel='supersedes'` (mildly circular: the cue ran under cos>=0.72)
+- **dup-circular 15** — `rel='relates'`, written by the cosine gate; reported, never used for the verdict
+- **neg-hard 299 / neg-random 300**
+
+884 pairs, **285 positives** (up from 111). ~500 is unreachable at this corpus size:
+744 live memories carry 34 supersedes edges and 237 cue-satisfying pairs; a corpus
+with ~5x the supersession structure is what would produce 500 independent positives.
+
+CV is now leak-free: a memory id is hashed to one fold and a pair is scored only when
+both ids land in the same fold. `cv_id_overlap = 0`, 170 usable pairs (58 positives).
+Component-based grouping was tried first and is wrong — the positives chain into one
+giant component, leaving folds with no positives (head recall 0.000, 2026-12-17).
+
+| scorer (leak-free CV) | precision | recall | F1 |
+|---|---|---|---|
+| mem's current gate (cos>=0.90 OR jac>=0.80) | 0.000 | 0.000 | 0.000 |
+| token Jaccard, threshold on train | 0.600 | 0.672 | 0.634 |
+| MiniLM cos alone, threshold on train | 0.511 | 0.793 | 0.622 |
+| frozen MiniLM + trained head | **0.739** | **0.879** | **0.803** |
+
+Reproduce: `experiments/mem-dedup-asym/eval2.py` (add `--write` to export the head).
+
+### Wired
+`bin/mem.py consolidate --head` loads `memory/dedup-head.json` (written by `eval2.py
+--write`), scores every entity-sharing or cos>=0.25 pair with the 8 features, and
+**reports** candidates at or above the exported threshold (0.865) as
+`head-candidate` events plus a `head_candidates` count in the report. It never
+archives, never merges and never touches the 0.90 gate — precision 0.739 is a
+candidate list, not a licence to rewrite memory. Absent the head file the flag is a
+no-op (verified: `head_candidates: 0`, no error). Measured on a copy of the live db:
+2.8 s without the flag, 6.8 s with it, 146 candidates, and a dry run left the db
+counts identical (774 memories / 363 edges / 928 events).
+
+Known false-positive family in the output: digests (`Theme: window` vs `Theme:
+windows`, ids 168/171) are extractive indexes over the same memories and read alike;
+a later pass should exclude `kind='digest'` from head scoring.

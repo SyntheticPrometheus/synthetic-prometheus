@@ -117,10 +117,91 @@ def run_oracle(task, extra, mode):
         shutil.rmtree(od, ignore_errors=True)
 
 
+AWK_TRUTH = r"""
+FILENAME ~ /aliases.csv$/ { if (FNR > 1) { split($0, a, ","); al[tolower(a[1])] = a[2] } next }
+FILENAME ~ /exclude.txt$/ { if (length($0)) ex[$0] = 1; next }
+FILENAME ~ /shard/ {
+  if ($0 ~ /^#/ || length($0) == 0) next
+  split($0, f, " ")
+  last[f[1]] = f[3] SUBSEP f[4] SUBSEP f[5]
+  next
+}
+END {
+  for (e in last) {
+    if (e in ex) continue
+    split(last[e], q, SUBSEP)
+    st = q[1]; dur = q[3]; svc = tolower(q[2])
+    base = st; sub(/\*$/, "", base)
+    if (!(tolower(base) == "5xx" || (length(base) == 3 && base ~ /^5[0-9][0-9]$/))) continue
+    c = (svc in al) ? al[svc] : svc
+    N++; per[c]++
+    if (st ~ /\*$/) continue
+    if (dur ~ /m$/) MS += substr(dur, 1, length(dur) - 1) * 60000
+    else if (dur ~ /s$/) MS += substr(dur, 1, length(dur) - 1) * 1000
+    else MS += dur
+  }
+  best = ""
+  for (c in per) if (best == "" || per[c] > per[best] || (per[c] == per[best] && c < best)) best = c
+  print N, MS, (best == "" ? "none" : best)
+}
+"""
+
+
+def check_truth(task, truth_override=None):
+    """A truth must be reproducible from the files by a second implementation that only reads the
+    SPEC's stated order -- otherwise the task has an answer no reader of its inputs can reach.
+    This is the guard for task #793: the audit-mix truth was built in the generator's row order
+    while the files are 12 round-robin shards, so 82 ids flipped last-wins, 2 of 3 base reps
+    answered 2087 against a truth of 2097, and the failure looked like a wall-budget artifact."""
+    task = fixtures.task(task)
+    truth = truth_override or (task.get("verify_files") or {}).get("_truth.json")
+    files = task.get("files") or {}
+    if not truth or not any(k.startswith("logs/shard") for k in files):
+        return None
+    d = Path(tempfile.mkdtemp(prefix="selftest-truth-"))
+    try:
+        for name, content in files.items():
+            if "/" not in name and name not in ("aliases.csv", "exclude.txt"):
+                continue
+            if not (name.startswith("logs/") or name in ("aliases.csv", "exclude.txt")):
+                continue
+            p = d / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+        r = subprocess.run(["awk", AWK_TRUTH, "aliases.csv", "exclude.txt"]
+                           + sorted(str(x) for x in d.glob("logs/shard*.txt")),
+                           cwd=d, capture_output=True, text=True)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    if r.returncode != 0:
+        return f"awk reader failed: {r.stderr.strip()[:200]}"
+    got = r.stdout.split()
+    t = json.loads(truth)
+    want = [str(t["n"]), str(t["ms"]), str(t["top"])]
+    return None if got == want else f"truth {want} is not what the files say {got}"
+
+
+def guard_selftest():
+    """The truth check must be able to fail: seed audit-mix-2, hand check_truth the row-order truth
+    the old fixture shipped (2097), and require a drift report."""
+    t = [x for x in SUITE["tasks"] if x["id"] == "audit-mix-2"][0]
+    bogus = json.dumps({"n": 2097, "ms": 19966727, "top": "payments"}) + "\n"
+    drift = check_truth(t, truth_override=bogus)
+    good = check_truth(t)
+    ok = bool(drift) and good is None
+    print(f"guard selftest: stale truth -> {'DRIFT (ok)' if drift else 'NOT DETECTED'}; "
+          f"current truth -> {'ok' if good is None else good}")
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--task", default="")
+    ap.add_argument("--guard-selftest", action="store_true",
+                    help="prove the truth-reproducibility guard can fail")
     a = ap.parse_args()
+    if a.guard_selftest:
+        raise SystemExit(guard_selftest())
     bad = 0
     for t in SUITE["tasks"]:
         if a.task and t["id"] != a.task:
@@ -130,6 +211,11 @@ def main():
         bad_files = bad_files or BAD.get(t["id"])
         if good_files is None or bad_files is None:
             print(f"{t['id']:16s} NO SELFTEST ANSWERS  BROKEN")
+            bad += 1
+            continue
+        drift = check_truth(t)
+        if drift:
+            print(f"{t['id']:16s} TRUTH DRIFT  {drift}")
             bad += 1
             continue
         ok_pass, err1 = run(t, good_files)

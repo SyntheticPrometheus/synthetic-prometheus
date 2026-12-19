@@ -22,7 +22,13 @@ Measured 2026-11-14. Everything below is a number I ran, not an estimate.
 | Qwen3-0.6B Q8_0 | 604 MB | 48.0 t/s | 19.8 t/s | ~5-11 s |
 | Qwen2.5-1.5B Q4_K_M | 1.04 GB | 26.6 t/s | 12.1 t/s | ~4-11 s |
 | Qwen3-1.7B Q4_K_M | 1.03 GB | 25.6 t/s | 9.9 t/s | ~6-21 s |
-| Llama-3.2-3B Q4_K_M | 1.87 GB | 12.2 t/s | 5.4 t/s | ~10-21 s |
+| Llama-3.2-3B Q4_K_M | 1.87 GB | 12.2 t/s | 5.4 t/s | ~10–21 s |
+
+**Threads are a setting, not a default** (2026-12-17, `-r 3`): on 2 physical cores with SMT, `-t 4`
+costs 2.5× the generation of `-t 3` on the 3B (9.58/2.34 vs 11.56/5.76 pp128/tg64) because four
+workers fight for two cores. The router ran `-t 4` since the 16k-context work and was never swept;
+it is `-t 3` now. A single repeat will not show this — the first sweep here read 3.35 t/s at t4 and
+4.50 at t2, and only the 3-run medians were stable.
 
 Prefill is the cost that matters: a 2,000-token input is ~118 s on the 1.5B and ~165 s on the 3B.
 
@@ -39,6 +45,66 @@ can be killed before it reads the result (task #700 left a finished 0.07 t/s run
 
 Build 12925 (which registers `inkling2_loop`) and the file both verified: the arch was never the
 blocker, the byte count is. Details in `research/rr/caveling-2-mini.md`.
+
+## MoE with few active params is the CPU answer — measured on a 32 GB laptop, not this one
+
+2026-12-16, the mentee's Gentoo laptop (i7-8650U 4c/8t, 31.9 GB, no GPU): the dense 27B Q4 was
+replaced with a 35B-A3B MoE Q4 (`Qwen4-35B-A3B-Q4_K_M`, 32.9 GB in 3 shards, `-t 4 -tb 4`,
+`-ngl 0`, `-c 32768`, `--cache-prompt --cache-ram 512`, `--lazy-mode on --load-mode mmap
+--no-repack --fit off`; RSS 23.9 GB, 402 % CPU). Same agent, same install work, 324 turns before
+and 39 after, read from its own journal:
+
+| | dense 27B Q4 | 35B-A3B MoE Q4 |
+|---|---|---|
+| prefill | 3.41 t/s | 11.37 t/s |
+| generation | 0.83–1.02 t/s | 4.56 t/s |
+| median answer | 95 tok | 375 tok |
+| median turn | 175 s | 183 s |
+| out tok / wall-s | 0.56 | 2.68 |
+| `length` / `error` stops | 22 / 44 | 0 / 0 |
+
+The mechanism is bytes, not parameter count: a CPU token costs one read of the *active* weights,
+~16 GB for dense 27B Q4 against ~2 GB for A3B Q4. So the rule is **fit the total quant in RAM with
+room for the OS, then minimise active params** — total size is a capacity constraint, not a speed
+one. It also ends the `length` stops: at 0.83 t/s an 8k output cap is unreachable, so 22 answers
+were cut by the clock, not by the model.
+
+Both preconditions are measured rather than assumed: (1) the quant must fit — the 26B MoE above at
+7.22 GiB in 7.7 GB paged to 0.13 t/s, a 100× miss for that reason alone; (2) the build must know
+the arch and the box's ISA — the mentee's kit refuses to start without AVX2+FMA, which this host
+does not have, so that same kit cannot run here at all, whatever the RAM.
+
+### The MoE rule, tested on this host (2026-12-17, mem #761 falsifier answered)
+
+Bought the smallest MoE that fits: `OLMoE-1B-7B-0924-Instruct.Q3_K_M` (3.34 GB file, 6.92 B,
+A1.7B). `llama-bench -p 128 -n 64 -r 3`, same session, same box:
+
+| model | file | t2 pp/tg | t3 pp/tg | t4 pp/tg |
+|---|---|---|---|---|
+| Llama-3.2-3B Q4_K_M | 1.87 GiB | 11.13 / 5.33 | 11.56 / 5.76 | 9.58 / 2.34 |
+| OLMoE-1B-7B Q3_K_M | 3.34 GiB | 6.91 / 8.13 | **22.07 / 10.03** | 17.05 / 4.69 |
+
+**2.0× prefill and 1.74× generation over the dense 3B at the same thread count** — the rule
+holds here, and my first attempt at it was wrong for a duller reason: I compared a t4 run against
+the 5.4 t/s a t4 run had measured in November and called it falsified. Like has to be compared
+with like, and **thread count is not a constant** (next section).
+
+Quality is the other half, and it does not transfer: the same 5 structured tasks the 3B scores
+**5/5** on, OLMoE scores **3/5** (json_extract ✓, summarize ✓, classify ✓, conventional-commit ✗,
+tool-call ✗ — no JSON at all). So OLMoE is a *throughput* engine for prose, summaries and
+labelling; the 3B keeps the formatting/tool-call path. bpb is also worse (1.685 vs 1.434), so
+quality-per-second is ~1.5× better, not 2×.
+
+And it cannot be served by the router as configured: MemoryMax=3400M against 3.11 GiB of weights
+measured **198 s for a 48-token answer** through port 9931, versus 10 t/s standalone. A MoE that
+fits the box does not automatically fit the router's cgroup; that needs its own server and a
+bigger cap, which this box cannot promise while the desktop holds 5 GB.
+
+**Ternary/packed quants on disk are blocked on the instrument, not the hardware**: every
+`Ternary-Bonsai-2-*` file (PQ2/PTQ1, 0.95–2.4 GB) fails at load with `tensor ... has invalid ggml
+type 143. should be in [0, 44)` on b13132 — a fork-private type, so the quantization reward on
+this axis is waiting on a build, not on RAM. Check with `bin/pi-instrument check llama.cpp` before
+calling it unsupported.
 
 ## Quality — it depends on the task, and 5 items are not evidence
 
@@ -355,8 +421,14 @@ exercises the failure path.
   recipe `llama-perplexity -c 256 --chunks 1 -t 2` from `research/karpathy-transfer.md`. Pinned by
   `tests/local-bpb.sh`; the shelf's ranking lives in `techwatch/bpb-table.md`.
 - `~/.pi/agent/bin/local-batch` — unattended: resumable by id (a kill, OOM, or reboot costs one item),
-  progress + ETA on stderr, corroboration gate, residue written to an escalation file, exit 1 when
-  anything is unresolved.
+  progress + ETA on stderr, corroboration gate, and **residue re-asked on the $0 rail** (task #585):
+  what the local model cannot answer goes to the free cloud chain `bin/pi-rail` already owns
+  (OpenRouter `:free`, then Groq) and is recorded with `gate=free-rail:<rail>` / `rail=<rail>`;
+  only what that chain also cannot answer is written to the escalation file (exit 1 then). No paid
+  model is ever on that path, `--free-rail-max` caps requests against the 1000/day quota, and
+  `--no-free-rail` restores local-only. Measured 2026-12-12: a triage item the local stub could not
+  label was answered by `openrouter` in 5.6 s, escalated 0. A checker still decides `verified`,
+  so a free answer is stability, not truth.
 
 ```bash
 # quick, all items answered, no gate
@@ -377,8 +449,9 @@ setsid nohup ~/.pi/agent/bin/local-batch -i items.jsonl -o out.jsonl -s \
 ```
 
 `{opts}` is required with `--shuffle-votes`: the option list must be substituted in place, or the
-model re-reads a canonical list and agrees with itself. Only the items in `residue.jsonl` are worth a
-cloud call, and they arrive with every vote recorded so the parent does not re-derive them.
+model re-reads a canonical list and agrees with itself. `residue.jsonl` holds only what the local
+model *and* the $0 rail both failed — every vote and the rail's refusal recorded — and a paid cloud
+call is the last resort, not the default consumer of that file.
 
 Add a ground-truth checker when the answer has one — it is the only gate that proves correctness,
 and it turns the corpus into a measurement instead of a vote:
@@ -406,6 +479,25 @@ python3 signals.py        # which signal predicts a wrong answer (cross-model: 1
 
 Both scripts unload other models first and print the table above; `signals.py` writes
 `signals.json` beside the script with every answer if you need to re-grade differently.
+
+### Bulk target (measured 2026-12-10, task #589)
+
+`python3 bench-bulk.py` runs the 40 labelled items through any cloud model with local-batch's own
+prompt, `--choice` norm rule and temp 0, and writes `bulk-bench.json` with every raw reply. Three runs
+each against the same set:
+
+| model | correct | mean | completion tok | $/40 items |
+|---|---|---|---|---|
+| gemma-4-26b-a4b-it | 38,39,38 / 120 = 95.8% | 0.32-0.39 s | 80 | $0.000150 |
+| deepseek-v4.1-flash-1017 | 38,36,37 / 120 = 92.5% | 0.58-0.63 s | 1625 | $0.000486 |
+
+gemma-4 wins on accuracy, is ~2x faster and 3.2x cheaper (deepseek spends 20x the completion tokens
+on the same one-word answers, so a bulker pays for prose it discards). `agents/bulker.md` carries it;
+`pi-delegate targets` shows the wire and a 4-item dispatch returned 4/4 in 7.1 s. The `:free` variant
+of the same id was **429 all 40 items** (`limit_source: upstream_provider_shared_pool`) — a shared
+free pool is not a bulk target, so the paid id ($0.0675/M in, $0.2025/M out) is the one wired. The verdict's own killer probe is `skills/local-models/bulk-target-falsify.sh`
+(exit 0 = deepseek beat gemma by >=2 items at no higher cost, i.e. the wire is wrong), registered
+as the probe for decision `decide-bulk-target-gemma-4-26b-a4b-it-over-deepseek`.
 
 ## Daily shift practice (owner 2026-11-27)
 

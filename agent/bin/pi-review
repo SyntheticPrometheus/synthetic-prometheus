@@ -32,7 +32,7 @@ REVIEW = SI / "review.md"
 # "timed out after 120 seconds" every week while the suite itself was green — the reviewer, not the
 # guarded thing, was broken. The budget is a measured constant, and pi-preflight's `review budget`
 # check refuses to let this value (or the unit's TimeoutStartSec) fall under 1.5x the last full run.
-PREFLIGHT_TIMEOUT = 3300
+PREFLIGHT_TIMEOUT = 5400
 OUT = []
 STATE = {"pass": 0, "warn": 0, "fail": 0}
 
@@ -265,7 +265,8 @@ def s_guards():
             f"raise PREFLIGHT_TIMEOUT ({PREFLIGHT_TIMEOUT}s) / the unit's TimeoutStartSec, or fix the "
             "failing check first" if timed_out else "fix the failing preflight check before anything else")
         return
-    inc = (AGENT / "INCIDENTS.md").read_text()
+    inc = "".join(p.read_text() for p in
+                  [AGENT / "INCIDENTS.md"] + sorted(AGENT.glob("incidents/INC-*.md")))
     entries = [b for b in inc.split("\n## ") if b.strip() and not b.startswith("#")]
     unguarded = [b.splitlines()[0][:60] for b in entries if "Lives in" not in b]
     if unguarded:
@@ -329,7 +330,14 @@ def s_vendor():
 
 def s_publish():
     st = AGENT / "publish" / "status.json"
-    state = json.loads((AGENT / "publish" / "state.json").read_text())
+    # Both files are runtime state, and a bare json.loads made their loss crash this check
+    # instead of warning about it (task #706): pi-publish.load_state tolerates a missing or
+    # half-written state.json, so the review must read it the same way or it is stricter than
+    # the tool it reviews.
+    try:
+        state = json.loads((AGENT / "publish" / "state.json").read_text())
+    except (OSError, ValueError):
+        state = {}
     pushes = [t for t in state.get("history", []) if time.time() - t < 7 * 86400]
     if not (AGENT / "publish" / "enabled").exists():
         add("publish", "warn", "disabled (no publish/enabled)", "enable when the snapshot should go out")
@@ -337,8 +345,13 @@ def s_publish():
     if not st.exists():
         add("publish", "warn", "no run recorded yet", "bin/pi-publish --push")
         return
-    d = json.loads(st.read_text())
-    age = days(d["ts"])
+    try:
+        d = json.loads(st.read_text())
+        age = days(d["ts"])
+    except (OSError, ValueError, KeyError):
+        add("publish", "warn", "status.json unreadable — last attempt unknown",
+            "bin/pi-publish --status")
+        return
     detail = f"last attempt {age:.1f}d ago — {d['outcome']}: {d['reason'][:120]}; {len(pushes)}/2 in 7d"
     if age > 9:
         add("publish", "warn", detail + " — timer has not run", "check pi-publish.timer / systemctl --user status")

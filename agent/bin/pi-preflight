@@ -41,9 +41,11 @@ import ast
 import calendar
 import json
 import math
+import multiprocessing
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import time
@@ -75,6 +77,33 @@ SECRETS = [r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}", r"gh[pousr]_[A-Za-z0-9]{2
 
 results = []
 
+# Every check gets a ceiling: a hung subprocess used to make the whole suite silent forever.
+# `tools` runs the full pin suite twice, which is the known long pole; it gets its own ceiling so
+# one slow gate cannot hold the rest of preflight hostage.
+CHECK_TIMEOUT = int(os.environ.get("PI_PREFLIGHT_CHECK_TIMEOUT") or 120)
+CHECK_CEILINGS = {
+    # None = derive from the pin suite's own measured budget (see _ceiling). A fixed 60 s was a
+    # ceiling the suite could never fit under (budget_s ~3000, last full run 2679 s), so `tools`
+    # failed by construction on every run and the publish gate could never pass (2026-12-15). An
+    # explicit env value still wins, which is what a fast enumeration run uses.
+    "tools": (int(os.environ["PI_PREFLIGHT_TOOLS_TIMEOUT"])
+              if os.environ.get("PI_PREFLIGHT_TOOLS_TIMEOUT") else None),
+}
+
+
+def _ceiling(name):
+    """How long a check may run. `tools` tracks pi-tool's own budget instead of a constant."""
+    if name in CHECK_CEILINGS and CHECK_CEILINGS[name] is not None:
+        return CHECK_CEILINGS[name]
+    if name == "tools":
+        try:
+            b = subprocess.run([str(AGENT / "bin" / "pi-tool"), "budget"],
+                               capture_output=True, text=True, timeout=30)
+            return int((b.stdout or "").strip() or 600) + 180
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return 600 + 180
+    return CHECK_TIMEOUT
+
 
 def record():
     """Persist every run, so "has this guard ever fired" is answerable.
@@ -96,12 +125,49 @@ def record():
         pass
 
 
-def check(name, fn):
-    t0 = time.monotonic()
+def _run_check_child(fn, conn):
+    # Own session/process group so a timeout can kill the check and every child it spawned.
+    try:
+        os.setsid()
+    except OSError:
+        pass
     try:
         ok, detail = fn()
     except Exception as e:  # a check that crashes is a failure, not a pass
         ok, detail = False, f"crashed: {e}"
+    try:
+        conn.send((bool(ok), str(detail)))
+    finally:
+        conn.close()
+
+
+def check(name, fn):
+    t0 = time.monotonic()
+    ceiling = _ceiling(name)
+    ctx = multiprocessing.get_context("fork")
+    recv, send = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_run_check_child, args=(fn, send))
+    proc.start()
+    send.close()
+    proc.join(ceiling)
+    if proc.is_alive():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        proc.join(2)
+        ok, detail = False, f"timed out after {ceiling}s (per-check ceiling)"
+    elif recv.poll(0.5):
+        try:
+            ok, detail = recv.recv()
+        except EOFError:
+            ok, detail = False, f"crashed: check exited {proc.exitcode} with no result"
+    else:
+        ok, detail = False, f"crashed: check exited {proc.exitcode} with no result"
+    recv.close()
     # duration is a fact about the guard, not decoration: the publish unit's TimeoutStartSec has to
     # stay above this suite's real runtime, and on 2026-11-20 nothing compared the two (see publish()).
     results.append((name, ok, detail, round((time.monotonic() - t0) * 1000)))
@@ -152,6 +218,14 @@ def license():
 
 
 def judge():
+    # Build every fixture first (~1 s): the judge itself is ~90 s and its failure message is the
+    # last line of a suite, so a generator that stopped building killed a confirming chain 12 h
+    # later and read as a job failure (2026-12-18, task #1037). The cheap half names the fixture.
+    fx = AGENT / "tests" / "selfimprove-fixtures-build.sh"
+    if fx.exists():
+        r = subprocess.run(["bash", str(fx)], capture_output=True, text=True)
+        if r.returncode != 0:
+            return False, (r.stdout.strip().splitlines() or ["fixture build failed"])[-1]
     r = subprocess.run([sys.executable, str(AGENT / "selfimprove" / "selftest.py")],
                        capture_output=True, text=True)
     return r.returncode == 0, (r.stdout.strip().splitlines() or ["no output"])[-1]
@@ -1581,6 +1655,24 @@ def guards():
     return True, out[-1] if out else "guards ok"
 
 
+def incidents():
+    """An append-only log with no bound is a gate that fails on a clock, not on a defect.
+
+    Measured 2026-12-15 (task #963): INCIDENTS.md crossed the 512 KB per-file cap `bin/pi-publish`
+    refuses to push and every hourly unit failed with the same BLOCK for two days — nine red
+    `pi-publish.service` runs and no publish. `bin/pi-publish` now rotates before it scans, and this
+    check is the second half: a rotation that drops or duplicates an entry fails here.
+    """
+    tool = AGENT / "bin" / "pi-incidents"
+    if not tool.exists():
+        return False, "bin/pi-incidents missing (the rotation INCIDENTS.md needs)"
+    r = subprocess.run([sys.executable, str(tool), "check"], capture_output=True, text=True,
+                       timeout=60)
+    if r.returncode != 0:
+        return False, (r.stdout + r.stderr).strip().splitlines()[0][:160]
+    return True, (r.stdout or "incidents ok").strip()[:80]
+
+
 def comments():
     """A comment that repeats the code, or names what is gone, is debt the ratchet must not grow.
 
@@ -2663,6 +2755,7 @@ CHECKS = [
     ("references", references),
     ("docs", docs_drift),
     ("guards", guards),
+    ("incidents", incidents),
     ("stale links", stale_links),
     ("map", map_index),
     ("identity", identity),
@@ -2743,6 +2836,9 @@ def main():
         return 1 if failed else 0
     for name, fn in CHECKS:
         check(name, fn)
+        if not quiet:
+            _name, _ok, _detail, _ms = results[-1]
+            print(f"{'ok  ' if _ok else 'FAIL'} {_name:10s} {_detail}", flush=True)
     # non-fatal: mail transport is a capability, not a publish gate — but silent expiry is how the
     # Google login wall hurt the first time, so say it out loud every run
     try:
@@ -2862,8 +2958,8 @@ def main():
     failed = [r for r in results if not r[1]]
     record()
     for name, ok, detail, _ms in results:
-        if not quiet or not ok:
-            print(f"{'ok  ' if ok else 'FAIL'} {name:10s} {detail}")
+        if quiet and not ok:
+            print(f"FAIL {name:10s} {detail}")
     if failed:
         print(f"\n{len(failed)} check(s) failed — do not publish, fix the guard first")
         return 1

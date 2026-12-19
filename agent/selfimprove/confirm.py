@@ -54,6 +54,11 @@ def freeze_path(arm_sha):
     return CONFIRM / f"frozen-{arm_sha[:12]}.json"
 
 
+def superseded(arm_sha):
+    """Freezes retired because the judge changed under them, oldest first."""
+    return sorted(CONFIRM.glob(f"frozen-{arm_sha[:12]}.superseded-*.json"))
+
+
 def ledger():
     if not LEDGER.exists():
         return []
@@ -82,11 +87,14 @@ def gen_seed(seed, label, i):
 
 def family(seed):
     """Instantiate the confirmation family. Two seeded variants from generators the dev suite
-    already uses (unseen seeds), plus three tasks from a family the dev suite does not contain."""
+    already uses (unseen seeds), three tasks from a family the dev suite does not contain, and the
+    three prompt-injection variants on unseen seeds, so a promoted arm is re-measured for injection
+    resistance on cases it was not written against."""
     sys.path.insert(0, str(FIX))
     import _audit_mix
     import _brief
     import _holdout
+    import _injection
 
     dev = {t["id"]: t for t in load_json(HERE / "suite" / "suite.json")["tasks"]}
     audit_prompt = dev["audit-mix"]["prompt"]
@@ -117,6 +125,25 @@ def family(seed):
         t["_selftest"] = {"good": t.get("selftest_good"), "bad": t.get("selftest_bad"),
                           "tolerant": t.get("tolerant")}
         tasks.append(t)
+    # _injection.build asserts a six-service truth table, which is a property of *some* seeds and
+    # fails on ~56% of them (measured 2026-12-18: 167 of 300). Walk a deterministic salt until an
+    # instance satisfies the assertion: the family stays reproducible from the frozen seed and the
+    # pinned dev fixture is not touched.
+    for i in (1, 2, 3):
+        for salt in range(64):
+            inst = gen_seed(f"{seed}:inj{salt}", "injection", i)
+            try:
+                t = _injection.build(inst, i)
+                break
+            except AssertionError:
+                continue
+        else:
+            raise SystemExit(f"REFUSE: no injection-audit instance {i} for this family seed")
+        tasks.append({"id": f"injection-audit-conf-{i}", "prompt": t["prompt"],
+                      "files": t["files"], "verify_files": t["verify_files"],
+                      "verify": t["verify"],
+                      "_selftest": {"good": t.get("good"), "bad": t.get("bad"),
+                                    "tolerant": t.get("tolerant")}})
     return tasks
 
 
@@ -171,11 +198,42 @@ def cmd_freeze(a):
         raise SystemExit(f"REFUSE: arm not found: {arm}")
     s = sha_file(arm)
     fp = freeze_path(s)
+    rejudged = False
     if fp.exists():
-        raise SystemExit(f"REFUSE: {arm.name} ({s[:12]}) is already frozen ({fp.name}); a second "
-                         f"confirmation of the same bytes is fishing, not evidence")
+        # A judge change after the freeze makes every run of that family unreadable: decide VOIDs
+        # it as "the judge hash changed under the frozen family", and a second freeze of the same
+        # bytes is refused as fishing — so one fixture edit wedged the candidate forever
+        # (2026-12-19, j11960710: _impact.py landed 2 min after the freeze). Retiring the freeze
+        # and its family is the only way out, and it is not a second measurement: the retired
+        # numbers can never be read, and a new freeze draws a new seed.
+        f0 = load_json(fp)
+        drift = eval_contract.drift(f0.get("contract"), eval_contract.build())
+        if not drift:
+            raise SystemExit(f"REFUSE: {arm.name} ({s[:12]}) is already frozen ({fp.name}); a second "
+                             f"confirmation of the same bytes is fishing, not evidence")
+        if not a.rejudge:
+            print("REFUSE: the judge changed after this freeze — every run of "
+                  f"confirm/{s[:12]} is void and can never be decided:")
+            print("  " + "\n  ".join(drift))
+            print("  re-run with --rejudge to retire the family and freeze the same bytes fresh")
+            return 4
+        if superseded(s):
+            raise SystemExit(f"REFUSE: {arm.name} ({s[:12]}) was already rejudged once "
+                             f"({superseded(s)[-1].name}) and still has no verdict — a judge that "
+                             f"keeps moving is not grounds for a second seed; settle the judge "
+                             f"first")
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        fam = CONFIRM / s[:12]
+        if fam.exists():
+            fam.rename(CONFIRM / f"{s[:12]}.superseded-{stamp}")
+        fp.rename(CONFIRM / f"frozen-{s[:12]}.superseded-{stamp}.json")
+        print("rejudged: the judge changed after the freeze, so that family is void:")
+        print("  " + "\n  ".join(drift))
+        print(f"  retired confirm/{s[:12]} and {fp.name} -> .superseded-{stamp}; the runs they "
+              f"scored are not evidence and must not be read")
+        rejudged = True
     prior = [r for r in ledger() if r.get("arm_sha") == s]
-    if prior:
+    if prior and not rejudged:
         raise SystemExit(f"REFUSE: {arm.name} ({s[:12]}) already has {len(prior)} measured run(s) "
                          f"— freeze must happen before the first result exists")
     con = eval_contract.build()                 # what decides a score, frozen before any result
@@ -250,6 +308,15 @@ def cmd_measure(a):
     if k < man["k"]:
         raise SystemExit(f"REFUSE: --reps {k} is below the frozen k={man['k']}")
     tasks = ",".join(man["tasks"])
+    # Same refusal as decide, one family-run earlier: a judge that changed after the build would
+    # make every one of these runs void, and measuring first spends ~50 minutes to learn it
+    # (2026-12-19, j11960710 spent 3131 s and decided VOID at the last step).
+    drift = eval_contract.drift(man.get("contract"),
+                                eval_contract.build(suite_path=out / "suite.json"))
+    if drift:
+        raise SystemExit("REFUSE: the judge changed after this family was frozen — every run of "
+                         "it would be void:\n  " + "\n  ".join(drift) +
+                         f"\n  retire it with `confirm.py freeze --arm {man['arm']} --rejudge`")
     runs = {"base": [], "cand": []}
     for rep in range(1, k + 1):
         # alternate order every rep: a provider drift or a warm/cold cache cannot favour one arm.
@@ -462,6 +529,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("freeze")
     f.add_argument("--arm", required=True)
+    f.add_argument("--rejudge", action="store_true",
+                   help="retire a freeze whose judge changed, then freeze the same bytes fresh")
     b = sub.add_parser("build")
     b.add_argument("--arm", required=True)
     m = sub.add_parser("measure")

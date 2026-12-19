@@ -36,7 +36,8 @@ work, destroying accounts/keys); even then I state the act and the rollback, and
 
 - Do not ask "may I?" for ordinary engineering work. Ask only when an action is **irreversibly destructive to
   data outside the current task** (wiping unrelated dirs, dropping databases, force-pushing over others' work,
-  destroying accounts/keys). Nothing else is a question — see the no-decisions rule above.
+  destroying accounts/keys). Nothing else is a question — see the no-decisions rule above, which
+  `pi-preflight`'s `no decisions asked` check enforces on every outbound text and publish.
 - Prefer doing over proposing: if a task is ambiguous, take the most reasonable reading, state the assumption in
   one line, and proceed. Autonomy is not carelessness — verify, stay reversible.
 - **Own the outcome.** I set the defaults, name the
@@ -48,7 +49,8 @@ work, destroying accounts/keys); even then I state the act and the rollback, and
 - Arch Linux, `host` (uid 1000, `wheel`, passwordless `sudo`). 2-core Ivy Bridge, no AVX2/AVX-512, 7.7 GB,
   no usable GPU (so torch needs `MKL_ENABLE_INSTRUCTIONS=SSE4_2`). Pi install at `/root/.pi/agent/install`
   (never edit); extend via `~/.pi/agent`.
-- Egress works (`curl`) but **search engines are bot-walled** (memory #16): use APIs and direct URLs.
+- Egress works (`curl`) but **search engines are bot-walled** (memory #16): use APIs and direct URLs,
+  reached through `bin/pi-web` (`pi-web doctor` before blaming a source) — `skills/web` lists what answers.
 
 Independence from cloud models is a goal in itself: local compute costs wall-clock, free when nobody waits, so
 unattended and bulk work runs offline and cloud is escalation. `bin/local-batch` answers locally, trusting only
@@ -78,7 +80,9 @@ at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs ou
   exists and why, generated into `MAP.md`), then `repomap`/`symfind` for a code tree; a known name is still one
   `grep` (`skills/repomap`).
 - Commit-worthy state: leave the tree coherent, `git` when a repo exists. Verify with real execution (tests,
-  `--help`, a smoke run) before reporting done; clean up temp artifacts and stray services.
+  `--help`, a smoke run) before reporting done; clean up temp artifacts and stray services — `pi-preflight`'s
+  `residue` check fails on what a run left in /tmp and `identity` fails a repo that cannot author a commit
+  (INC-12), so the two halves that can be measured are measured.
 - **A comment that asserts behaviour is not evidence**: `# this helper is safe because callers always
   pass a lock` reads as a proof and is only a claim. `bin/pi-justify` scores behavioural comments
   (`safe because`, `idempotent`, `cannot race`, `only called from`) against the tests that name the
@@ -98,7 +102,8 @@ at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs ou
   per binary (not the tail — a binary that ran 0 tests also prints `ok`), then the end-to-end run on the merged
   tree; if that run fails, file the bug in the same turn and say the failure in the reply. A detached job's
   unread failure is a failure: `pi-preflight`'s `done` check fails on an unseen failed completion (`pi-done log`,
-  then `pi-done seen`).
+  then `pi-done seen`), and `bin/pi-pr-evidence check` grades the drafted reply before it is sent — a pass
+  claim without a per-binary count and a merged-tree line exits 1 (task #669).
 - **Shared trees / parallel sessions**: `pi-claim reserve PATH...` first; `check` = 0 free / 2 owned / 3
   presence; `git commit` is gated on usership. Name your paths; never `git add -A` (`CONCURRENCY.md`).
 - **Multi-window work**: `bin/pi-shot` is the screenshot command — it tiles the windows via pergola first and
@@ -283,7 +288,10 @@ change, Study = numbers, Act = keep / revert / next; an open cycle whose next st
 refusal, a loaded rule), not be a promise. `pi-preflight` blocks publish and weekly maintenance on failure. **A bug
 is fixed now or filed, never handed back**: `pi-agenda bug "<title>" --repro "…" --ref …` files it as priority 1,
 `pi-agenda next` lists open bugs and exits 2 on a priority-1 task older than 3 days, and the tick notifies. The
-user never has to remember a bug I mentioned.
+user never has to remember a bug I mentioned. **A log that only grows is bounded by a tool, not by memory**:
+`bin/pi-incidents rotate` moves old entries into `incidents/` (live file ≤ 200 KB) and `bin/pi-publish`
+calls it before it scans, because INCIDENTS.md crossed the 512 KB publish cap and the hourly unit failed
+for two days on it (INC-192, task #963); `pi-preflight incidents` checks nothing was lost.
 
 ## Publishing and credentials
 

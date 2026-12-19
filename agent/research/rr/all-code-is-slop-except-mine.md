@@ -85,6 +85,19 @@ method: seeds -> hops -> primary sources; every claim carries an id
   fail `3 -> 4`; deleting it returned `3/3`. The first scan without the backing rule reported 10,
   because a comment in a test file is already next to its assertion and a comment naming its own
   measurement is not the only evidence — the metric was narrowed the same way slop was.
+- `measured-2026-12-15-rules-resolution` claim: task #669 closed on measurement, not on deletion.
+  `bin/pi-rule-coverage` on the shipped tree reports **2/32** uncovered, `--check` against
+  `tests/rule-coverage-baseline.json` (2) exits 0, `tests/pi-rule-coverage.sh` pins both
+  directions (a planted prose-only bullet fails `--check`, a baseline above the live count fails too
+  — added today, because the first version only warned there and a warning is headroom), and the
+  weekly
+  `rule-coverage` row has run once (`last_ok 1`). The same tool on `git show db096ad^:AGENTS.md`
+  reports **5** uncovered, so the prose edits in `db096ad` account for 5 -> 2 and the earlier 7 was
+  the ad-hoc scan's numbering: bullet 21 (one-file delegation) resolves on `pi-delegate` in text
+  that never changed, and bullet 9 (merged-PR) on `bin/pi-pr-evidence`, both present since
+  2026-12-01. The two survivors are conduct rules with no executable form, which is the case the
+  decision in `measured-2026-12-01-rules` said a gate must not fail on — so the ratchet sits at
+  exactly 2 and fails both a rise and a fall.
 - `measured-2026-12-01-armed` claim: the ratchet was unarmed by its own headroom. The baseline still
   allowed **3** when the live count had fallen to **0**, so a planted
   `# this helper is safe because callers always pass a lock` scanned **1** and
@@ -97,7 +110,8 @@ method: seeds -> hops -> primary sources; every claim carries an id
 ## Tangential (2x)
 - tangential: executable invariants instead of review prose — from all-code-is-slop-except-mine —
   could delete AGENTS.md rules that no check enforces (counted 2026-12-01: 7/25 bullets name no
-  mechanism, upper bound — see `measured-2026-12-01-rules`; residue filed as task #669).
+  mechanism, upper bound — see `measured-2026-12-01-rules`; residue filed as task #669, closed
+  2026-12-15: `bin/pi-rule-coverage` now measures **2/32** and the ratchet holds the count there).
 - tangential: mutation testing as the complement of slop counting — from
   all-code-is-slop-except-mine — `bin/pi-falsify` already asks whether a test distinguishes
   behaviour; a dead function is a behaviour nothing distinguishes at all, so the two metrics can
@@ -139,6 +153,24 @@ method: seeds -> hops -> primary sources; every claim carries an id
 - `AGENTS.md` — no change — evidence `measured-2026-12-01-rules` — 7/25 bullets name no mechanism
   (upper bound; 3 are conduct rules with no executable form), so a gate would be the metric's slop;
   the review list is task #669, not a ratchet.
+- `bin/pi-rule-coverage` — create — evidence `measured-2026-12-15-rules-resolution` — the scan as a
+  tool: a bullet is covered when a backtick span resolves to an existing path, a `bin/` tool, a
+  `pi-preflight` check name or an `agenda/schedule.json` row id; `--check` is a count ratchet.
+- `AGENTS.md` — change — evidence `measured-2026-12-15-rules-resolution` — four of the five
+  bullets the shipped tool still flags on the 2026-12-01 text already had a mechanism the prose
+  never named (bullet 0 `pi-preflight`'s `no decisions asked`, bullet 4 `bin/pi-web`, bullet 6
+  `identity` + `bin/pi-pr-evidence`), so the fix was one sentence naming it, not a new check; the
+  same 329-line file measures **5** uncovered under today's tokenizer and the current file measures
+  **2/32**. The original 7/25 was the ad-hoc scan's numbering: two of its seven (merged-PR, one-file
+  delegation) resolve today on text that did not change. The residue is bullet 1 (prefer doing over
+  proposing) and bullet 2 (ownership, not tenancy) — the conduct rules the decision said must not be
+  gated, so the ratchet sits at 2 and may not grow.
+- `tests/pi-rule-coverage.sh` — change — evidence `measured-2026-12-01-armed` — a baseline above the
+  live count (headroom) newly fails `--check` instead of printing a hint; pinned by an assertion, the
+  suite run twice is byte-identical.
+- `agenda/schedule.json` (`rule-coverage` row) — create — evidence `measured-2026-12-15-rules-resolution`
+  — weekly `exec:bin/pi-rule-coverage --check`; a row, not a blocking preflight check, because the
+  docstring's decision is that the count is an upper bound and the ratchet only caps growth.
 
 ## Loops
 - loop: justify-ratchet — metric: `bin/pi-justify ~/.pi/agent --json | jq .total` (0 today) — falsifier: a claim reported for a comment that names its own measurement or sits in a test file, or a claim missed because the test exercises the behaviour without naming the predicate, observed by 2026-12-31 — guard: `bin/pi-preflight justify` (blocking on every publish, and on a baseline above the live count) — probe: none — the blocking preflight check is already the run, a second copy would drift — cadence: none (preflight, not a timer)

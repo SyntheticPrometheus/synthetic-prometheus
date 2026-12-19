@@ -21,7 +21,8 @@ skills/windows/SKILL.md; the delegation contract is in delegation/policy.md §7b
 
 Every open also appends one `pi-delegate record` row (mode="window", agent="window:<slug>", the
 prompt as its task, cost 0) so a window is measurable evidence rather than an assumption: it prints
-`ledger: window:<slug> sha=<sha>`, and that sha is what `pi-delegate verdict pass|fail --sha` closes.
+`ledger: window:<slug> sha=<sha>`, and that sha is what `pi-delegate verdict pass|fail --sha` closes
+(it judges the newest unjudged window of that text).
 Close/reap never writes a second dispatch row; `--no-ledger` opts one window out.
 """
 from __future__ import annotations

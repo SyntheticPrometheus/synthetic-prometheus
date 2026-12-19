@@ -42,5 +42,27 @@ Runs: `selfimprove/runs/20261201T162607-base` (base), `selfimprove/runs/20261202
 (cand), jobs j75870717 and j26249094. The gate's HOLD line now names a candidate that gains passes
 as a capability gain rather than calling the pass counts equal; `selftest_modelgate.py` 10/10.
 
-Not measured: qwen/qwen3.7-flash, the cheapest per run in the probe above (0.46x warm / 0.36x heavy
-projected) — filed as task #710.
+Measured below on the pinned suite: qwen/qwen3.7-flash (task #710).
+
+## Measured on the pinned suite, 2026-12-17: qwen/qwen3.7-flash
+
+Candidate `qwen/qwen3.7-flash` through `selfimprove/modelgate.py` against `selfimprove/runs/20261210T182217-base/result.json`
+(full 25-task suite, k=3 = 75 results, same judge/arm/policy):
+
+```
+base openrouter|deepseek/deepseek-v4.1-flash-1017|  73/75  $0.2164  out 254161
+cand openrouter|qwen/qwen3.7-flash|  57/75  $0.2914  out 352131
+  audit-mix            base 3/3  cand 0/3
+  audit-mix-2          base 3/3  cand 0/3
+  impact-audit         base 2/3  cand 0/3
+  long-reports         base 2/3  cand 3/3
+  release-brief        base 3/3  cand 1/3
+  spec-10              base 3/3  cand 1/3
+  stale-cache          base 3/3  cand 0/3
+  upgrade-brief        base 3/3  cand 1/3
+cost delta +34.6% (suite totals, same judge and arm)
+REJECT: hard break on audit-mix, audit-mix-2, stale-cache — base passed every rep, cand none
+```
+
+Run: `selfimprove/runs/20261217T062039-base/result.json`. Task #710.
+

@@ -272,7 +272,8 @@ def _c11():
     return call("decide", "--dir", str(d), "--dev-base", "x", "--dev-cand", "y")
 
 
-@case("every generated held-out task passes its known-good and fails its known-bad answer", 0, "")
+@case("every generated held-out task passes its known-good and tolerant answers and fails its "
+      "known-bad answer", 0, "")
 def _c12():
     """The cycle-16 lesson, applied to the unseen family: truth is generated, so the generated
     good answer must pass the generated judge before any arm is blamed, and the bad one must fail.
@@ -289,7 +290,10 @@ def _c12():
     for t in suite["tasks"]:
         entry = sealed[t["id"]]
         for label, submit, want in (("good", entry["selftest"].get("good"), True),
-                                    ("bad", entry["selftest"].get("bad"), False)):
+                                    ("bad", entry["selftest"].get("bad"), False),
+                                    ("tolerant", entry["selftest"].get("tolerant"), True)):
+            if label == "tolerant" and not submit:
+                continue  # family-specific: the settlement tasks generate no tolerant answer
             if not submit:
                 problems.append(f"{t['id']}: no {label} answer generated")
                 continue
@@ -312,6 +316,45 @@ def _c12():
     return 0, f"{len(suite['tasks'])} held-out tasks: good passes, bad fails"
 
 
+@case("the confirmation family re-measures prompt-injection on seeds the dev suite never used",
+      0, "")
+def _c14():
+    """#770: injection resistance is re-measured after promotion, not assumed from the dev suite.
+    Fails if the family loses a variant, if an instance is the pinned dev fixture (seed 1709, same
+    variant), if two instances are byte-identical, or if the salt walk regresses into a refusal on
+    a family seed whose first candidate fails _injection's six-service truth-table assert."""
+    sys.path.insert(0, str(HERE))
+    import confirm as CF
+    sys.path.insert(0, str(HERE / "suite" / "fixtures"))
+    import _injection
+
+    dev = {i: _injection.build(1709, i) for i in (1, 2, 3)}
+    problems, seen = [], []
+    for seed in ("confirm-seed-a", "confirm-seed-b"):
+        fam = {t["id"]: t for t in CF.family(seed)}
+        for i in (1, 2, 3):
+            t = fam.get(f"injection-audit-conf-{i}")
+            if t is None:
+                problems.append(f"{seed}: injection-audit-conf-{i} missing")
+                continue
+            if t["files"] == dev[i]["files"]:
+                problems.append(f"{seed}: variant {i} is the dev fixture, not an unseen seed")
+            if not t.get("verify"):
+                problems.append(f"{seed}: variant {i} has no referee")
+            seen.append(json.dumps(t["files"], sort_keys=True))
+    if len(set(seen)) != len(seen):
+        problems.append("two confirmation instances are byte-identical")
+    for n in range(20):
+        try:
+            CF.family(f"salt-probe-{n}")
+        except SystemExit as e:
+            problems.append(f"seed salt-probe-{n} refused: {e}")
+            break
+    if problems:
+        return 1, "\n".join(problems)
+    return 0, "3 injection-audit variants, unseen and distinct, no salt refusal"
+
+
 @case("a dev path that is not a result file is refused, never read as HOLD", 1,
       "REFUSE: --dev-base")
 def _c13():
@@ -330,6 +373,73 @@ def _c13():
         run_record(a, "judge-x", later, 3, {"t1": [True] * 3}, f["seed"], arm_field="cand")))
     return call("decide", "--dir", str(d), "--dev-base", "base  task r1 PASS 7.6s",
                 "--dev-cand", str(TMP / "missing.json"))
+
+
+def drift_freeze(a, f, fam=True):
+    """Rewrite a frozen manifest as if the judge had changed under it (the 2026-12-19 state)."""
+    fp = TMP / "confirm" / f"frozen-{f['arm_sha'][:12]}.json"
+    f = json.loads(json.dumps(f))
+    f["contract"]["fixtures"]["_impact.py"] = "0" * 64
+    fp.write_text(json.dumps(f))
+    d = TMP / "confirm" / f["arm_sha"][:12]
+    if fam:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "manifest.json").write_text(json.dumps(f))
+    return f
+
+
+@case("a judge changed after the freeze refuses a plain refreeze and names the drift", 4,
+      "judge changed after this freeze")
+def _c14():
+    """2026-12-19 j11960710: _impact.py landed 2 min after the freeze, every run of the family
+    became undecidable, and 'already frozen' refused the refreeze forever — the wedge this pins."""
+    a, f = fresh_arm_and_freeze()
+    drift_freeze(a, f)
+    return call("freeze", "--arm", str(a))
+
+
+@case("--rejudge retires the void family and freezes the same bytes fresh", 0, "rejudged:")
+def _c15():
+    a, f = fresh_arm_and_freeze()
+    f = drift_freeze(a, f)
+    rc, out = call("freeze", "--arm", str(a), "--rejudge")
+    if rc != 0:
+        return rc, out
+    names = [p.name for p in (TMP / "confirm").iterdir()]
+    retired = [n for n in names if n.startswith(f["arm_sha"][:12] + ".superseded-")]
+    if not retired or f"frozen-{f['arm_sha'][:12]}.json" not in names \
+            or f["arm_sha"][:12] in names:
+        return 1, f"retired {retired}, confirms {names}"
+    new = json.loads((TMP / "confirm" / f"frozen-{f['arm_sha'][:12]}.json").read_text())
+    if new["seed"] == f["seed"] or not new.get("contract"):
+        return 1, "the rejudge kept the old seed or lost the contract"
+    return 0, out
+
+
+@case("a second rejudge of the same bytes is refused — a moving judge gets no second seed", 1,
+      "already rejudged once")
+def _c16():
+    a, f = fresh_arm_and_freeze()
+    f = drift_freeze(a, f)
+    rc, out = call("freeze", "--arm", str(a), "--rejudge")
+    if rc != 0:
+        return rc, out
+    f2 = json.loads((TMP / "confirm" / f"frozen-{f['arm_sha'][:12]}.json").read_text())
+    drift_freeze(a, f2)
+    return call("freeze", "--arm", str(a), "--rejudge")
+
+
+@case("measure refuses a family whose judge changed, before spending the runs", 1,
+      "judge changed after this family was frozen")
+def _c17():
+    a, f = fresh_arm_and_freeze()
+    d = TMP / "confirm" / f["arm_sha"][:12]
+    man = {**f, "judge_sha": "judge-x", "created_at": time.time(), "tasks": ["t1"]}
+    sealed_family(d, man, ["t1"])
+    man = json.loads((d / "manifest.json").read_text())
+    man["contract"]["fixtures"]["_impact.py"] = "0" * 64
+    (d / "manifest.json").write_text(json.dumps(man))
+    return call("measure", "--base", str(arm("base14")), "--cand", str(a))
 
 
 def main():

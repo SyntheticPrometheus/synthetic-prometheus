@@ -18,7 +18,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -625,9 +625,9 @@ const SubagentParams = Type.Object({
  * must never fail the tool call, so everything is swallowed.
  */
 /**
- * The dispatch id its ledger row carries. `verdict --sha` is the only thing that closes a
- * dispatch, and a parent that cannot see the sha does not write one: 7 rows (task #754) sat
- * unverified until a weekly count found them, so every result text names its shas.
+ * The task text hash. The dispatch identity is the row's `run_id`; `--sha` closes the newest
+ * unjudged dispatch of that text, so a parent that can see the sha can still close one row. 7
+ * rows (task #754) sat unverified until a weekly count found them, so every result text names it.
  */
 function taskSha(task: string | undefined): string {
 	return createHash("sha256").update((task ?? "").replace(/\s+/g, " ").trim()).digest("hex").slice(0, 12);
@@ -643,9 +643,10 @@ function appendDelegationLedger(details: SubagentDetails): void {
 	try {
 		const dir = path.join(getAgentDir(), "delegation");
 		fs.mkdirSync(dir, { recursive: true });
-		const rows = details.results.map((r) => {
+		const rows = details.results.map((r, i) => {
 			const task = (r.task ?? "").replace(/\s+/g, " ").trim();
 			return JSON.stringify({
+				run_id: `sub-${details.mode}-${Date.now().toString(36)}-${i}-${randomUUID().slice(0, 8)}`,
 				ts: new Date().toISOString(),
 				mode: details.mode,
 				agent: r.agent,
@@ -654,7 +655,9 @@ function appendDelegationLedger(details: SubagentDetails): void {
 				status: r.status,
 				stop_reason: r.stopReason,
 				step: r.step,
-				task: task.slice(0, 200),
+				// the whole task: a 200-char cut hid the ACCEPTANCE clause, so every panel verdict
+				// recorded criterion_unchecked (task #982)
+				task,
 				task_sha: taskSha(r.task),
 				input: r.usage.input,
 				output: r.usage.output,
