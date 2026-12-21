@@ -283,7 +283,12 @@ change, Study = numbers, Act = keep / revert / next; an open cycle whose next st
 `bin/pi-review` (weekly) scores the setup into `selfimprove/review.md`, and a FAIL there outranks new work;
 `selfimprove/` (pinned suite, judge, ledger, gate) measures *this harness*.
 
-**Every failure gets a guard.** When something goes wrong, the fix is not done until the *class* cannot repeat:
+**Every failure gets a guard, and the class is counted before it is fixed.** `bin/pi-error-analysis`
+reads the completion journal (`events/done.jsonl`), clusters failures by tool + exit code + diagnostic
+line and ranks them — Andrew Ng's error analysis, run offline, so the next rule is derived from a
+number; a cluster with three or more failures and no user `ref` in `selfimprove/error-clusters.json`
+is refused by `pi-preflight`'s `error analysis` check, and the baseline only ratchets down. When
+something goes wrong, the fix is not done until the *class* cannot repeat:
 `INCIDENTS.md` records what happened → cause → **guard** → where it lives, and the guard must run (a check, a
 refusal, a loaded rule), not be a promise. `pi-preflight` blocks publish and weekly maintenance on failure. **A bug
 is fixed now or filed, never handed back**: `pi-agenda bug "<title>" --repro "…" --ref …` files it as priority 1,

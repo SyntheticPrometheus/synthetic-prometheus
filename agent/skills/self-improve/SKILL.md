@@ -75,3 +75,5 @@ a subset run: it reports coverage (`9/9 on 3/15`). `cand-verify` 9/9 at +27% wal
 Next in order of proof, not preference: (1) cover the remaining tasks at k≥3 — until then the
 ceiling is unproven; (2) if still 1.00, only a cost arm can move the gate (`ACCEPT_COST`, ≥10%
 fewer output tokens); (3) a new task class that base *fails* is an owner decision, not a loop edit.
+
+Size is measurable too: `bin/pi-code-weight bin skills` weights the code an agent reads (comments and docstrings free) and `--check BASELINE` ratchets it — 509,460 tokens on 2026-12-20.

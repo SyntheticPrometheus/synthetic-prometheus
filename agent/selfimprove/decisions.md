@@ -704,3 +704,35 @@ The refined arm is `arms/cand-cost-v4.md` (sha `6e0a22afdf3e`, audit 12/12 added
 one-pass planning, one-command computation, no repeated tool output. The canonical chain
 `confirm-chain.sh` now owns it — freeze (`confirm/frozen-6e0a22afdf3e.json`) and build happened
 first, then the dev floor pair, then measure, then decide — as job `j73291045`, ~45 min.
+
+## 2026-12-19 (evening) — cand-cost-v4: dev floor ACCEPTED, confirmation HOLD (+1 task, -27% tokens)
+
+Job `j73291045` finished 2026-12-19T15:16:27Z (3113.9 s, rc 0) and printed `VERDICT=HOLD`; the
+completion was never read (the task stayed open), so this entry is the reading of it. The chain
+`confirm-chain.sh arms/cand-cost-v4.md` performed all five steps in the intended order — freeze
+(`confirm/frozen-6e0a22afdf3e.json`), build (`confirm/6e0a22afdf3e/`, k=3, seed 06fc62c3…), dev
+pair, measure, decide — and the measure ran with a claimed `mkdir` directory per rep (task #767):
+six runs, `runs/20261219T100120-base`, `100409-cand`, `100746-base`, `100627-cand`,
+`101034-base`, `101242-cand`, merged to base/cand 30 results each.
+
+    dev floor (tag confirm-floor-*, 25 tasks, k=3):
+      base 73/75 (165,247 out) → cand 75/75 (100,262 out)   delta +2, -39.3% output tokens
+      gate.py rc 0: "ACCEPT: +2 tasks, no regression"  (long-reports 2/3→3/3, impact-audit 2/3→3/3)
+    confirmation (10 unseen tasks, k=3):
+      base 29/30 (78,077 out) → cand 30/30 (57,168 out)   delta +1, -26.8% output tokens
+      settlement-audit-3 2/3 → 3/3 WON; 9 tied; none lost; sign p=0.500
+    decide rc 2: HOLD — gate.py "HOLD: delta +1 below min-delta 2"
+
+The refusal is policy, not a defect: `policy.json` sets `min_delta 2`, and the cost rule
+(`cost_win_frac 0.10`, `ACCEPT_COST`) is scoped to an *equal-pass* arm (`delta == 0`) so an
+efficiency win can never be read as a capability gain. v4 is genuinely zero-regression and much
+cheaper — 39% fewer output tokens on the dev suite, 27% on unseen cases — but its only
+confirmation win is one task, which is what min-delta 2 exists to refuse. Not promoted; the arm
+file and family stay frozen as evidence. Falsifier (dated 2026-12-26): re-run the same dev pair;
+if the token saving falls below 10% or the pass delta is not +2, this floor reading is noise. The
+next cost arm must show its saving at `delta 0` or keep capability wins rather than narration
+cuts, because a cost arm that also flips one task lands between the two rules and HOLDs.
+
+Recorded because nothing read the job: the run itself needed no re-measurement (unique dirs, k=3,
+merged provenance re-read by `decide` without a VOID), so this is a bookkeeping close, not a
+second measurement.

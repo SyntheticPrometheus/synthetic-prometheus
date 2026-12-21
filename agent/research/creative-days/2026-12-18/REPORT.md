@@ -1,3 +1,5 @@
+> Correction 2026-12-19: the `pass` below is superseded — A_anch_r=0.294 at n=24 has p=0.163, CI95 [-0.124, 0.623]; see `research/creative-days/2026-12-19/REPORT.md`.
+
 # 2026-12-18 — the 3B splits v1's two readings, and the falsifier turns out to be mis-keyed
 
 Curiosity (2 questions, one a control) and creativity (8 variants / 8 operators) in

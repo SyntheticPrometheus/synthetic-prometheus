@@ -1,252 +1,16 @@
-## INC-197 — the commit guard called every pi-map failure "MAP.md is stale" (2026-12-19, task #1046)
+### Archives
 
-**What happened.** Three stray files named `0`, `1`, `3` (18 lines of `accept-ran`, residue of a
-session's manual run of the `mkaccept` stub) sat at the agent root. `bin/pi-map --check` failed
-correctly — `FAIL undocumented: 0/1/3` — but `bin/pi-commit-guard.py` flattened any non-zero
-`--check` into `MAP.md is stale (…) — run bin/pi-map --write and stage MAP.md`. Regenerating and
-staging MAP.md changed only the fingerprint, and the next commit was refused for the same reason.
+Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
-**Cause.** One message for three different findings. `--write` clears a stale fingerprint; it cannot
-clear an undocumented top-level path, an empty dir or an orphan tool, because those live in the tree
-and in `map.json`, not in the rendered index. The guard read the first line containing "FAIL" and
-assumed the one remedy it knew.
-
-**Guard.** `map_problems` partitions the `FAIL` lines: MAP.md findings keep the `--write` message,
-everything else is reported verbatim with `(bin/pi-map --write cannot clear this)`, and the hint
-block says the same. `tests/pi-commit-guard-map.sh` pins it against a stub `pi-map`: an undocumented
-path is named and is *not* called a stale MAP.md, a stale fingerprint is, a mixed failure reports
-both once each, and an unparsed failure invents no stale message.
-
-**Measured.** 2026-12-19: the three files removed (content was `accept-ran` only), `bin/pi-map
---write` → `ok map covers 39 areas, 111 tools, 28 skills; MAP.md fresh`, `--check` rc 0. Against the
-old payload, `map_problems` now prints `pi-map --check: undocumented: 9 — … (bin/pi-map --write
-cannot clear this)` beside the stale line. `tests/pi-commit-guard-map.sh` 8/8 ok; `pi-map --selftest`
-all cases passed.
-
-## INC-196 — an MKL SIGILL read as "--max-wall did not refuse" (2026-12-18, task #1029)
-
-**What happened.** The `guards-run` row failed with `FAIL errclass 100.4s FAIL: --max-wall did not
-refuse (rc=132)`. rc=132 is SIGILL, not a refusal: dmesg names the fault —
-`laya-label trap invalid opcode ip:...beb9f3 in libtorch_cpu.so` — the AVX-512 `sCos` kernel,
-though laya-label has assigned `MKL_ENABLE_INSTRUCTIONS=SSE4_2` since 2026-12-01. It did not
-reproduce in four reruns (the guard exited 0 each time), so the crash is intermittent and the test
-had no way to name it.
-
-**Cause.** The pin was an in-process `os.environ` assignment (after CPython startup), which MKL
-honours in almost every run but evidently not all; whichever layer wins, the death arrived at the
-test as a bare rc and was diagnosed as a broken `--max-wall`.
-
-**Guard.** `bin/laya-label` now re-execs its work in a child with `MKL_ENABLE_INSTRUCTIONS=SSE4_2`
-in the process environment *before the interpreter starts*, and retries once if the child dies on
-SIGILL, keeping the prefix it wrote (`LAYA_LABEL_SIGILL_ONCE=1` is the test hook). `tests/errclass.sh`
-pins the retry: a forced SIGILL must still exit 3 with 2 rows kept. Measured 2026-12-18: the whole
-pin green (`coverage 98.9%, gold 20/20, deterministic, laya-label resumable, SIGILL retried`).
-
-## INC-195 — mentor messages went to tty1 while pi ran on pts/1 (2026-12-16)
-
-**What happened.** Task #980's coach question sat in `mentor/state/next-instruction` from 2026-12-15
-10:24 (61,061 s) with `mentor/health` reporting `instruction-stale`. The queue was not the only cause:
-`mentor/type` injected into `/dev/tty1`, but the mentee's live pi was on `/dev/pts/1` (pid 179916,
-`ps -o tty=`), and `/dev/tty1` held a bare shell (`ubuntu` prompt, `S+`) nobody reads. Every "delivered"
-message since the mentee moved into its pi session on a pty was written into an unread terminal.
-
-**Cause.** The target tty was a constant (`/dev/tty1`) frozen when pi ran on the console; nothing
-re-read the mentee's process table, so the channel silently changed destination the first time pi ran
-under a pty (or under a different session).
-
-**Guard**: `mentor/type` now resolves `pi_tty()` from the mentee's `ps -eo tty=,args=` (verified
-2026-12-16: prints `pts/1`), passes `TTY_TARGET=/dev/pts/1` to the mentee's remote `~/mentor/send.sh`,
-and prints `[tty=… ]` on every send so the destination is in the log. `TTY_TARGET` stays the override,
-`/dev/tty1` the fallback. The local file that runs this is `mentor/type`.
-
-**Residue.** The 662-byte question was hand-delivered as a steering message to `/dev/pts/1`
-(recorded in `state/typed.log`). The edit itself is the mentee's: served `-c 24576`, declared 32768,
-launcher 24576, 29 compactions.
-
-# Incidents and their guards
-
-Rule: **every failure gets a guard, not just a fix.** An entry is closed only when the guard is
-something that runs (a check, a test, a refusal) or a rule that is loaded every session. A fix
-without a guard is a promise, and promises are what failed the first time.
-
-Format: what happened → root cause → guard → where the guard lives.
-
-## INC-192 — an append-only log outgrew the publish cap, so the gate failed on a clock (2026-12-15, task #963)
-
-- **What**: `pi-publish.service` failed every hour from 2026-12-13 with the same line —
-  `BLOCK: agent/INCIDENTS.md is 51x KB (> 512 KB)` — nine red units, no publish for 4.3 d, and the
-  weekly-publish task sat open with the journal tail as its only symptom.
-- **Cause**: the log is append-only by design and grew ~2 KB/day; the per-file cap is a hard
-  refusal, so a file that only ever grows was always going to cross it. Nothing ran to bound it,
-  and the first evidence was a failing timer rather than a check.
-- **Guard, and it runs**: `bin/pi-incidents rotate` moves the oldest entries into
-  `incidents/INC-<lo>-<hi>.md` (each ≤ 250 KB, live file ≤ 200 KB) and `bin/pi-publish` calls it
-  before it scans, so the cap can no longer be reached by growth alone. `bin/pi-incidents check`
-  refuses a log that dropped or duplicated an entry (identity is the heading line, because INC-39,
-  118, 127 and 139 each name two incidents), `pi-preflight`'s `incidents` check runs it, and
-  `tests/pi-incidents.sh` pins no-loss, idempotence, the reused number and the baseline ratchet in
-  `tests/incidents-baseline.json`. `pi-guardclass`, `pi-percolate` and `pi-review` read the
-  archives too, so a rotated entry's guard is still checked.
-- **Lives in**: `bin/pi-incidents`, `tests/pi-incidents.sh`, `tests/incidents-baseline.json`,
-  `bin/pi-preflight` (`incidents`), `bin/pi-publish` (rotate before scan).
+- `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
+- `incidents/INC-101-118.md` — INC-101 to INC-118, 19 entries
 
 ### Archives
 
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-118.md` — INC-101 to INC-118, 18 entries
-
-## INC-118 — a deleted test fixture wrote four phantom UNKNOWN rows into the production ledger (2026-12-01 04:36Z, task #665)
-
-- **What**: `pi-done check` blocked on four unseen events, j67380664 / j73795755 / j94254988 /
-  j06500399, each titled with its own id, `ok: null`, reason "unknown, the unit may never have
-  started". None was real work: all four were `sh -c "exit 0"` probes from `tests/pi-wait.sh`,
-  which runs them under `PI_AGENT_DIR=$(mktemp -d)`.
-- **Cause**: the test's `rm -rf "$pd"` runs as soon as `pi-done wait` returns (it reads the result
-  file, not the ledger). The unit's `OnSuccess=pi-done-notify@<id>` fires afterwards, so
-  `cmd_notify` looked up the one-shot pointer, found `/tmp/tmp.*` gone — and the check
-  `(alt / "events").is_dir()` made it fall through to the **default** `events/done.jsonl`. With
-  both halves of the record missing, `judge()` produced UNKNOWN, so a test fixture became a
-  phantom failure in the only ledger an operator reads. The same race crashed one unit's body:
-  `_write_result` raised `FileNotFoundError` when the dir vanished mid-run.
-- **Fix applied**: `cmd_notify` now treats a pointer that names a vanished tree as "this job
-  belongs to a tree that no longer exists": it consumes the pointer, prints a note and returns
-  without touching the default ledger — a ledger that does not own a job must not publish a row
-  about it. `_write_result` swallows `OSError` (a deleted state dir is not a crashed unit).
-  `tests/pi-wait.sh` says why deleting its fixture is now safe.
-- **Guard, and it runs**: `bin/pi-done --selftest` gained two cases — "a vanished state dir writes
-  no row into the default ledger" and "a vanished state dir consumes its pointer" (all cases pass,
-  `bin/pi-tool check pi-done` ok, two runs diff identical). `tests/pi-wait.sh` run 3×: ledger rows
-  205 → 205, `pi-done check --quiet` exit 0.
-- **Lives in**: `bin/pi-done` (`cmd_notify` vanished-tree branch, `_write_result`), `tests/pi-wait.sh`.
-
-## INC-119 — a determinism check compared two empty strings, and a relation read a ledger that was still moving (2026-11-30 23:14Z, task #656)
-
-- **What**: `pi-preflight tools` failed with `pi-falsify-relations test failed: FAIL shipped spec
-  does not hold; nondeterministic` (job j42561028). `ctl-check-idempotent` compared two reads of
-  `burn/log.jsonl` while the session was still appending to it, and the test's own determinism
-  helper meant to catch exactly that compared two *empty* strings: a python one-liner had lost its
-  quoting inside single quotes, so both sides were empty and `'' = ''` printed ok. The same class
-  was seen earlier and unfrozen: on 2026-11-23 20:16 (task #432) spec `45823345cee49965` read live
-  control state, a cap went over mid-run, `pi-control check` exited 2 (its documented "over" exit)
-  and the relation had not declared 2 acceptable, so the run was recorded as ERROR, not violated —
-  the "1 error, no violated" run that task was filed for.
-- **Cause**: a metamorphic relation over a live tool measures the tool *and* the clock unless its
-  inputs are frozen; and a guard whose comparison can be empty passes hardest when it is broken.
-- **Fix applied**: every shipped mem relation copies the store into its own `{tmp}` home
-  (`MEM_HOME`) and every pi-control relation copies burn/text/delegation into `PI_CONTROL_ROOT`
-  with `PI_CONTROL_NOW=tree`, seeded by a first `freeze` run; the determinism helper prints the
-  spec sha and every row, and an empty comparison is a FAIL. Every non-hold row now carries a
-  `cause` in the journal (`unmeasurable:input|exec|timeout|oracle`, `tool:exit`, `relation`), and
-  relations that compare the JSON answer accept the documented exit 2 (`ok: [0, 2]`), so an over
-  cap is a measured state, not an unmeasurable run.
-- **Guard, and it runs**: `tests/pi-falsify-relations.sh` §4c refuses a shipped relation whose run
-  reads `{agent}` live or omits `MEM_HOME`/`PI_CONTROL_ROOT+NOW` — checked on a hand-broken spec
-  (exit 1, "live-read/a: no MEM_HOME; no-seed: no freeze seed as the first run"). Verified
-  2026-12-01: `bin/pi-tool check pi-falsify-relations` ok (two runs diff identical, 45 s), shipped
-  spec 46 runs → constant spec sha `f3d2a2f7`, 11/11 relations hold every time. §4d pins the cause
-  of a tool exit against each unmeasurable class in the recorded journal, and §4e forces every cap
-  to 5% and requires idempotence to still HOLD; measured 2026-12-06: 18/18 ok, `bin/pi-tool check
-  pi-falsify-relations` ok (2 runs, 58 s), production row carries `cause` on every row.
-- **Lives in**: `falsify-relations.json`, `bin/pi-falsify`, `tests/pi-falsify-relations.sh`
-  (§ determinism, §4c, §4d, §4e).
-
-## INC-120 — the comment-justification ratchet was unarmed by its own baseline headroom (2026-12-01, task #659)
-
-- **What**: `bin/pi-justify` shipped on 2026-11-30 scoring **3** unbacked behavioural comments, and
-  `tests/justify-baseline.json` allowed 3. By 2026-12-01 the live count was **0** while the baseline
-  still allowed 3, so planting `# this helper is safe because callers always pass a lock` scanned
-  **1** and `bin/pi-preflight justify` passed `1/3`. The tool, its test and its baseline were also
-  untracked (`git status` showed `?? bin/pi-justify`), so a clean checkout did not contain the guard.
-- **Cause**: the check compared `live > allowed` only — a baseline above the live count is silent
-  headroom, not a ratchet; and a guard that is not committed is not in the tree that publishes.
-- **Fix applied**: baseline lowered to 0 with `bin/pi-justify . --update tests/justify-baseline.json`;
-  `justify()` now also fails when `allowed > live` and names the command that lowers it; the three
-  untracked paths are committed.
-- **Guard, and it runs**: `tests/pi-preflight.sh` plants the talk's own sentence in a temp tree and
-  asserts the raised count fails `0 -> 1`, a `2 > 1` baseline fails as headroom, and equal passes;
-  live `pi-preflight justify` is `0/0`. In the real tree a planted claim gave
-  `FAIL justify 0 -> 1` (exit 1) and its removal `ok justify 0/0`; `tests/pi-justify.sh` 10/10.
-- **Lives in**: `bin/pi-justify`, `tests/justify-baseline.json`, `bin/pi-preflight` (`justify`),
-  `tests/pi-preflight.sh`.
-
-## INC-121 — four tasks described one gate that was already green, and each bought a session (2026-12-01, task #584)
-
-- **What**: #584 read "research/rr/local-capability-amplification.md (4/7 sections, unfilled <id>)
-  blocks 'pi-research check' for every run" and was filed 2026-11-29 19:10; commit 7e1de80 had
-  filled the digest on 2026-11-28 11:26 with measured numbers. The same green gate was described
-  again by #600 ("4 failures across 18 topics"), #646 and #653. `bin/pi-research check` today:
-  `gate: ok, 21 topic(s), 48 tangential topic(s) (need 42)`, exit 0, two runs byte-identical.
-- **Cause**: a task was filed from a *reading* of a failure rather than from running it, and the
-  agenda had no reader that could notice the failure had ended. `stale links` caught this only for
-  GitHub refs; a local gate had no equivalent, so an open task about a fixed command looked exactly
-  like live work to `pi-agenda next` and to the text task loop (one session per run).
-- **Fix applied**: #584, #600, #646 and #653 carry `ref gate:bin/pi-research check` and are closed
-  with the measured gate as the note. `pi-agenda add-task`/`bug --gate CMD` write that ref, and
-  `pi-agenda lint` runs it: exit 0 on an open task is a FAIL naming `pi-agenda done N`. It is
-  fail-open (missing program, timeout, shell metacharacters, more than 3 refs) because a gate that
-  cannot run is not evidence the work is done. `pi-preflight agenda rows` reports it.
-- **Guard, and it runs**: `tests/pi-agenda.sh` plants a passing gate (lint 1, names the ref), a
-  failing gate (lint 0), a gate whose program is gone (never named stale) and a `done` that makes
-  lint clean; `bin/pi-tool check pi-agenda` green twice. On the live agenda, with #584's ref set
-  and the task open, `pi-preflight "agenda rows"` printed `FAIL … #584 (gate:bin/pi-research check)`
-  rc 1; after `pi-agenda done 584`, `ok agenda rows`. Same for #600/#646/#653 (3 named, then ok).
-- **Lives in**: `bin/pi-agenda` (`gate_passes`, `stale_gates`, `cmd_lint`, `--gate`),
-  `bin/pi-preflight` (`agenda_rows`), `tests/pi-agenda.sh`, `skills/agenda/SKILL.md`, `AGENTS.md`.
-
-## INC-122 — a 7-line candidate proof cost 20 minutes because lake rebuilt its environment in front of 7.3 GB of cold oleans (2026-12-01, task #525)
-
-- **What**: job j93665326 ran `lake env lean /tmp/cand.lean` for 1005 s with 1.7 s of user CPU;
-  j45277039 ran the same on `math/math-slow/cand525.lean` for 1800 s, 32 s CPU, 5.2 GB peak RSS,
-  113.8 MB swap. `lake env lean --version` alone measured 51.5 s wall / 1.7 s CPU on a cold lake
-  state (1.2 s warm) against 0.07 s for `lean --version` with the same `LEAN_PATH`.
-- **Cause**: two costs multiplied per call. lake resolved mathlib's package state from scratch, then
-  lean mmap'd the 2.1 GB import closure of `MathSlow.Statements` off `/dev/sda` (ROTA=1, ~10 MB/s)
-  with swap already in use, so a check that uses 0.9 s of CPU became page-fault wait.
-- **Fix applied**: `pi-math` computes `LEAN_PATH` once (`lake env printenv LEAN_PATH`), caches it in
-  `math/cache/lean-path.txt` keyed by the sha256 of `lakefile.toml`+`lake-manifest.json`+
-  `lean-toolchain`, and runs `lean <file>` directly — the lake environment is a pure function of
-  those files. A cached path whose tree is gone (`unknown module`) is recomputed once instead of
-  being reported as a kernel rejection. `formalize --warm` pays the page-cache cost once, on a
-  throw-away `import MathSlow.Statements`. A wall is an outcome: `TIMEOUT:`, rc 124, `ok:false` in
-  `math/formal.jsonl`, never a traceback and never a green (the ledger half is INC-116). Measured
-  here 2026-12-01: cold page cache 144.8 s wall / 6% CPU / 2.11 GB peak RSS with no swap used, the
-  same file at once after 2.2 s, and two consecutive checks cost one lake call.
-- **Guard, and it runs**: `tests/pi-math.sh` stubs lake and lean and pins that two checks make one
-  lake call, that the second prints `LEAN_PATH from cache`, that a rejected claim exits non-zero
-  with `REJECTED:`, and that `--timeout 1` yields rc 124, `TIMEOUT:`, `ok:false`, `timeout:true`
-  and no traceback. `sh tests/pi-math.sh` → 5 PASS lines, and `bin/pi-tool check pi-math` diffs two
-  runs clean.
-- **Lives in**: `bin/pi-math` (`lean_path`, `_project_fingerprint`, `_lean`, `run_check`,
-  `cmd_formalize --warm`), `tests/pi-math.sh`, agenda row `math-formalize`.
-
-## INC-123 — the weekly benchmark VOIDed on every edit to the tool it measures (2026-12-02 04:25Z, task #685)
-
-- **What**: agenda row `falsify-bench` fired, `pi-falsify bench run` printed
-  `VOID: build sha256 4853d29e77d83c3a != frozen 533f1d324f3b0fa5 — the build moved after the freeze`
-  and exited 2, which the row recorded as a strike and filed as task #685. The last scored run was
-  2026-11-28 (30/30, 0/100, PASS, build 533f1d32). Between then and now the forge was edited twice
-  (commit ea194db, `falsify: run a Python suite beside the mutant, not under /bin/sh`).
-- **Cause**: the seal records `build_sha256` beside the frozen set, and `bench run` refused the
-  whole score when it differed — but the protocol it implements says only the build may move
-  (`bench seal --force` re-seals and appends the old seal to `reseals`). So the one thing the
-  design explicitly permits was a manual step nobody scheduled: every edit to `bin/pi-falsify`
-  bought a guaranteed VOID on the next weekly tick, and the score went stale for four days.
-- **Fix applied**: `bench_run` re-seals the build itself when the build is the only part that
-  moved, writes the replaced seal into `reseals` and prints
-  `re-sealed the build <old> -> <new> (evaluator, cases and truth unchanged; N reseal(s) on record)`.
-  The pre-registered `repeats` is carried over, never taken from the CLI. A moved evaluator, case
-  tree or truth table is still a refusal with exit 2, still named per key.
-- **Measured here 2026-12-02**: `bin/pi-falsify bench run` re-sealed 533f1d32 -> 711dced2 -> 467b5a73
-  (3 reseals on record) and scored 30/30 detected, 0/100 false positives, 0 errors, 3 identical
-  repeats, PASS; `bench status` reports `2026-12-02T04:25:46Z build 467b5a73520d7a8f`.
-- **Guard, and it runs**: `tests/pi-falsify-bench.sh` pins both halves on a throw-away bench —
-  a moved build reaches the evaluator (rc 1, not the VOID rc 2), prints the reseal line, the
-  registered build sha equals the file's and `reseals` grew; a moved case tree still exits 2 and
-  names `cases_sha256 moved since the seal`. Run twice: 34 `ok` lines, byte-identical output.
-- **Lives in**: `bin/pi-falsify` (`_current_seal`, `_seal_write`, `bench_run`), `tests/pi-falsify-bench.sh`,
-  agenda row `falsify-bench`, `falsify-bench/README.md` § The protocol.
+- `incidents/INC-101-123.md` — INC-101 to INC-123, 24 entries
 
 ## INC-124 — `pi-tool new` scaffolded `#!/usr/bin/env usr`, and a dead `body.replace` hid it (2026-12-03, task #691)
 
@@ -1932,6 +1696,32 @@ gate and re-registers as executable text). All seven claims re-registered with `
   swallow a new defect).
 - **Lives in**: `bin/pi-tool` (header pragma, usage list), `tests/pi-tool.sh`, `INCIDENTS.md`.
 
+## INC-192 — an append-only log outgrew the publish cap, so the gate failed on a clock (2026-12-15, task #963)
+
+- **What**: `pi-publish.service` failed every hour from 2026-12-13 with the same line —
+  `BLOCK: agent/INCIDENTS.md is 51x KB (> 512 KB)` — nine red units, no publish for 4.3 d, and the
+  weekly-publish task sat open with the journal tail as its only symptom.
+- **Cause**: the log is append-only by design and grew ~2 KB/day; the per-file cap is a hard
+  refusal, so a file that only ever grows was always going to cross it. Nothing ran to bound it,
+  and the first evidence was a failing timer rather than a check.
+- **Guard, and it runs**: `bin/pi-incidents rotate` moves the oldest entries into
+  `incidents/INC-<lo>-<hi>.md` (each ≤ 250 KB, live file ≤ 200 KB) and `bin/pi-publish` calls it
+  before it scans, so the cap can no longer be reached by growth alone. `bin/pi-incidents check`
+  refuses a log that dropped or duplicated an entry (identity is the heading line, because INC-39,
+  118, 127 and 139 each name two incidents), `pi-preflight`'s `incidents` check runs it, and
+  `tests/pi-incidents.sh` pins no-loss, idempotence, the reused number and the baseline ratchet in
+  `tests/incidents-baseline.json`. `pi-guardclass`, `pi-percolate` and `pi-review` read the
+  archives too, so a rotated entry's guard is still checked.
+- **Lives in**: `bin/pi-incidents`, `tests/pi-incidents.sh`, `tests/incidents-baseline.json`,
+  `bin/pi-preflight` (`incidents`), `bin/pi-publish` (rotate before scan).
+
+### Archives
+
+Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
+
+- `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
+- `incidents/INC-101-118.md` — INC-101 to INC-118, 18 entries
+
 ## INC-193 — a verdict keyed by the task hash judged a re-run it never saw (2026-12-19, task #982)
 
 - **What**: `task_sha` hashes the task TEXT, so re-dispatching the same text (a probe, a retry, a
@@ -2011,6 +1801,35 @@ gate and re-registers as executable text). All seven claims re-registered with `
 - **Lives in**: `~/Projects/overfit/design/pages.mjs`, `design/pages.test.mjs`, `design/DAILY.md`,
   `design/PLAN.md` (commit 469b298).
 
+## INC-195 — mentor messages went to tty1 while pi ran on pts/1 (2026-12-16)
+
+**What happened.** Task #980's coach question sat in `mentor/state/next-instruction` from 2026-12-15
+10:24 (61,061 s) with `mentor/health` reporting `instruction-stale`. The queue was not the only cause:
+`mentor/type` injected into `/dev/tty1`, but the mentee's live pi was on `/dev/pts/1` (pid 179916,
+`ps -o tty=`), and `/dev/tty1` held a bare shell (`ubuntu` prompt, `S+`) nobody reads. Every "delivered"
+message since the mentee moved into its pi session on a pty was written into an unread terminal.
+
+**Cause.** The target tty was a constant (`/dev/tty1`) frozen when pi ran on the console; nothing
+re-read the mentee's process table, so the channel silently changed destination the first time pi ran
+under a pty (or under a different session).
+
+**Guard**: `mentor/type` now resolves `pi_tty()` from the mentee's `ps -eo tty=,args=` (verified
+2026-12-16: prints `pts/1`), passes `TTY_TARGET=/dev/pts/1` to the mentee's remote `~/mentor/send.sh`,
+and prints `[tty=… ]` on every send so the destination is in the log. `TTY_TARGET` stays the override,
+`/dev/tty1` the fallback. The local file that runs this is `mentor/type`.
+
+**Residue.** The 662-byte question was hand-delivered as a steering message to `/dev/pts/1`
+(recorded in `state/typed.log`). The edit itself is the mentee's: served `-c 24576`, declared 32768,
+launcher 24576, 29 compactions.
+
+# Incidents and their guards
+
+Rule: **every failure gets a guard, not just a fix.** An entry is closed only when the guard is
+something that runs (a check, a test, a refusal) or a rule that is loaded every session. A fix
+without a guard is a promise, and promises are what failed the first time.
+
+Format: what happened → root cause → guard → where the guard lives.
+
 ## INC-196 — a session asking for the bug list filed a p1 bug called "list" (2026-12-16, task #986)
 
 - **What**: at 13:20:21Z a session working #984 ran `bin/pi-agenda bug list` (meaning: show me the
@@ -2027,6 +1846,25 @@ gate and re-registers as executable text). All seven claims re-registered with `
   "list" exists, and after `ag add-task list` no task row titled "list" exists. Measured
   2026-12-16: 100 ok, 0 FAIL, two runs identical.
 - **Lives in**: `bin/pi-agenda` (`asks_for_listing`, `cmd_bug`, `cmd_add_task`), `tests/pi-agenda.sh`.
+
+## INC-196 — an MKL SIGILL read as "--max-wall did not refuse" (2026-12-18, task #1029)
+
+**What happened.** The `guards-run` row failed with `FAIL errclass 100.4s FAIL: --max-wall did not
+refuse (rc=132)`. rc=132 is SIGILL, not a refusal: dmesg names the fault —
+`laya-label trap invalid opcode ip:...beb9f3 in libtorch_cpu.so` — the AVX-512 `sCos` kernel,
+though laya-label has assigned `MKL_ENABLE_INSTRUCTIONS=SSE4_2` since 2026-12-01. It did not
+reproduce in four reruns (the guard exited 0 each time), so the crash is intermittent and the test
+had no way to name it.
+
+**Cause.** The pin was an in-process `os.environ` assignment (after CPython startup), which MKL
+honours in almost every run but evidently not all; whichever layer wins, the death arrived at the
+test as a bare rc and was diagnosed as a broken `--max-wall`.
+
+**Guard.** `bin/laya-label` now re-execs its work in a child with `MKL_ENABLE_INSTRUCTIONS=SSE4_2`
+in the process environment *before the interpreter starts*, and retries once if the child dies on
+SIGILL, keeping the prefix it wrote (`LAYA_LABEL_SIGILL_ONCE=1` is the test hook). `tests/errclass.sh`
+pins the retry: a forced SIGILL must still exit 3 with 2 rows kept. Measured 2026-12-18: the whole
+pin green (`coverage 98.9%, gold 20/20, deterministic, laya-label resumable, SIGILL retried`).
 
 ## INC-197 — seven dispatches whose verdicts existed could never be judged (2026-12-16, task #993)
 
@@ -2046,6 +1884,31 @@ gate and re-registers as executable text). All seven claims re-registered with `
   drains the sha") beside the old one; suite measured 2026-12-16: all checks passed. Live ledger after
   the fix: 0 unverified dispatches in 30d and in 400d.
 - **Lives in**: `bin/pi-delegate` (`claimed`), `tests/pi-delegate.sh`.
+
+## INC-197 — the commit guard called every pi-map failure "MAP.md is stale" (2026-12-19, task #1046)
+
+**What happened.** Three stray files named `0`, `1`, `3` (18 lines of `accept-ran`, residue of a
+session's manual run of the `mkaccept` stub) sat at the agent root. `bin/pi-map --check` failed
+correctly — `FAIL undocumented: 0/1/3` — but `bin/pi-commit-guard.py` flattened any non-zero
+`--check` into `MAP.md is stale (…) — run bin/pi-map --write and stage MAP.md`. Regenerating and
+staging MAP.md changed only the fingerprint, and the next commit was refused for the same reason.
+
+**Cause.** One message for three different findings. `--write` clears a stale fingerprint; it cannot
+clear an undocumented top-level path, an empty dir or an orphan tool, because those live in the tree
+and in `map.json`, not in the rendered index. The guard read the first line containing "FAIL" and
+assumed the one remedy it knew.
+
+**Guard.** `map_problems` partitions the `FAIL` lines: MAP.md findings keep the `--write` message,
+everything else is reported verbatim with `(bin/pi-map --write cannot clear this)`, and the hint
+block says the same. `tests/pi-commit-guard-map.sh` pins it against a stub `pi-map`: an undocumented
+path is named and is *not* called a stale MAP.md, a stale fingerprint is, a mixed failure reports
+both once each, and an unparsed failure invents no stale message.
+
+**Measured.** 2026-12-19: the three files removed (content was `accept-ran` only), `bin/pi-map
+--write` → `ok map covers 39 areas, 111 tools, 28 skills; MAP.md fresh`, `--check` rc 0. Against the
+old payload, `map_problems` now prints `pi-map --check: undocumented: 9 — … (bin/pi-map --write
+cannot clear this)` beside the stale line. `tests/pi-commit-guard-map.sh` 8/8 ok; `pi-map --selftest`
+all cases passed.
 
 ## INC-198 — `ps pcpu` (a lifetime average) called an idle server contention and bought two p1 tasks (2026-12-16, tasks #1002, #1003)
 
@@ -2326,6 +2189,23 @@ silent. The `mentee-relay` row (1h) runs it. Measured: quiet twice on an empty t
 - **Lives in**: `selfimprove/suite/fixtures/_impact.py` (`parse_events`), `tests/selfimprove-fixtures-build.sh`,
   `bin/pi-preflight` (`judge`).
 
+## INC-210 — a failed row reported a throw site, not a cause (2026-12-18, task #1039)
+- **What happened**: the `grove-layout` row failed 2026-12-18 23:30Z, 20.555 s in, and the p1 task
+  it filed was titled `grove-layout failed: file://$HOME/Projects/overfit/docs/grove/
+  layout.test.mjs:57 | Node.js v26.15.1`. The message on the screen was
+  `Error: firefox never listened on <port>`; 57 is the line that throws it.
+- **Cause, two of them**: (1) `run_exec` kept the *first* and *last* line of output (task #785's
+  head|tail rule), and a Node crash prints the throw site first, the banner last, and the sentence
+  in the middle — so the head|tail rule deletes the only useful line whenever a runtime dumps a
+  stack. (2) The test's wait for firefox's debug port was 200×100 ms = 20 s, and 20.555 s was
+  exactly that budget spent; firefox listens in ~0.5 s at rest (3/3), so a busy 2-core box had no
+  headroom and the failure said nothing about whether the browser was slow or dead.
+- **Guard, and it runs**: `summarize_output()` in `bin/pi-agenda` puts the first exception-message
+  line first (`Error: … | <frame>`) and drops banner ends; four cases are pinned at the end of
+  `tests/pi-agenda.sh`, which `pi-tool check pi-agenda` runs twice and `pi-preflight tools` gates.
+  The test itself now waits 90 s and fails in 0.24 s naming firefox's exit code and last stderr
+  line when the browser dies (verified with a stub `firefox` that exits 3).
+
 ## INC-211 — a judge change after a freeze wedged the candidate forever (2026-12-19, task #1040)
 - **What happened**: `confirm-chain.sh arms/cand-cost-v2.md` (job `j11960710`) ran 3131 s and died
   at decide with `VOID: base run's judge hash changed under the frozen family`, rc 7. The freeze was
@@ -2343,23 +2223,6 @@ silent. The `mentee-relay` row (1h) runs it. Measured: quiet twice on an empty t
   `selftest_confirm.py` (17/17) and 1 in `selftest_chain.sh` (7/7).
 - **Lives in**: `selfimprove/confirm.py` (`cmd_freeze`, `cmd_measure`), `selfimprove/confirm-chain.sh`,
   `selfimprove/selftest_confirm.py`, `selfimprove/selftest_chain.sh`.
-
-## INC-210 — a failed row reported a throw site, not a cause (2026-12-18, task #1039)
-- **What happened**: the `grove-layout` row failed 2026-12-18 23:30Z, 20.555 s in, and the p1 task
-  it filed was titled `grove-layout failed: file://$HOME/Projects/overfit/docs/grove/
-  layout.test.mjs:57 | Node.js v26.15.1`. The message on the screen was
-  `Error: firefox never listened on <port>`; 57 is the line that throws it.
-- **Cause, two of them**: (1) `run_exec` kept the *first* and *last* line of output (task #785's
-  head|tail rule), and a Node crash prints the throw site first, the banner last, and the sentence
-  in the middle — so the head|tail rule deletes the only useful line whenever a runtime dumps a
-  stack. (2) The test's wait for firefox's debug port was 200×100 ms = 20 s, and 20.555 s was
-  exactly that budget spent; firefox listens in ~0.5 s at rest (3/3), so a busy 2-core box had no
-  headroom and the failure said nothing about whether the browser was slow or dead.
-- **Guard, and it runs**: `summarize_output()` in `bin/pi-agenda` puts the first exception-message
-  line first (`Error: … | <frame>`) and drops banner ends; four cases are pinned at the end of
-  `tests/pi-agenda.sh`, which `pi-tool check pi-agenda` runs twice and `pi-preflight tools` gates.
-  The test itself now waits 90 s and fails in 0.24 s naming firefox's exit code and last stderr
-  line when the browser dies (verified with a stub `firefox` that exits 3).
 
 ## INC-212 — a probe written as a bare tool name read as "could not run" under the row (2026-12-19, task #1041)
 - **What happened**: task #1041 filed from the daily `probe-review` row: `probe-review failed:
@@ -2422,3 +2285,201 @@ silent. The `mentee-relay` row (1h) runs it. Measured: quiet twice on an empty t
   heldout 0.875 (live), `pi-tool check mem-dopt` identical twice.
 - **Lives in**: `bin/mem.py` (`frozen_conn`/`free_frozen`, `cmd_eval`), `memory/eval.json`,
   `tests/mem-dopt.sh`.
+
+## INC-215 — a perf regression was the journal read twice, not a slow compiler (2026-12-19, task #1054)
+
+**What happened.** The weekly `perf-audit` row filed p1: `pi-cadence` 645.1 ms against a 259.2 ms
+best (2.49x), class `native` 50.6%, verdict "already compiled: fewer calls or less data, not
+another compiler". `pi-perf profile` named the real cost: `json.decoder.raw_decode` 228.6 +
+`decode` 141.6 + `json.loads` 82.5 ms of self time — 42% python-loop in JSON, not C.
+
+**Cause.** `runs_by_id` and `off_windows` each opened the append-only `agenda/journal.jsonl`
+(5.4 MB, 38,835 rows) and `json.loads`'d every line. Two full passes: 484 ms of a 539 ms run
+(standalone: 242 ms per pass). The journal gains ~1.4k rows/day, so fixed code grew slower every
+week, and the classifier's "native" share was cProfile attribution — the rows' time lands in the
+C decoder that Python calls per line.
+
+**Guard, and it runs.** `journal_rows()` yields `(ts, kind, ref, detail)` once per line: a regex
+for the single key order `pi-agenda`'s `json.dumps` writes (34 ms/pass), with `json.loads` as the
+fallback for any line it does not match — an escaped field, another writer, a reformatted row —
+and `measure()` builds runs and off windows in **one** pass. `tests/pi-cadence.sh` pins both
+halves: a fixture with a quote and a backslash in `detail` and a row in a different key order must
+parse to the same tuples as its dicts, and a monkeypatched `journal_rows` counts the calls
+`measure()` makes (must be 1). Measured after: 240.5 ms (0.93x best), `pi-perf audit --record`
+exit 0, and `--json` on the live journal identical to HEAD except `silent`, which is `now`-relative.
+
+**Lives in.** `bin/pi-cadence` (`journal_rows`, `journal_index`), `tests/pi-cadence.sh`.
+
+## INC-216 — a diagnostic's confident cause sent a task to the wrong owner (2026-12-19, task #1006)
+
+**What happened.** `mentor/accept` (the #890 acceptance gate) exits 2 because it cannot list the
+mentee's journals. `mentor/reach` — the tool built precisely to name *why* the host refuses — printed
+"host-key-changed … a replaced or reinstalled machine, not a missing key". That sentence was written
+on 2026-12-18 when the address first changed key. It was false: `192.168.1.173` reverse-resolves to
+**`livecd`**, an OpenSSH 10.6 live boot whose host key is regenerated on every boot
+(XDPAVPxr → YTN7eQ8P → ND2rUa inside 24 h), and whose `/run` overlay has no persistent
+`authorized_keys`. So the fix was never "record a new baseline" and never "a human names the new
+box" — it is the mentee re-adding my key after each boot. #1006 and #1033 both sat on the wrong
+actor for two days, and each re-run re-measured the same refusal.
+
+**Cause.** A tool that classifies a failure can be confidently wrong about the *class*, and a wrong
+cause is worse than a bare one: it reads as a measurement and stops the next step. One key change is
+genuinely ambiguous; reach asserted the rarer branch without the observation that separates them.
+
+**Guard, and it runs.** `mentor/reach` now names the cause and its owner: the address's reverse name
+containing `live`, or **three distinct host keys inside a 72 h window** (`mentor/state/hostkey-
+history.jsonl`, the baseline file's mtime counted as the first observation), prints "a live boot
+regenerates its host key every boot, so the key must be re-added on that side after each boot;
+re-baselining here fixes nothing". A single change on a box that does not announce itself keeps the
+ambiguous wording, because that one a human has to resolve. `tests/mentor-reach.sh` pins all three
+(9/9): a live name, a rotating window, and an out-of-window change that must stay ambiguous.
+
+**Lives in.** `mentor/reach` (`cause`, `remember`, `history_rows`), `tests/mentor-reach.sh`,
+`mentor/state/hostkey-history.jsonl`.
+
+## INC-217 — a determinism gate read a race in the pin, not in the tool (2026-12-19, task #1053)
+
+**What happened.** `pi-tool check pi-wait` alternated between `ok` and `1 tool(s) unproven —
+nondeterministic output between two identical runs`, while two direct `tests/pi-wait.sh` runs diffed
+clean. 14 consecutive `pi-tool check pi-wait` runs (300 s) plus 25 loaded iterations of the pi-done
+fixture reproduced nothing, so the flake was not in the tool.
+
+**Cause.** The signal-cancel case armed itself with a bare 500-iteration spin
+(`while [ $i -lt 500 ] && ! ls -l /proc/$wpid/fd | grep -q inotify; do i=$((i+1)); done`) and then
+killed unconditionally. The fd is only a *budget*, not a proof: when the spin expired before the
+child had armed (slow interpreter start under load), `kill` landed on a process still holding the
+default SIGTERM disposition. rc still matched 143/130/129 — `kill` before the handler installs exits
+by default disposition — the `cancelled by SIG…` notice was simply absent, and the FAIL line printed
+that run's transient stderr, so the two runs `pi-tool check` diffs differed in their bytes. A
+determinism gate reported the test's own nondeterminism as the tool's.
+
+**Guard, and it runs.** The synchronisation now *requires* the kernel state it names: up to 3 s
+(300 × 10 ms, yielding) to see the inotify fd, and no kill at all if it never appears — a distinct,
+deterministic `FAIL SIGx never armed its inotify watch` instead. The FAIL text carries `rc` and
+`notice=present|absent`, never a captured stderr, so a genuine regression prints the same bytes twice
+and only a behaviour change can turn it red. Verified: 8 concurrent runs under 6-way CPU load all
+byte-identical, and 3 further `pi-tool check pi-wait` runs green.
+
+**Lives in.** `tests/pi-wait.sh` (the `for sig in TERM INT HUP` block).
+
+## INC-218 — a ruler with an 8 s budget judged a 21 s command, and called it red (2026-12-19, task #1055)
+
+**What happened.** `pi-agenda done 1053` refused the closure with `its gate still fails (timed out
+after 8 seconds): bin/pi-tool check pi-wait`, while `bin/pi-tool check pi-wait` exits 0 in 21 s.
+Task #1053 had been fixed and could not be submitted as done: every row gated on `pi-tool check`
+was unclosable, so the task loop re-opened a session for work that was already finished.
+
+**Cause.** `gate_passes()` returned a single boolean and packed three different facts into `False` —
+exit non-zero (the work is live), a missing program, and a command that outran the 8 s budget. The
+closure path read all three as "the gate still fails", so a *timeout* was reported to the session
+as a *verdict*. A timeout is a statement about the ruler, never about the work.
+
+**Guard, and it runs.** The verdict is now three-valued (`pass` / `fail` / `unknown`) with two
+budgets: lint keeps 8 s per gate (`PI_AGENDA_GATE_TIMEOUT`) because it samples three gates inside a
+tick, and `done` allows 180 s (`PI_AGENDA_GATE_CLOSE_TIMEOUT`) because a session is already waiting
+and its answer is final. `unknown` never reads as red: the refusal says "its gate cannot be
+measured (did not finish in Ns)" and names the three ways out, and `stale_gates()` counts only
+`pass`. `tests/pi-agenda.sh` pins the class with a 2 s gate under a 1 s budget: lint stays silent,
+`done` refuses as unmeasured (never "still fails"), the row stays open, and the same gate with the
+session budget closes it (7 checks, green; `pi-tool check pi-agenda` ok).
+
+**Lives in.** `bin/pi-agenda` (`gate_passes`, `gate_block`), `tests/pi-agenda.sh`.
+
+## INC-219 — Xvfb 26.1 sizes the server, not the RandR output, so the e2e blamed the engine (2026-12-20, task #1063)
+
+**What happened.** `pergola-health --e2e` failed with `pergola health: 1 failure(s)`; the e2e run
+reported `framed window width: expected 1600±2, got 1280`, `height: expected 900±2, got 1024`, two
+panels "outside screen" and `after zoom-out: no panels to check`. The daemon line named the cause
+plainly once read: `pergola 1.1.1-dev · 1280x1024 · 2 panels`.
+
+**Cause.** `scripts/e2e.sh` started `Xvfb :99 -screen 0 1600x900x24` and trusted it. On
+xorg-server-xvfb **26.1.0-4** `-screen` sizes the server, but the RandR output keeps Xvfb's default
+mode, so the root window was 1280x1024 (`xrandr` said `current 1600 x 900`, `screen connected
+1280x1024+0+0`). Every geometry assertion in sections 2 and 3 was therefore measured against a
+screen that did not exist — a sandbox defect reported as a product defect. Nothing in pergola
+changed; the instrument did. A negative/positive verdict about the engine was being made with a
+sandbox whose own version was never checked (the INC-126 class, one layer out).
+
+**Guard, and it runs.** `scripts/e2e.sh` passes `-crtcs 1@WxH` (Xvfb's own CRTC size flag) when the
+server advertises it, then **asserts the root geometry equals W×H before any test runs**: a
+mis-sized sandbox prints the RandR output, the `pacman -Q xorg-server-xvfb` version and exits naming
+`the sandbox display :99 is 1280x1024, not 1600x900`, so it cannot reappear as a geometry FAIL. The
+flag is feature-detected, so an older Xvfb still runs. Verified 2026-12-20: bare Xvfb 26.1.0-4 gives
+`1280 1024`, with `-crtcs 1@1600x900` gives `1600 900`; `scripts/e2e.sh --wm xfwm4` then reported
+`e2e: 253 passed, 0 failed`, and `pergola-health --e2e` returned `ok` on 3d1934a.
+
+**Lives in.** `~/Projects/pergola/scripts/e2e.sh` (Xvfb launch + geometry assertion).
+
+## INC-220 — a test asserted "tomorrow" from the wall clock, so publish failed one hour in eight (2026-12-20, task #1075)
+
+**What happened.** `bin/pi-publish --push` (job `j35445803`, 1969 s) ended rc 5 on one check: `FAIL
+tools  FAIL pi-text  test failed: FAIL a moment past midnight says so (want day-word)`. The publish
+had nothing wrong with it; a guard in `tests/pi-text.sh` was false for 2 of every 24 hours.
+
+**Cause.** The assertion was `"tomorrow" in local_at(time.time() + 26 * 3600)` — and 26 h ahead is
+the *next* calendar day only before 22:00 local: at 23:21 UTC it is two days out, and `local_at`
+correctly renders `Tue 22 Dec 01:21`. The line had itself been written as a fix for the same bug at
+21 h (failing 00:00–03:00 UTC), so the class had now bought two repairs and one 33-minute publish:
+an assertion whose truth is a function of the hour it runs at. The suite's own header already said
+"never the clock itself"; nothing enforced it.
+
+**Guard, and it runs.** `local_at(epoch, now=None)` takes the reference clock, so the day-word is
+tested against a **pinned** reference (23:30 local, the three cases straddling two midnights) and
+covers all three renderings: tonight (no day word), tomorrow (`tomorrow 00:00`), two days out (the
+date). Verified 2026-12-20 in the band that failed: `TZ=UTC sh tests/pi-text.sh` → **222 ok, 0 FAIL**
+at 23:2x UTC; the same suite is 222/0 under `Europe/Berlin` (00:2x), `Europe/Moscow` (02:2x),
+`Pacific/Kiritimati` (13:2x) and `America/New_York` (18:2x); `bin/pi-tool check pi-text` ok (twice,
+diffed). Negative control: dropping `tomorrow` from `local_at` in a copy flips the assertion to
+`wrong-tomorrow` — the test fails on the regression it was written for.
+
+**Lives in.** `bin/pi-text` (`local_at`), `tests/pi-text.sh`.
+
+## INC-221 — a 60 s "still starting" grace blinded the reaper, so a stopped unit held a heavy slot (2026-12-21, task #1080)
+
+**What happened.** The owner's repro, run here unchanged: `pi-done run --title t -- sleep 60`, then
+`systemctl --user stop pi-job-<id>`, then `pi-admit reap` → **`reaped 0 stale slot(s); 2 held`**, and
+`pi-admit status` printed `gate DEFER for heavy work — heavy slots held 2 >= 2`. With a budget of 2 the
+stopped unit blocked *every* heavy job until someone ran `pi-admit release --unit <unit>` by hand.
+
+**Cause.** `held()` answered two different questions with one age window: a unit lease is written
+~50 ms before `systemd-run` creates the unit, so a unit that systemd does not know yet had to count
+as starting — and the code gave *every* young unit lease, running or stopped, a 60 s `fresh` flag, and
+`stale` required `not alive and not fresh`. The reaper therefore could not see a stopped unit for a
+minute, and `is-active --quiet` could not tell "loaded and finished" (rc 3) from "never existed"
+(rc 4) because both print `inactive`. The selftest stayed green because its fixture rows omitted
+`started` entirely, so the fresh flag was never exercised — a fixture that skips the field under test.
+
+**Guard, and it runs.** `_unit_state` separates ended (rc 3) from unknown (rc 4); a unit that has
+ended is stale **now** whatever its age; a *missing* unit is settled by `_unit_ran` (its journal line
+survives collection) or by the lease's own `activated` stamp, written by the first reap that sees the
+unit live; only a unit that systemd has never heard of keeps a grace, now **12 s** and measured
+against `< 1 s` for unit creation. Every reap journals a row with its reason, so the class is
+countable offline. Pinned by 9 new selftest cases driven by a fabricated `systemctl`/`journalctl`
+(each case carrying a **recent** `started`) and 3 in `tests/pi-admit.sh`; `bin/pi-tool check pi-admit`
+is deterministic (twice, diffed). Verified live, twice: the owner's exact sequence now prints
+`reaped 1 stale slot(s); 1 held` and the gate flips back to ADMIT; `bin/pi-admit selftest` 27/27,
+`sh tests/pi-admit.sh` 28 ok / 0 FAIL, `bin/pi-tool lint bin/pi-admit` 0 errors.
+
+**Lives in.** `bin/pi-admit` (`_unit_state`, `_unit_ran`, `_unit_lease`, `held`, `selftest`),
+`tests/pi-admit.sh`.
+
+## INC-222 — `snooze` moved the date but not the loop that re-opens the task (2026-12-21, task #1033)
+
+**What happened.** Task #1033 (a mentee box that offers publickey only and needs a key re-added on
+their side) was re-measured on 2026-12-20, found to be blocked on a third party, and `snooze`d 3 d so
+no session would pay for the same measurement again. The task loop re-opened it **19 h later** with
+nothing changed: the probe still said `Permission denied (publickey)`, the handoff was still the only
+action, and the session could only re-measure.
+
+**Cause.** Two consumers, two different notions of "later". `pi-agenda snooze` writes `due`, and
+`pi-text`'s task loop (`open_agenda_tasks`) sorts by priority and **never reads `due`** — the only
+marker it honours is `WAITING-ON: <who> until=YYYY-MM-DD` in the notes (#487). So a snooze on a task
+was a no-op for the one process that starts work, and the row stayed the "hardest task nobody opened".
+
+**Guard, and it runs.** `cmd_mark`'s snooze branch now writes the marker as well as the date
+(`WAITING-ON: snoozed until=<date>`), replacing an existing marker in place so two snoozes do not
+stack. Pinned by three cases in `tests/pi-agenda.sh` (marker written, date parseable, second snooze
+replaces); `sh tests/pi-agenda.sh` 122 ok / 0 FAIL, identical across two runs. Verified live:
+`task_waiting(#1033)` is `True` and the row is no longer in `open_agenda_tasks()`'s candidate list.
+
+**Lives in.** `bin/pi-agenda` (`WAITING_ON_RE`, `cmd_mark`), `tests/pi-agenda.sh`.

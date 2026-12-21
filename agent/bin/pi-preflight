@@ -591,17 +591,21 @@ def windows():
         return False, f"{d['orphans']} orphan pi-term target(s) — run `pi-term --reap`"
     if stale:
         return False, f"{len(stale)} pi-term target(s) older than TTL — run `pi-term --reap`"
+    # Both WM checks read the process table, not a WM property, so they run before the mute-WM
+    # skip: a crashed manager is exactly the one that stops answering EWMH (task #893).
+    wm = wm_singleton()
+    if wm:
+        return False, wm
+    comp = wm_compositing()
+    if comp:
+        return False, comp
     # A WM that does not answer EWMH requests cannot be measured, and every check below reads a WM
     # property. Skipping is the honest answer: a timeout used to be spent once per client window,
     # so this gate read as a hang (task #345, 2026-11-24). Unknown windows are not zero windows.
     if d.get("wm") not in (None, "answers"):
         unknown = sum(1 for x in rows if x.get("state") == "unknown")
         return True, (f"WM does not answer EWMH on {os.environ.get('DISPLAY') or 'no display'}: "
-                      f"window checks skipped ({unknown} target(s) unknown, 0 orphans"
-                      f"{', 1 WM' if wm_singleton() is None else ''})")
-    wm = wm_singleton()
-    if wm:
-        return False, wm
+                      f"window checks skipped ({unknown} target(s) unknown, 0 orphans)")
     stale_ids = stale_window_ids()
     if stale_ids:
         return False, stale_ids
@@ -749,6 +753,56 @@ def wms_on_display(rows: list[tuple[int, str]], target: str) -> list[tuple[int, 
     return out
 
 
+def wm_rows() -> list[tuple[int, str]]:
+    """(pid, argv) for every xfwm4 on this box, whatever display it thinks it is on."""
+    r = subprocess.run(["pgrep", "-af", "^xfwm4 "], capture_output=True, text=True)
+    rows = []
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            rows.append((int(parts[0]), parts[1]))
+    return rows
+
+
+def xfconf_use_compositing() -> bool | None:
+    """What xfconf asks xfwm4 to do, or None when nothing can answer (no session bus, no xfconf)."""
+    try:
+        r = subprocess.run(["xfconf-query", "-c", "xfwm4", "-p", "/general/use_compositing"],
+                           capture_output=True, text=True, timeout=10)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    v = r.stdout.strip().lower()
+    return True if v in ("true", "1") else False if v in ("false", "0") else None
+
+
+def wm_compositing(rows: list[tuple[int, str]] | None = None) -> str | None:
+    """A lone xfwm4 started with `--compositor=off` while xfconf asks for compositing is residue.
+
+    2026-11-29 (INC-108): a crash-recovery `xfwm4 --compositor=off` took the screen while the
+    setting stayed `true` in xfconf, so the compositor was gone for that whole X session and came
+    back only at the next logout. `wm_singleton` counts managers and stays quiet with one, so the
+    state was invisible; this reads the flag the process was actually started with and compares it
+    with the setting the next login will use. A config nobody can read is not evidence of a
+    mismatch — unknown is quiet, like the WM-singleton check.
+    """
+    target = normalise_display(os.environ.get("PI_WM_DISPLAY") or os.environ.get("DISPLAY") or ":0")
+    if not target or not Path("/tmp/.X11-unix").is_dir():
+        return None
+    ours = wms_on_display(rows if rows is not None else wm_rows(), target)
+    off = [(pid, argv) for pid, argv in ours if re.search(r"--compositor[= ]off\b", argv)]
+    if len(off) != 1:
+        return None
+    want = xfconf_use_compositing()
+    if want is not True:
+        return None
+    pid, _ = off[0]
+    return (f"window manager pid {pid} runs with `--compositor=off` while xfconf sets "
+            f"/xfwm4/general/use_compositing=true — a crash-recovery WM (INC-108); `bin/pi-win "
+            f"check` then `xfwm4 --replace` reads the setting again, and a logout restores it")
+
+
 def wm_singleton() -> str | None:
     """Exactly one window manager may own a display, or windows get managed by one and drawn by none.
 
@@ -760,13 +814,7 @@ def wm_singleton() -> str | None:
     target = normalise_display(os.environ.get("PI_WM_DISPLAY") or os.environ.get("DISPLAY") or ":0")
     if not target or not Path("/tmp/.X11-unix").is_dir():
         return None
-    r = subprocess.run(["pgrep", "-af", "^xfwm4 "], capture_output=True, text=True)
-    rows = []
-    for line in r.stdout.splitlines():
-        parts = line.split(None, 1)
-        if len(parts) == 2 and parts[0].isdigit():
-            rows.append((int(parts[0]), parts[1]))
-    ours = wms_on_display(rows, target)
+    ours = wms_on_display(wm_rows(), target)
     if len(ours) > 1:
         detail = "; ".join(f"pid {pid} ({argv[:34]})" for pid, argv in ours)
         return (f"{len(ours)} window managers on {target} ({detail}) — restart with one "
@@ -2007,9 +2055,14 @@ def review_budget():
 def last_full_run_seconds():
     """Runtime of the slowest complete preflight run on record, in seconds.
 
-    Rows of one run share a ts, so each ts is summed. The MAX is used, not the newest: a targeted
-    run (`pi-preflight comments residue`, 2 s) is also a run and it used to become the "last full"
+    Rows of one run share a ts. The MAX is used, not the newest: a targeted run
+    (`pi-preflight comments residue`, 2 s) is also a run and it used to become the "last full"
     number, silently resetting the budget guard to 2 s until the next full pass (2026-12-03).
+
+    Two runs can start in the same second — a publish job and a concurrent session did on
+    2026-12-21T03:12:52Z — so a ts is not a run: summing it doubled two ~2295 s passes into
+    "4590 s" and demanded a 6885 s timeout that nothing needed (task #1088, INC-223). run_totals()
+    splits a ts into passes.
 
     None when no timed run is recorded — say so rather than invent a budget.
     """
@@ -2021,10 +2074,31 @@ def last_full_run_seconds():
     rows = [r for r in rows if "ms" in r and "ts" in r]
     if not rows:
         return None
-    per_run: dict[str, float] = {}
+    return max(run_totals(rows)) / 1000
+
+
+def run_totals(rows):
+    """Seconds spent per preflight pass, one entry per pass, for rows carrying ts and ms.
+
+    A pass records each check name once in order; a name repeated inside one ts means the next
+    pass started (two runs launched in the same second, 2026-12-21), and a changed ts means the
+    same. Sequential passes are the normal shape — the checks run one process at a time — so this
+    splits them without guessing at durations.
+    """
+    runs, total, seen, ts0 = [], 0.0, set(), None
     for r in rows:
-        per_run[r["ts"]] = per_run.get(r["ts"], 0.0) + r["ms"]
-    return max(per_run.values()) / 1000
+        if r.get("ts") != ts0:
+            if seen:
+                runs.append(total)
+            total, seen, ts0 = 0.0, set(), r.get("ts")
+        if r.get("check") in seen:
+            runs.append(total)
+            total, seen = 0.0, set()
+        seen.add(r.get("check"))
+        total += r["ms"]
+    if seen:
+        runs.append(total)
+    return runs
 
 
 def github_hooks():
@@ -2705,6 +2779,27 @@ def tool_schema():
     return True, f"{deferred} deferred MCP server(s), no direct declarations"
 
 
+def error_analysis():
+    """Andrew Ng's error analysis, as a gate: a repeating failure must have an owner.
+
+    research/rr/andrew-ng-agent-harness-engineering.md: Ng's method for building an agent is to
+    collect real failures, tag them, and fix the most common tag first; the harness-engineering
+    ratchet is the same rule from the other side ("every mistake becomes a rule"). This host records
+    every detached job in events/done.jsonl and never counted them, so "what fails most" was an
+    impression. bin/pi-error-analysis is that count; this check ratchets the number of repeating
+    clusters that no `ref` owns — it may fall, not rise.
+    """
+    tool = AGENT / "bin" / "pi-error-analysis"
+    if not tool.exists():
+        return False, "bin/pi-error-analysis missing"
+    r = subprocess.run([sys.executable, str(tool), "--check"], capture_output=True, text=True, timeout=120)
+    line = (r.stderr or r.stdout).strip().splitlines()
+    line = line[0][:200] if line else "no output"
+    if r.returncode != 0:
+        return False, line
+    return True, line
+
+
 CHECKS = [
     ("review", review_fresh),
     ("review budget", review_budget),
@@ -2750,6 +2845,7 @@ CHECKS = [
     ("speckit", speckit),
     ("models", model_registry),
     ("slop", slop),
+    ("error analysis", error_analysis),
     ("justify", justify),
     ("comments", comments),
     ("references", references),

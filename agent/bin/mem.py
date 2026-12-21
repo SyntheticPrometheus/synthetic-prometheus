@@ -1385,6 +1385,61 @@ def cmd_used(a, c):
     print(f"recall #{rid['id']} marked used={a.ids}")
 
 
+def _wiki_slug(title):
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "page"
+
+
+def cmd_wiki(a, c):
+    """Render the compiled layer as a browsable markdown wiki view.
+
+    Karpathy's LLM-wiki gist (2026-04-04) argues the compound artifact is what RAG never builds:
+    a persistent page whose cross-references are already resolved. This host's compiled layer is
+    already there (`consolidate --digest`, 51 digest rows), so the missing half is the *view*, not
+    another compiler. Read-only over the DB: raw rows are never rewritten (Raw-RAG), the wiki is a
+    projection. A digest body carries `#N` refs, so rendering resolves each to its title and counts
+    the ones no row satisfies — a dangling ref is a compiled claim whose source is archived or
+    forgotten, which is the stale-page signal a search index cannot show.
+    """
+    out = os.path.expanduser(a.out)
+    os.makedirs(out, exist_ok=True)
+    rows = c.execute("""SELECT id,title,body FROM memories
+        WHERE kind='digest' AND archived=0 ORDER BY id""").fetchall()
+    have = {r[0] for r in c.execute("SELECT id FROM memories")}
+    titles = {r[0]: r[1] for r in c.execute("SELECT id,title FROM memories")}
+    pages, dangling, refs = [], [], 0
+    for r in rows:
+        slug = _wiki_slug(r["title"])
+        while slug in pages:
+            slug += "-x"
+        pages.append(slug)
+        # `(task #873)` is a task id, not a memory ref: the digest that carried it made the first
+        # run report a dangling source that never was one (measured 2026-12-21, 1 of 248 refs)
+        ids = [int(m) for m in re.findall(r"(?<!task )#(\d+)", r["body"])]
+        refs += len(ids)
+        missing = sorted({i for i in ids if i not in have})
+        dangling.extend(missing)
+        lines = [f"# {r['title']}", "", f"compiled from digest [#{r['id']}]", "", r["body"].strip(), ""]
+        if ids:
+            lines += ["## Sources", ""]
+            for i in dict.fromkeys(ids):
+                lines.append(f"- [#{i}] {titles.get(i, 'MISSING - source row gone')}")
+            lines.append("")
+        with open(os.path.join(out, slug + ".md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+    idx = ["# Memory wiki", "",
+           f"{len(pages)} compiled page(s), {refs} source reference(s), {len(dangling)} dangling.",
+           "", "Regenerate: `bin/mem wiki`. Projection only - raw rows are never rewritten.", ""]
+    for r, slug in zip(rows, pages):
+        idx.append(f"- [{r['title']}]({slug}.md) - digest #{r['id']}")
+    with open(os.path.join(out, "index.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(idx) + "\n")
+    print(f"wiki: {len(pages)} page(s), {refs} ref(s), {len(dangling)} dangling -> {out}")
+    if a.check and dangling:
+        print("dangling: " + ", ".join(f"#{i}" for i in sorted(set(dangling))), file=sys.stderr)
+        return 3
+    return 0
+
+
 def die(m):
     print(f"mem: {m}", file=sys.stderr)
     sys.exit(1)
@@ -1477,6 +1532,10 @@ def main():
     s = add_cmd("embed", cmd_embed, help="build/refresh dense vectors")
     s = add_cmd("doctor", cmd_doctor, help="capability + health report")
     s = add_cmd("export", cmd_export); s.add_argument("--format", default="md", choices=["md", "jsonl"])
+    s = add_cmd("wiki", cmd_wiki, help="render the compiled digest layer as a markdown wiki view")
+    s.add_argument("--out", default=os.path.join(FUND, "wiki"))
+    s.add_argument("--check", action="store_true",
+                   help="exit 3 when a compiled page references a row that no longer exists")
     s = add_cmd("reindex", cmd_reindex)
     s = add_cmd("used", cmd_used); s.add_argument("ids", nargs="+", type=int)
 

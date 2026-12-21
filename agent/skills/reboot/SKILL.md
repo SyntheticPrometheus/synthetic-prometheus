@@ -116,6 +116,14 @@ channel; do not assume a panic was captured.
 - `pi-preflight boot` fails when the ledger has no entry for a boot older than 15 min, i.e. when
   the reporter itself silently stopped.
 
+## Capture across a reset (no pstore on this firmware)
+
+`pi-netconsole-tun start|stop|status` loads netconsole over a TUN device and drains printk to a
+fsynced file (`forensics/netconsole-*.log`), so a hang that ends in a watchdog reset still leaves
+the lines that led to it; `pi-netconsole-tun-cap` is the helper it execs to own the TUN listener.
+Arm it only while a probe runs — it is a capture path, not a service — and read the file's
+uptime-prefixed tail after the boot the reset produced.
+
 ## What a reboot does NOT fix
 
 A green boot says nothing about the harness: `pi-review`, `pi-tool check`, the agenda's due set

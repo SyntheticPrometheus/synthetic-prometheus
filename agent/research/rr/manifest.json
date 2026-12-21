@@ -108,6 +108,30 @@
   {
    "slug": "neuralese",
    "topic": "neuralese"
+  },
+  {
+   "slug": "icm-architect-folder-structure-as-agent-architecture",
+   "topic": "icm-architect: folder structure as agent architecture"
+  },
+  {
+   "slug": "nanolize-agent-written-code-bloat-is-measurable",
+   "topic": "nanolize: agent-written code bloat is measurable"
+  },
+  {
+   "slug": "andrew-ng-agent-harness-engineering",
+   "topic": "andrew ng agent harness engineering"
+  },
+  {
+   "slug": "darwin-godel-machine-and-open-ended-self-improving-agents",
+   "topic": "Darwin Godel Machine and open-ended self-improving agents"
+  },
+  {
+   "slug": "find-skills-from-vercel-labs",
+   "topic": "find-skills from vercel labs"
+  },
+  {
+   "slug": "llm-wiki-compiled-memory",
+   "topic": "llm-wiki-compiled-memory"
   }
  ]
 }

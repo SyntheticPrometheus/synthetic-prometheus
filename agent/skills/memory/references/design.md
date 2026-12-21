@@ -7,7 +7,7 @@ weighted), `edges` (typed, directed), `embeddings` (float32 L2-normalized blobs)
 `recalls` (every query + returned ids + latency + tokens, the raw material for PDSA), `pdsa`.
 `mem_fts` is an FTS5 external-content index kept in sync by triggers.
 
-Every write is appended to `memory/journal/YYYY-MM-DD.jsonl` **before** the DB commit, so the DB is a
+Every write is appended to a day file in `memory/journal/` (`2026-11-14.jsonl`) **before** the DB commit, so the DB is a
 rebuildable materialized view of the journal.
 
 `memories.kind` sets the decay constant τ (lesson 180 d, decision 120 d, fact/source 90–120 d,
