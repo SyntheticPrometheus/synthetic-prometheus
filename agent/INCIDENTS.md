@@ -2464,3 +2464,24 @@ and an unwritable path warns without raising. Verified live the same day: two re
 
 **Lives in.** `Projects/agent-ctf/harness/providers.py`, `Projects/agent-ctf/validation/test_provider_ledger.py`,
 `Projects/agent-ctf/README.md`.
+
+## INC-226 — the determinism check ran a kernel-resource pin twice in parallel, so the pin disagreed with itself (2026-12-22, task #1113)
+
+**What happened.** The 3d `pins-complete` row (`bin/pi-tool check`) failed in 2074 s on
+`FAIL pi-netconsole-tun nondeterministic output between two identical runs: run1 "ok: console line
+captured", run2 "FAIL no console line captured"`. `pi-done check` raised it unseen and filed #1113.
+
+**Cause.** `pi-tool check` proves determinism by running each pin *twice, concurrently*, and
+`tests/pi-netconsole-tun.sh` arms host-global kernel state (`modprobe netconsole`, `ip link del
+ntun`, `/proc/sysrq-trigger`). Reproduced: two concurrent runs both die on
+`OSError: [Errno 16] Device or resource busy` at `TUNSETIFF`; in the suite the timing let one win
+and one lose, so two identical runs printed different lines. The pin was not flaky — it was racing
+itself over a single resource.
+
+**Guard, and it runs.** The pin takes `flock` on `$XDG_STATE_HOME/pi-netconsole/pin.lock` for its
+whole body, so the two concurrent instances serialise (measured after: 5 rounds x 2 parallel runs =
+10/10 `ok`, identical output, and `bin/pi-tool check pi-netconsole-tun` passes). A second arm is
+also refused rather than silently stealing the first: `bin/pi-netconsole-tun start` exits 4 with
+`already armed (pid N) — run stop first` when netconsole is loaded and that pid is alive.
+
+**Lives in.** `tests/pi-netconsole-tun.sh`, `bin/pi-netconsole-tun`.

@@ -51,6 +51,7 @@ import subprocess
 import time
 import sys
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 
 HOME = Path.home()
@@ -81,6 +82,9 @@ results = []
 # `tools` runs the full pin suite twice, which is the known long pole; it gets its own ceiling so
 # one slow gate cannot hold the rest of preflight hostage.
 CHECK_TIMEOUT = int(os.environ.get("PI_PREFLIGHT_CHECK_TIMEOUT") or 120)
+# 2026-12-22 (task #1109): the `tools` check is a fast/complete pair. The gate runs pins whose
+# inputs changed; the complete run is a row, and this is how long a stale one may stay green.
+COMPLETE_MAX_AGE = 7 * 86400
 CHECK_CEILINGS = {
     # None = derive from the pin suite's own measured budget (see _ceiling). A fixed 60 s was a
     # ceiling the suite could never fit under (budget_s ~3000, last full run 2679 s), so `tools`
@@ -1606,8 +1610,15 @@ def tools():
         budget = int((b.stdout or "").strip() or 600)
     except (ValueError, OSError, subprocess.SubprocessError):
         budget = 600
+    # 2026-12-22 (task #1109): the gate runs the fast tier — only pins whose test, binary or
+    # named dependency changed since the last green complete run — so a publish is seconds on an
+    # unchanged tree instead of 35 minutes. `pi-preflight --complete` runs every pin, and the
+    # complete run has its own row; a stale complete run is a FAIL here, because the fast path
+    # cannot see an environment that broke underneath a pin nobody edited.
+    complete = bool(os.environ.get("PI_PREFLIGHT_TOOLS_COMPLETE"))
+    tier = [] if complete else ["--fast"]
     try:
-        r = subprocess.run([str(tool), "check", "--quiet"], capture_output=True, text=True,
+        r = subprocess.run([str(tool), "check", *tier, "--quiet"], capture_output=True, text=True,
                            timeout=budget)
     except subprocess.TimeoutExpired:
         return False, (f"pi-tool check exceeded its {budget}s budget (last measured suite "
@@ -1624,6 +1635,18 @@ def tools():
     if l.returncode != 0:
         err = [x for x in (l.stdout + l.stderr).splitlines() if ": error " in x]
         return False, "; ".join(x[:90] for x in err[:3]) or "pi-tool lint failed"
+    if not complete:
+        try:
+            st = json.loads((AGENT / "events" / "tool-check.json").read_text())
+            ts = st.get("ts") or ""
+            age = time.time() - datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc).timestamp() if ts else COMPLETE_MAX_AGE + 1
+        except (OSError, ValueError):
+            age = COMPLETE_MAX_AGE + 1
+        if age > COMPLETE_MAX_AGE:
+            return False, (f"no green complete pin run within {COMPLETE_MAX_AGE // 86400}d "
+                           "(events/tool-check.json) — the fast tier only re-runs changed pins, so "
+                           "run `bin/pi-tool check` (or the pins-complete row) before publishing")
     # the ratchet: the unpinned set is recorded once and may shrink, never grow. Without this the
     # "every tool is pinned" rule was prose — 48 of 52 scripts had no pin and nothing blocked.
     p = subprocess.run([str(tool), "pins", "--quiet"], capture_output=True, text=True, timeout=60)
@@ -2777,6 +2800,8 @@ HELP = """pi-preflight — checks that must pass before publish or a trusted loo
   pi-preflight CHECK...   run only the named checks (e.g. `boot`, `updates`), exit 2 on a
                           name it does not know; the capability reports are skipped with it
   pi-preflight --quiet    only print failures
+  pi-preflight --complete run the complete pin suite in the `tools` check (default is the fast
+                          tier: only pins whose inputs changed since the last green complete run)
   pi-preflight --history  per-check run/fail counts from events/preflight.jsonl
 
 A run prints one line per check; a killed run prints nothing and writes no ledger row, so exit
@@ -2944,6 +2969,10 @@ def main():
                                  "note": note}) + "\n")
         print(f"acknowledged {ts}: {note}")
         return 0
+    # 2026-12-22 (task #1109): the tools check is fast by default; --complete is the named side of
+    # the pair, and it is the only mode that re-measures every pin.
+    if "--complete" in sys.argv:
+        os.environ["PI_PREFLIGHT_TOOLS_COMPLETE"] = "1"
     # `pi-preflight pdsa --write-baseline` ratchets today's unmeasured open cycles by id; it is a
     # write, so it never runs as part of the suite.
     if "--write-baseline" in sys.argv:

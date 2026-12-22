@@ -155,6 +155,10 @@ at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs ou
   and `pi-preflight`'s `tools` check makes a *new* unpinned tool block publish: `pi-tool pins` ratchets the
   unpinned set against `tests/pins-baseline.json`, so it may shrink but never grow, and a rename or a new
   directory must be added to `map.json` before `pi-map --check` passes (`research/llm-to-deterministic-tools.md`).
+  The pin suite is a **fast/complete pair** (task #1109): `pi-tool check --fast` runs only the pins whose test,
+  binary or named `bin/` dependency changed since the last green complete run, costs a publish gate seconds, and
+  `pi-preflight --complete` (and the 3d `pins-complete` row) re-measures all 123; a complete run older than 7d
+  is a FAIL in `tools`, because the fast tier cannot see an environment that broke under an unchanged pin.
 - **A doc claim is checked against the tree, not remembered** (task #105, `research/egm.md` item 4):
   `bin/pi-docs-drift` reads AGENTS.md, every `SKILL.md`, `delegation/` policy, prompt and agent — a
   backticked path must exist, a `bin/<tool> sub` must name a subcommand the binary's own text
