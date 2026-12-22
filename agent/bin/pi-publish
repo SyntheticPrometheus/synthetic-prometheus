@@ -96,6 +96,9 @@ ALLOW = [
     # housekeeping reported DRIFT (task #203). The calibration run it wrote is a record, so ship it.
     "selfimprove/judge_calib.py", "selfimprove/judge-calib-20261122T1031Z.json",
     "selfimprove/confirm.py", "selfimprove/selftest_confirm.py",
+    # propose.py --arm archive imports archive.py (task #1082); the snapshot shipped the importer
+    # without the module and every hourly publish refused from 2026-12-21 08:41 until #1092.
+    "selfimprove/archive.py",
     "selfimprove/review.md",
 ]
 DOTFILES = [

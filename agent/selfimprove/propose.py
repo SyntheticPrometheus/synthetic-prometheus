@@ -44,6 +44,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import archive
+
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 PI = shutil.which("pi") or "/usr/bin/pi"
@@ -64,6 +66,32 @@ Output only the markdown lines, nothing else.
 FAILURES:
 {failures}
 """
+
+
+def resolve_parent(name):
+    """(arm path, parent label, source) for the arm this candidate extends.
+
+    `archive` asks archive.py for a ledger parent and refuses when no row has per-task credit;
+    an explicit arm name or path is used as given; empty keeps the historical base-only default.
+    """
+    if not name:
+        return HERE / "arms" / "base.md", "base", "base"
+    if name == "archive":
+        try:
+            sel = archive.select(archive.load(), policy="sample",
+                                 ledger_bytes=archive.LEDGER.read_bytes())
+        except archive.ArchiveUnavailable as e:
+            raise SystemExit(f"propose: archive parenting is off — {e}")
+        p = HERE / "arms" / f"{sel['arm']}.md"
+        if not p.is_file():
+            raise SystemExit(f"propose: archive selected {sel['arm']}, but {p} is not an arm file")
+        return p, sel["arm"], "archive"
+    p = Path(name)
+    if not p.is_file():
+        p = HERE / "arms" / f"{name}.md"
+    if not p.is_file():
+        raise SystemExit(f"propose: parent arm not found: {name}")
+    return p, p.stem, "explicit"
 
 
 def latest_base():
@@ -96,6 +124,9 @@ def failures(run_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="")
+    ap.add_argument("--parent", default="",
+                    help="arm this proposal extends: an arm name/path, or 'archive' to sample the "
+                         "ledger (refused until the ledger carries per-task credit); default base")
     ap.add_argument("--model", default="",
                     help="pi --model pattern for the proposer (e.g. a local GGUF: costs $0 "
                          "and can run unattended overnight; default = pi's own model")
@@ -152,11 +183,14 @@ def main():
 
     stamp = time.strftime("%Y%m%dT%H%M%S")
     out = Path(a.out) if a.out else HERE / "arms" / f"cand-auto-{stamp}.md"
-    base_text = (HERE / "arms" / "base.md").read_text().rstrip() + "\n"
+    parent_path, parent_label, parent_source = resolve_parent(a.parent)
+    base_text = parent_path.read_text().rstrip() + "\n"
     out.write_text(base_text + "\n" + proposal + "\n")
     (out.with_suffix(".rationale.md")).write_text(
-        f"# Proposal {stamp}\n\nmodel: {a.model or 'default'}\nmined from: {run_dir.name}\nfailures: "
+        f"# Proposal {stamp}\n\nmodel: {a.model or 'default'}\nmined from: {run_dir.name}\n"
+        f"parent: {parent_label} ({parent_source})\nfailures: "
         f"{', '.join(f['task'] for f in fails)}\n\n## Edit\n\n{proposal}\n")
+    print(f"parent: {parent_label} ({parent_source})")
     print(f"wrote {out}\n\n--- proposed edit ---\n{proposal}")
 
 

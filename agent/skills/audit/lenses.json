@@ -11,6 +11,8 @@
  },
  "retire": [],
  "double": [
+  "availability",
+  "bookkeeping",
   "tester/boundaries",
   "tester/recovery",
   "tester/state"

@@ -10,95 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-123.md` — INC-101 to INC-123, 24 entries
-
-## INC-124 — `pi-tool new` scaffolded `#!/usr/bin/env usr`, and a dead `body.replace` hid it (2026-12-03, task #691)
-
-- **What happened**: `pi-tool new x` wrote `#!/usr/bin/env usr` in line 1, so every scaffolded tool
-  died with `bad interpreter`. Found from a text message, not by a check.
-- **Cause**: the shebang template is `#!/usr/bin/env {interp}`, but `interp` was built by
-  `"usr/bin/env python3".split("/", 1)[0].replace("usr/bin/env", "python3")` — `split("/",1)[0]` yields
-  `usr`, and the `replace` never matches, so it returned `usr`. A following
-  `body.replace(a, a)` (identical old/new text, a leftover edit) looked like a repair and did nothing,
-  so a reader saw code that appeared to fix the shebang.
-- **Guard, and it runs**: `tests/pi-tool.sh` scaffolds into a scratch `PI_AGENT_DIR`, asserts line 1 is
-  exactly `#!/usr/bin/env python3`, *executes* the result (`--help` exit 0), and runs
-  `pi-tool check demo-tool` on the scaffolded pin. Verified as a negative control against the old
-  binary: `FAIL: shebang is '#!/usr/bin/env usr'`, rc 1; on the fixed binary three `ok` lines.
-  `pi-preflight tools` runs the pin.
-- **Class rule**: a scaffold is tested by reading back what it wrote and running it — not by asserting a
-  string appears in a template. `interp` is now the bare `python3` the template's `env` expects.
-
-- **Same task, two guard defects found while committing it** (both in `bin/pi-claim`, both now pinned
-  by `tests/pi-claim.sh`, verified as a negative control against the pre-fix binary: 2 FAIL, rc 1):
-  1. `foreign_edits`' opaque-interpreter branch attributed *every* path-shaped token in a bash command
-     to the write, and its basename fallback then matched a program the command merely ran. A session
-     that timed `python3 -c pass` beside `bin/pi-tool new --help` was recorded as writing `bin/pi-tool`,
-     and the commit of the fix for #691 was refused over a path it never touched.
-     Fix: `_command_words` names each segment's program and those words (and their path suffixes) are
-     excluded from opaque attribution; a real `sed -i` is still refused.
-  2. `PI_CLAIM_ALLOW` (the documented per-path escape) emptied the path list handed to `overlap`, and
-     `overlap` reads an empty list as "the whole tree" — so allowing every staged path refused against
-     any live lease in the tree. The escape hatch was a wall. Fix: skip the lease comparison when the
-     allow-list covers everything staged.
-
-## INC-125 — a 900 s timeout was charged as a productive slot, so retries starved a daily row (2026-12-02, task #644)
-
-- **What happened**: 8 due sessions ran in the 24 h before 2026-11-30T17:30Z against a cap of 9. Four
-  of the eight were retries: `local-shift` died at the 900 s wall clock (rc=124, 900.3 s) and retried
-  11 min later, `incidents-audit` the same (900.4 s). `creative-daily`, due since 22:33Z the night
-  before, lost the last slot at 23:46Z and sat 18.9 h. The cap, not the selector, was the constraint.
-- **Cause**: `due_dispatches_today()` counted every `route: due` ledger row in the rolling 24 h,
-  success and timeout alike, so a row that produced nothing consumed the same admission as one that
-  closed work — and `due_tries()` escalated on *attempts*, including successful ones, so a 6 h row
-  running three times in a day read as three failures.
-- **Guard, and it runs**: `bin/pi-text` charges a slot only when `rc != 124` (`DUE_TIMEOUT_RC`), backs
-  a failed row off 1 h / 4 h / 12 h (`due_backoff_s`, applied in `due_work`) and escalates after three
-  consecutive *failures* counted over 7 days, because at a 12 h backoff a 24 h window can never see
-  three. `tests/pi-text.sh` pins all four behaviours (timeout not charged, backoff ladder, success
-  clears the streak, three failures across days still escalate) and the replayed accounting; the
-  acceptance number is a command, not a memory: `bin/pi-text due-replay --days 7`.
-- **Measured on the real journal** (2026-11-25..12-02): 42 due attempts, 7 timeouts; charged slots
-  42 -> 35 under the new rule; peak rolling 24 h 9 -> 8 against a budget of 9; hours with no free slot
-  26 -> 0; retries inside the 1 h backoff that will no longer run: 4; worst observed lateness 24.0 h.
-- **Class rule**: an admission slot is charged for throughput, a failure is charged to the row's own
-  retry budget. A retry policy without an escalation path is a livelock; an escalation counter that
-  counts successes is a false alarm.
-
-## INC-126 — "no local potential" was a verdict about a stale binary, and only the owner checked the binary (2026-12-02)
-
-- **What happened**: asked to research-to-ship `caveling-2-mini` for local use, the digest concluded
-  "revert — no local potential" from `llama-cli` printing `unknown model architecture: 'inkling2_loop'`.
-  The owner pushed back ("you are dismissing quantized versions because you don't have the necessary
-  tools to run them correctly"). Upstream llama.cpp `b12925` registers `inkling2`/`inkling2_loop` and
-  `GGML_TYPE_Q2_0`; the installed pacman package was build 12359 — **567 builds behind**. With b12925 the
-  family loads here and measures 0.13 t/s on the 7.2 GiB IQ1_S, as recorded in the digest's
-  `## Re-measured` section.
-- **Cause**: no step asked whether the instrument a capability verdict was made *with* was current. The
-  instrument's own package manager said "up to date", which answers a different question from "has
-  upstream moved", and the digest's falsifier (`a quant ≤ 4.5 GiB appears, or llama.cpp gains the arch`)
-  was prose nobody ran — a falsifier that would have fired the day it was written.
-- **Fix applied**: `bin/pi-instrument` compares a named instrument's local version against upstream's
-  latest release, and `pi-instrument verdict NAME --claim "…"` refuses a negative capability verdict
-  when the local instrument is behind (exit 1, both versions and the distance named, the verdict
-  journaled in `techwatch/verdicts.jsonl`). Registry `techwatch/instruments.json` (`llama.cpp`,
-  `llama-cpp-pacman`); live on 2026-12-02 it answered `fresh llama.cpp local 12925 upstream 12926
-  [live]` and `stale llama-cpp-pacman local 12359 upstream 12926 — behind by 567`, which is the incident
-  reproduced as a check.
-- **Guard, and it runs**: `tests/pi-instrument.sh` (8 assertions, offline, deterministic — every upstream
-  is a local `echo`): inside-grace is fresh; behind is rc 1 with the distance; `--all` skips
-  `watch: false`; a stale verdict is REFUSED, names both versions and journals `"refused": true`; a fresh
-  verdict is journaled; an unresolvable upstream, an unparseable local version and a cache older than
-  `--max-age` are rc 2, never fresh; `--offline` repeats byte for byte. Agenda row `instruments` (7d,
-  `exec: bin/pi-instrument check --all`) is the drift signal, so the box reports a stale instrument
-  before a verdict is built on it.
-- **Class rule**: a negative capability claim is a measurement of the subject *through* an instrument, so
-  the instrument is dated in the same breath as the claim. "Latest in the distro" is not "latest
-  upstream" for a fast-moving runtime, and a falsifier that names an upgrade is a check owed now, not a
-  date in the future.
-- **Lives in**: `bin/pi-instrument`, `tests/pi-instrument.sh`, `techwatch/instruments.json`, agenda row
-  `instruments`, `AGENTS.md` (the instrument bullet), `skills/local-models` § Keeping the verdict
-  current, `skills/research-to-ship` Step 2.
+- `incidents/INC-101-126.md` — INC-101 to INC-126, 27 entries
 
 ## INC-127 — a dead pergola daemon read as "3 health failures" for five hours (2026-12-05)
 
@@ -2483,3 +2395,72 @@ replaces); `sh tests/pi-agenda.sh` 122 ok / 0 FAIL, identical across two runs. V
 `task_waiting(#1033)` is `True` and the row is no longer in `open_agenda_tasks()`'s candidate list.
 
 **Lives in.** `bin/pi-agenda` (`WAITING_ON_RE`, `cmd_mark`), `tests/pi-agenda.sh`.
+
+## INC-223 — one ts was treated as one run, so two concurrent passes doubled the budget it demanded (2026-12-21, task #1088)
+
+**What happened.** `pi-preflight publish` and `review budget` both FAILed a publish job (j81348112,
+1828 s, rc 5): "the last full suite took 4590s — raise PREFLIGHT_TIMEOUT" and "this gate needs
+6885s". No 4590 s run existed. The ledger held one ts, `2026-12-21T03:12:52Z`, with 138 rows — two
+complete passes of the same 69 checks, started in the same second (the publish job's preflight and a
+concurrent session's), and `last_full_run_seconds` summed a ts into a "run".
+
+**Cause.** `ts` is a run's start second, and two runs can share one. The guard's input was a sum over
+a key that is not unique, so a collision inflated 2295 s into 4590 s and asked for a timeout 1.4x
+the truth. Raising the units to 6885 s would have hidden it.
+
+**Guard, and it runs.** `run_totals()` splits rows into passes: a changed ts starts a new pass, and a
+repeated check name inside one ts does too (a pass records each check once). `last_full_run_seconds`
+now returns the max pass. Measured after the fix on the same ledger: longest pass 3293 s, so the
+publish gate needs 4940 s and both checks pass at TimeoutStartSec=5400 s with no unit change. Pinned
+by `runs_guard` in `tests/pi-preflight.sh` (two passes in one second must not sum; a new ts must
+start a pass), green twice.
+
+**Lives in.** `bin/pi-preflight` (`run_totals`, `last_full_run_seconds`), `tests/pi-preflight.sh`.
+
+## INC-224 — a closure ran the gate it had just been told to distrust, so a slow ruler made the row unclosable (2026-12-21, task #1096)
+
+**What happened.** `pi-agenda done 1024` never returned an answer: three attempts, each spending the
+full 180 s `GATE_CLOSE_TIMEOUT` inside `gate:bin/pi-preflight` (measured that day: preflight still
+running at 400 s), before `--gate-wrong` was even read. The closure was correct input paid for at the
+ruler's price.
+
+**Cause.** `gate_block` ran `gate_passes()` first and only consulted `--gate-wrong` after the gate
+came back red or unmeasured. The order was pure waste: `--gate-wrong` already returned `None` (a
+closure) for every non-passing verdict, so the gate's verdict could never change the outcome — it
+could only spend the budget. A ruler the caller has just called wrong is the one run not worth
+making.
+
+**Guard, and it runs.** `gate_block` now answers `--gate-wrong` before executing the gate: an
+uncheckable fact is refused (exit 1) even when the gate is green, and a checkable one closes without
+the subprocess starting. Pinned by three cases in `tests/pi-agenda.sh` — a gate program that touches
+a marker file is never executed, the row closes, and a wish is refused on an already-green gate.
+`bin/pi-tool check pi-agenda`: 2 runs, identical, ok. Verified on a copy of the live db: the real
+gate (>400 s) closes `#1024` in 0 s.
+
+**Lives in.** `bin/pi-agenda` (`gate_block`), `tests/pi-agenda.sh`.
+
+## INC-225 — a program billed the account's key and kept no spend ledger, so $2.70 of real spend read as "unexplained" (2026-12-22, task #1101)
+
+**What happened.** `bin/pi-spend-audit --check` had failed since 2026-12-15 on $5.72 of provider
+spend no pi transcript explained. The largest interval (2026-12-14T23:53 -> 2026-12-15T21:30) held
+$2.6983 of residue against $0.3978 of logged calls. Cause: `~/Projects/agent-ctf/harness/providers.py`
+reads `~/.pi/agent/auth.json`'s OpenRouter key directly and runs its agents `--no-session`, so 16
+bench matches that night (logs/bench-{base,hint}-*.jsonl, 2947 model calls at a measured
+$0.000852-$0.00097 each) wrote nothing to any pi transcript or ledger. 2947 x ~$0.0009 = ~$2.5,
+matching the residue; `--sources` could only name 5 delegate calls ($0.28) of it.
+
+**Cause.** The key was a shared resource with a single accounting channel (`burn/calls.jsonl`) that
+a consumer outside pi had no reason to know about. Nothing in the audit could see a caller that
+neither logs a transcript nor writes a row.
+
+**Guard, and it runs.** `providers.log_call` appends one row per billed call (cost, generation id,
+tokens, source `Projects/agent-ctf harness (bench)`) to `burn/calls.jsonl` with a single O_APPEND
+`os.write`, and an unwritable ledger warns on stderr instead of killing a match.
+`validation/test_provider_ledger.py` pins it offline and free (stubbed `urlopen`, temp ledger): two
+calls -> two rows with the provider's cost/generation, a missing `usage.cost` still writes a row,
+and an unwritable path warns without raising. Verified live the same day: two real calls landed as
+`gen-1797917050-fAGAmEUEmRpQbFxwH44m` ($0.000969) and `gen-1797917050-5Gpa9NUissXkSITBvfrI`
+($0.00078), so `pi-spend-audit --sources` can name the consumer from now on.
+
+**Lives in.** `Projects/agent-ctf/harness/providers.py`, `Projects/agent-ctf/validation/test_provider_ledger.py`,
+`Projects/agent-ctf/README.md`.

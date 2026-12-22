@@ -39,7 +39,7 @@ intermediate variants is what buys the later gain. The number that would flip it
 - `bin/pi-research` — change — evidence `arXiv-2505.22954v3` — the gate could require the digest's frame line to name a `selfimprove/` arm, so research cannot end without a lineage handle.
 
 ## Loops
-- loop: archive-parenting — metric: count of ledger rows whose `parent` is a non-base, non-best arm (0 today) — falsifier: two-step chains stay at 0 over two months of accepts, meaning hill-climbing already covers the reachable space here — guard: `sh tests/selfimprove-archive.sh` — probe: none, a lineage count is a report, not a pass/fail claim — cadence: none until the reader exists (task filed below).
+- loop: archive-parenting — metric: count of ledger rows whose `parent` is a non-base, non-best arm (0 today) — falsifier: two-step chains stay at 0 over two months of accepts, meaning hill-climbing already covers the reachable space here — guard: `sh tests/selfimprove-archive.sh` — probe: none, a lineage count is a report, not a pass/fail claim — cadence: research-to-ship row (7d), counting non-base parents in `selfimprove/ledger.jsonl`.
 - loop: archive coverage — metric: distinct `arm` values in `selfimprove/ledger.jsonl` vs distinct `parent` values (today: many arms, all parents null or base) — falsifier: parents stay base-only after the change lands — guard: `python3 -c` count in the same test — probe: none — a lineage count is a report — cadence: research-to-ship row (7d).
 
 ## Debate
@@ -62,6 +62,9 @@ intermediate variants is what buys the later gain. The number that would flip it
 ## Implementation
 - path: `research/rr/darwin-godel-machine-and-open-ended-self-improving-agents.md` — check:
   `bin/pi-research check` — status: done
-- path: `selfimprove/propose.py` (archive-parent selection) — check: `sh tests/selfimprove-archive.sh`
-  — status: task #filed (research-to-ship row, 2026-12-22), because the reader needs partial-credit
-  scoring to be worth running and that is a suite change, not a one-file edit.
+- path: `selfimprove/archive.py` (reader + parent selection) and `selfimprove/run.py` (records
+  per-task `credit`) — check: `sh tests/selfimprove-archive.sh` — status: shipped (task #1082,
+  2026-12-21). The reader refuses (exit 2) until a ledger row carries per-task credit, so the base
+  default is superseded only by measurement, not by the digest's preference.
+- path: `selfimprove/propose.py --parent archive` (the proposal extends the sampled arm, not
+  base) — check: `sh tests/selfimprove-archive.sh` — status: shipped (task #1082).

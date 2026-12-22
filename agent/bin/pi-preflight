@@ -266,6 +266,49 @@ def snapshot_inputs():
     return True, f"{len(allow)} allowlisted path(s) all present"
 
 
+def snapshot_imports():
+    """A published module whose sibling import is not in the snapshot is broken on the first run.
+
+    2026-12-21 (task #1092): `selfimprove/propose.py` began importing `archive.py` (task #1082) and
+    `archive.py` was never added to the allowlist, so every hourly `pi-publish --push` refused with
+    `BLOCK: ... imports archive.py` for half a day. `bin/pi-publish`'s own scan catches it, which
+    is why no broken snapshot shipped — but only the timer saw it, and a block the gate keeps
+    producing reads like a busy gate. This is the same rule at session end, where the fix is.
+    """
+    allow = allowlist()
+    exclude = set()
+    tree = ast.parse((AGENT / "bin" / "pi-publish").read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "EXCLUDE_REL":
+            exclude = ast.literal_eval(node.value)
+
+    def shipped(rel):
+        return any(rel == a or rel.startswith(a + "/") for a in allow) and \
+            not any(rel == e or rel.startswith(e + "/") for e in exclude)
+
+    bad = []
+    for rel in allow:
+        src = AGENT / rel
+        files = [src] if src.is_file() else (sorted(p for p in src.rglob("*.py")
+                                                  if "__pycache__" not in p.parts)
+                                             if src.is_dir() else [])
+        for f in files:
+            if f.suffix != ".py" or not shipped(str(f.relative_to(AGENT))):
+                continue
+            body = f.read_text(errors="replace")
+            for m in re.finditer(r"^\s*(?:from|import)\s+([A-Za-z_]\w*)", body, re.M):
+                sib = f.parent / f"{m.group(1)}.py"
+                if not sib.exists():
+                    continue
+                want = str(sib.relative_to(AGENT))
+                if not shipped(want):
+                    bad.append(f"{f.relative_to(AGENT)} imports {m.group(1)}.py, which ALLOW omits")
+    if bad:
+        return False, (f"{len(bad)} published module(s) import a sibling the snapshot drops "
+                       f"({'; '.join(bad[:2])}) — add it to bin/pi-publish's ALLOW")
+    return True, "every published python module's sibling import ships with it"
+
+
 def snapshot_modes():
     """A published executable that cannot be executed was not published.
 
@@ -2836,6 +2879,7 @@ CHECKS = [
     ("updates", updates),
     ("agenda rows", agenda_rows),
     ("snapshot inputs", snapshot_inputs),
+    ("snapshot imports", snapshot_imports),
     ("snapshot modes", snapshot_modes),
     ("publish", publish),
     ("publish cadence", publish_cadence),

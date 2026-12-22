@@ -892,7 +892,11 @@ def cmd_run(args) -> int:
     # count (pi-spend-audit --sources names the killed set). The price still lives in the
     # ledger row below, so the pair is the visibility record, not a second charge (`mirror`).
     run_id = f"delegate-{os.getpid()}-{int(t0)}"
-    _ocall(DELEGATE_SOURCE, model or effective or "?", None, run_id,
+    # The open row has no provider generation id yet (the child has not called the model), so its
+    # `generation` is null and `run` is the only identifier; the close row carries the real ones
+    # (task #1097). Writing the run id as `generation` made a local label look like a provider id,
+    # so no residue row could be priced by /api/v1/generation.
+    _ocall(DELEGATE_SOURCE, model or effective or "?", None, None,
            run=run_id, phase="open", agent=args.agent, pid=os.getpid())
     sandbox_auth_left = 0
     try:
@@ -923,6 +927,10 @@ def cmd_run(args) -> int:
     text, usage, model_seen, stop_reason = [], {"input": 0, "output": 0, "cacheRead": 0,
                                                "cacheWrite": 0, "cost": 0.0, "contextTokens": 0,
                                                "turns": 0}, None, None
+    # Provider generation ids, in turn order: `responseId` on the authoritative message_end.
+    # One dispatch can be several billable requests (a tool-using agent), so the ledger row keeps
+    # all of them and `generation` is the last.
+    gens = []
     for line in out.splitlines():
         try:
             ev = json.loads(line)
@@ -945,6 +953,9 @@ def cmd_run(args) -> int:
                 usage["turns"] += 1
                 model_seen = msg.get("model") or model_seen
                 stop_reason = msg.get("stopReason") or stop_reason
+                gid = msg.get("responseId")
+                if isinstance(gid, str) and gid and gid not in gens:
+                    gens.append(gid)
     final = "\n".join(t for t in text if t).strip()
     status = "completed" if rc == 0 and stop_reason != "error" else "failed"
     checkpoints = checkpoint_count(plan_path) - checkpoints_before if plan_path else 0
@@ -969,7 +980,8 @@ def cmd_run(args) -> int:
            "cwd": str(cwd), "bucket": classify(args.task), "sandbox": bool(args.sandbox),
            "sandbox_probe": sandbox_probe, "sandbox_auth_bytes": row_auth,
            "task": " ".join(args.task.split()), "task_sha": task_sha(args.task),
-           "run_id": run_id,
+           "run_id": run_id, "generation": gens[-1] if gens else None,
+           "generations": gens,
            "plan": str(plan_path) if plan_path else None, "checkpoints": checkpoints,
            **{k: usage[k] for k in ("input", "output", "cacheRead", "cacheWrite", "contextTokens", "turns", "cost")},
            "wall_ms": wall_ms}
@@ -978,8 +990,9 @@ def cmd_run(args) -> int:
     _ocall(DELEGATE_SOURCE, row["model"], {"cost": usage["cost"],
                                           "prompt_tokens": usage["input"],
                                           "completion_tokens": usage["output"]},
-           run_id, run=run_id, phase="close", agent=args.agent, status=status,
-           wall_ms=wall_ms, mirror="delegation/ledger.jsonl")
+           gens[-1] if gens else None, run=run_id, phase="close", agent=args.agent,
+           status=status, generations=gens, wall_ms=wall_ms,
+           mirror="delegation/ledger.jsonl")
     if args.json:
         print(json.dumps({"row": row, "output": final}, indent=1))
     else:

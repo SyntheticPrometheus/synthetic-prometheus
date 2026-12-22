@@ -541,6 +541,17 @@ def sandbox_selftest():
     return 1 if bad else 0
 
 
+def task_credit(results):
+    """Per-task [passes, reps]: passed/n cannot tell a near-miss from an unrelated failure, and
+    archive.py may only parent on the archive once this exists (task #1082)."""
+    credit = {}
+    for r in results:
+        slot = credit.setdefault(r["id"], [0, 0])
+        slot[0] += int(bool(r["pass"]))
+        slot[1] += 1
+    return credit
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", default="")
@@ -634,6 +645,7 @@ def main():
     ident_all = [f"{p}/{m}" for p, m, _ in sorted(seen)]
     over_budget = [r["id"] for r in results if r.get("budget_exceeded")]
     over_cost = [r["id"] for r in results if r.get("cost_over_limit")]
+    credit = task_credit(results)
     record = {
         "stamp": stamp,
         "policy_sha": sha(HERE / "policy.json") if (HERE / "policy.json").exists() else None,
@@ -658,6 +670,7 @@ def main():
         "n": len(results),
         "passed": passed,
         "pass_rate": round(passed / len(results), 4) if results else 0.0,
+        "credit": credit,
         "wall_s": round(sum(r["wall_s"] for r in results), 1),
         "tokens_in": sum((r.get("usage") or {}).get("input", 0) for r in results),
         "tokens_out": sum((r.get("usage") or {}).get("output", 0) for r in results),
@@ -676,7 +689,7 @@ def main():
                              ("stamp", "tag", "model", "model_provider", "model_resolved",
                               "model_response", "arm", "arm_sha", "parent", "harness_rev",
                               "suite_sha", "policy_sha", "reps", "n", "passed", "pass_rate",
-                              "wall_s", "tokens_in", "tokens_out", "cost_usd",
+                              "credit", "wall_s", "tokens_in", "tokens_out", "cost_usd",
                               "budget_exceeded", "cost_over_limit")}) + "\n")
     print(f"\n{arm_name}: {passed}/{len(results)} pass, {record['wall_s']}s, "
           f"tokens {record['tokens_in']}→{record['tokens_out']}, ${record['cost_usd']:.4f} → {outdir}")
