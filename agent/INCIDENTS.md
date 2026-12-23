@@ -10,66 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-127.md` — INC-101 to INC-127, 29 entries
-
-## INC-128 — `--implemented` was a claim with no referent, so a ship could vanish from the metric (2026-12-02, task #682)
-
-- **What happened**: the 2026-12-01 creativity row selected `v6` (premium +0.031) and logged
-  `implemented: false`; the only pointer to the residual was prose in a report, and it took a hand-filed
-  task (#682, this one) to keep it. The 2026-12-02 row then logged `implemented: true` with no task id,
-  commit or path in the record — `nondefault` counted a ship nobody could re-check, and the 12-01
-  selection left no checkable trace either. `--implemented` was `action="store_true"`: the one flag
-  that says "this was shipped" accepted the word alone.
-- **Cause**: the same shape as #504 and INC-121 — a claim and its referent were allowed to disagree,
-  and a boolean recorded *that* something was implemented without recording *what* a reader could open
-  to check it. The scorer averaged the boolean, so an unverifiable claim read as a result.
-- **Fix applied**: `bin/pi-mind log creativity --implemented` now refuses without `--selected` (which
-  variant shipped) and `--implemented-ref`, and the ref must resolve here: an agenda task id (`#682`),
-  a commit in this tree (`git cat-file -e <sha>^{commit}`), or an existing path (the trial/report).
-  Rows written with `--json` bypass the CLI, so the scorer marks `unbacked` and leaves them out of
-  `nondefault` when they postdate the gate (`IMPL_EVIDENCE_SINCE`, 2026-12-02 21:13 EST); rows logged
-  before it keep counting as legacy, and the note names the count so the history is visible rather
-  than silently zeroed.
-- **Guard, and it runs**: `tests/pi-mind.sh` §8 pins six behaviours — no ref refused, no journal on
-  refusal, no `--selected` refused, an unresolvable ref refused, a real task id and a real commit each
-  log a backed ship (`nondefault` True), and a `--json` row with `implemented: true` and no ref is
-  `unbacked` and excluded, with the score note naming it. `pi-tool check pi-mind` runs the pin twice
-  and diffs: `ok`.
-- **Measured on the real journal** after the change: 10 creativity rows, `nondefault` 0.80 unchanged
-  (the 8 legacy rows keep counting), and 8 rows named as having no checkable link in the record — the
-  12-02 claim among them, which is the incident reproduced as a note.
-- **Class rule**: a boolean that asserts work was done must carry a referent the scorer can resolve at
-  read time; "implemented" without a task, commit or path is a word, and a metric that averages words
-  reports intention as outcome.
-- **Lives in**: `bin/pi-mind` (`resolve_ref`, `cmd_log`, `metrics_creativity`, `print_table`,
-  `write_report`), `tests/pi-mind.sh` §8, `skills/creativity` §8.
-
-## INC-129 — a scoring function's tie-break let taxonomy order decide the mapping (2026-12-03, task #686)
-
-- **What happened**: `bin/pi-jobs discover` put remotive:2091045 "Information Technology :: Tier III
-  Service Desk Engineer" in `code-fix`. `support-triage` matched one keyword ("service desk") and
-  `code-fix` matched one ("engineer"), so the two categories scored equal and `map_evidence`'s
-  `if (sc>bs)` kept the first maximum — the earlier category in `jobs.json` won by position, not by
-  evidence.
-- **Cause**: the score counted *matched keywords*, so a long specific phrase and a short generic
-  word were worth exactly the same; and the only tie-break was list order, which is invisible to a
-  reader of the brief. The mapping had no test at all (`tests/pi-jobs.sh` did not exist), so nothing
-  could have caught it.
-- **Fix applied**: the score is the total length of the matched keywords — "service desk" (12) beats
-  "engineer" (8) — and an exact tie still keeps the earlier category, now stated as the deliberate
-  tie-break. `pi-jobs map` was added so the mapping can be pinned from a fixture rather than from
-  whatever the network serves.
-- **Guard, and it runs**: `tests/pi-jobs.sh` pins six behaviours (length beats count, order breaks a
-  true tie, <4-char keywords ignored, tabs in the text rejoin into one row, the real taxonomy maps
-  the Service Desk listing to `support-triage`, no keyword is `UNMAPPED`), `pi-tool check pi-jobs`
-  runs it twice and diffs (`ok`), `pi-tool pins` keeps it out of the unpinned set (33/33), and
-  `pi-preflight`'s `tools` check blocks a new unpinned tool.
-- **Measured after the change**: `bin/pi-jobs discover | grep "Service Desk"` prints
-  `support-triage` for remotive:2091045; `sh tests/pi-jobs.sh` is 11/11 ok.
-- **Class rule**: a score that can tie must say what breaks the tie, and positional order is only
-  acceptable when it is written down and pinned — otherwise the data file's order is silently part
-  of the algorithm.
-- **Lives in**: `bin/pi-jobs` (`map_evidence`, `map`), `tests/pi-jobs.sh`, `tests/pins-baseline.json`.
+- `incidents/INC-101-129.md` — INC-101 to INC-129, 31 entries
 
 ## INC-130 — an agreement gate was read as a correctness check (2026-12-02, task #720)
 
@@ -2482,3 +2423,86 @@ against an estimate of 17,385), a `kill -9` mid-request left a lone `send` row t
 
 **Lives in.** `extensions/spend-requests.ts`, `bin/pi-spend-requests`, `bin/pi-spend-audit`,
 `tests/pi-spend-requests.sh`, agenda row `request-ledger`.
+
+## INC-229 — a silent billing had no closure path, so the guard I built to protect #1117 failed forever (2026-12-23, task #1125)
+
+**What happened.** Ten minutes after INC-228 shipped, the hourly `request-ledger` row exited 1 with
+`SILENT: 2 request(s) billed with no settle record, ~34784 prompt tokens unaccounted` (measured
+03:20Z). The two ids were `e2216f62…` and `c6a50f2e…` at 01:21Z — written by #1117's *own*
+verification, which ran `pi -p --no-session` against the live ledger and `kill -9`'d it on purpose.
+The rows were real residue (a 17,392-token prompt left the host twice, the provider billed both) but
+the checker had no verb that could say "this money had a named cause", so the only exits were
+deleting the evidence or editing the flag that names it. Task #1125 was filed to work a guard that
+was behaving correctly and could never go green.
+
+**Cause.** Classification had states for how a request *ended* (settled, silent, no-response,
+abandoned, no-send) and none for how a *known residue is closed*. A residue report that only ever
+grows and never retires is an alarm, not a ledger: the design bet on "every silent row is an unknown
+criminal", which is false the moment a deliberate negative control bills a real request.
+
+**Guard, and it runs.** `bin/pi-spend-requests --resolve ID --cause TEXT [--cost N]` appends a
+`resolve` row — append-only, the send/response/settle rows are never rewritten — and the classifier
+carries the state `resolved` with its cause and estimated cost, which `--check` does not count as
+silent, while the summary line keeps it visible (`2 resolved ($0.007200 accounted)`) so accounting
+never becomes hiding. A blank `--cause` is exit 4 (a row accounted for by nothing is the silence this
+tool exists to name), an already-resolved id or an unknown id is exit 3, and the SILENT report now
+prints the remedy plus each silent id, so the next session finds the closure path in the output
+instead of rediscovering it. `bin/pi-spend-audit` skips `resolved` rows (they carry their own cause;
+counting them again would double-count the money as unexplained). `tests/pi-spend-requests.sh` pins
+all of it: resolve stops `--check`, state/cause/cost read back, the earlier rows are byte-identical
+after the append, and the three refusals. Measured after the change: `--check --stale 30` rc=0,
+`123 requests: 121 settled ($0.077945) … 2 resolved ($0.007200 accounted)`.
+
+**Lives in.** `bin/pi-spend-requests`, `bin/pi-spend-audit`, `tests/pi-spend-requests.sh`,
+`burn/requests.jsonl` (two resolve rows), agenda row `request-ledger`.
+
+## INC-230 — two `pi-jobs add` runs truncated the taxonomy to 0 bytes and both exited 0 (2026-12-22, job-discovery pass)
+
+**What happened.** Two `pi-jobs add` calls ran in one turn against the live
+`self-funding/jobs.json`. The first printed `mv: cannot stat …jobs.json.new`, the second printed
+`added category account-retention — categories` (an empty count), and the file was 0 bytes:
+the 12-category taxonomy — the rotation state, every category's queries, fit and source line —
+existed only in git. Restored with `git checkout -- self-funding/jobs.json` (HEAD had all 12).
+
+**Cause.** Every writer did `jq FILTER "$J" > "$J.new" && mv "$J.new" "$J"` with no lock, so two
+writers raced on one `.new` path (one `mv` won, the other found nothing). Worse, the `&&` guard
+cannot see the real failure: **jq exits 0 on empty input and prints nothing**, so a filter that
+emitted nothing renamed a 0-byte document over the state and the script reported success. A state
+file whose only copy is the working tree had no other backstop.
+
+**Guard, and it runs.** All three writers (`next` rotation, `add`, the `discover` last_run stamp)
+now pipe into `commit_json` under `take_lock` (`flock` on `$J.lock`), and `commit_json` refuses to
+replace `$J` with any document whose `.categories` is empty (exit 1, `refusing to replace …`).
+`tests/pi-jobs.sh` pins it: two concurrent adds both land (6 categories, both print success) and a
+zero-byte taxonomy is refused, not written back. Measured on the pre-fix binary: the same two
+concurrent adds lost one category and errored; with the fix both land and the pins pass twice with
+identical output.
+
+**Lives in.** `bin/pi-jobs` (`commit_json`, `take_lock`), `tests/pi-jobs.sh` (pins 7-8),
+agenda row `job-discovery`.
+
+## INC-231 — `--daily` priced a day from transcripts only, so a bench burst read as residue (2026-12-23, task #1129)
+
+**What happened.** `pi-spend-audit --daily` reported $1.9688 residue for 2026-12-22, and that
+sum was exactly the agent-ctf bench burst recorded in `burn/calls.jsonl` (391 calls,
+03:51-04:19 EST). `pi-spend-hours`, which counts `offcalls()`, reconciled the same day to
+-0.0188. Two reports over one ledger, one of them blind by construction.
+
+**Cause.** `daily_report` built its per-day `logged` total from `logged_charges()` (transcripts
+and compaction only) and never called `offcalls()`, while `table()` in `pi-spend-hours` computes
+`logged + off`. Every off-transcript caller — bench rows in `calls.jsonl`, `pi-delegate run`
+ledger rows, selfimprove arm rows, silent requests — was invisible per day and therefore charged
+to residue. The `--sources` path had the fix (task #1102/#1103); the per-day path did not, because
+the two paths derived "logged" separately.
+
+**Guard, and it runs.** `daily_report` now adds every priced `offcalls()` row to the day's
+`logged`, counts a `cost: null` row as `unpriced_calls` instead of dropping it, and
+`bin/pi-spend-audit --selftest` pins the arithmetic on a fixture (12-01: 1.1 provider vs
+0.4 transcript + 0.5 call; 12-02: 0.6 provider vs 0.6 call + 1 unpriced; 12-03 partial). The
+same fixture is pinned in `tests/pi-spend-audit.sh`, whose `--daily` case asserts
+`logged == [0.9, 0.6, 0.0]` and `residue == [0.2, 0.0, 0.2]`; `pi-tool check --fast` re-ran it
+twice: `ok`. Measured after the fix on the live tree: 12-22 provider 2.568644, logged 2.568644,
+residue -0.000000.
+
+**Lives in.** `bin/pi-spend-audit` (`daily_report`, `selftest`), `tests/pi-spend-audit.sh`,
+`burn/calls.jsonl`.

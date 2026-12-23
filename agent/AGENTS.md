@@ -78,7 +78,12 @@ at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs ou
   dropped connection still has a row while its price does not: `bin/pi-spend-requests` names every
   settled/silent/no-response/abandoned/no-send request, `--check` exits 1 on one silent past `--stale`
   minutes, the hourly `request-ledger` row runs it, and `bin/pi-spend-audit --sources` counts those
-  rows as an unpriced named cause instead of unexplained residue (task #1117).
+  rows as an unpriced named cause instead of unexplained residue (task #1117). A silent row is
+  *closed* by accounting, never by deleting it: `bin/pi-spend-requests --resolve ID --cause TEXT
+  --cost N` appends the cause and the estimated bill, so the money stays in the ledger and the row
+  stops failing. And a deliberate negative control that must bill a real provider request runs
+  against a fixture (`--file`) or with `PI_SPEND_REQUESTS=0`, never the live ledger — #1117's own
+  `kill -9` test left two silent rows that failed the hourly row an hour later (INC-229, task #1125).
 
 ## Engineering defaults
 
