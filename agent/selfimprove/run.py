@@ -83,7 +83,9 @@ def parse_json_stream(out):
     """Extract the last assistant text, summed usage, and the resolved model identity from
     `pi --mode json` records. The identity is what the provider actually answered with — a
     drifting default model must not be credited to the arm (2026-11-17 review, finding 3)."""
-    text, usage = [], {"input": 0, "output": 0, "cost": 0.0, "turns": 0}
+    # `priced` counts the messages that carried a cost object: a provider that reports no price
+    # leaves cost unknown (None), never a $0 that a gate could read as free (task #1136).
+    text, usage = [], {"input": 0, "output": 0, "cost": 0.0, "priced": 0, "turns": 0}
     ident = {}
     for line in out.splitlines():
         try:
@@ -101,12 +103,16 @@ def parse_json_stream(out):
         u = msg.get("usage") or {}
         usage["input"] += u.get("input") or 0
         usage["output"] += u.get("output") or 0
-        usage["cost"] += ((u.get("cost") or {}).get("total") or 0)
+        if isinstance(u.get("cost"), dict) and u["cost"].get("total") is not None:
+            usage["cost"] += u["cost"]["total"]
+            usage["priced"] += 1
         usage["turns"] += 1
         if not ident and msg.get("provider"):
             ident = {"model_provider": msg.get("provider"),
                      "model_resolved": msg.get("model"),
                      "model_response": msg.get("responseModel")}
+    if not usage["priced"]:
+        usage["cost"] = None          # unpriced: unknown stays unknown
     return "\n".join(t for t in text if t).strip(), usage, ident
 
 
@@ -244,6 +250,22 @@ def run_bounded(cmd, cwd=None, env=None, timeout=None):
         _kill_group(p)
         out, err = p.communicate()
         return out or "", f"{err or ''}\n[killed: wall bound {timeout}s]", 124, True
+
+
+def suite_cost(results):
+    """The run's total cost, or None when any task in it was never priced.
+
+    A suite total that silently omits an unpriced task is a $0 claim about a run nobody priced, and
+    modelgate.py compares two of these totals (task #1136).
+    """
+    costs = [(r.get("usage") or {}).get("cost") for r in results]
+    if any(c is None for c in costs):
+        return None
+    return round(sum(costs), 6)
+
+
+def fmt_cost(c):
+    return "cost unknown" if c is None else f"${c:.4f}"
 
 
 def budget_labels(timed_out, verifier_timed_out, cost, cost_limit):
@@ -461,7 +483,8 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
         shutil.rmtree(oracle_dir, ignore_errors=True)
     if sandbox_conf:
         shutil.rmtree(sandbox_conf, ignore_errors=True)
-    cost = float((tusage or {}).get("cost") or 0.0)
+    raw_cost = (tusage or {}).get("cost")
+    cost = None if raw_cost is None else float(raw_cost)
     if writer_state.get("timed_out"):
         vto = True                 # a hung shipper invalidates the judged state, not the arm
     labels = budget_labels(timed_out, vto, cost, cost_limit)
@@ -481,7 +504,7 @@ def run_task(task, workdir, arm_text, timeout, subagent=False, usage_mode=False,
         "sandbox": bool(sandbox),
         "timed_out": timed_out,
         "verify_timed_out": vto,
-        "cost_usd": round(cost, 6),
+        "cost_usd": None if cost is None else round(cost, 6),
         "cost_over_limit": "cost" in labels,
         "budget": labels,
         # a run that hit wall/verifier/memory did not finish; a cost overrun happened after the
@@ -674,7 +697,7 @@ def main():
         "wall_s": round(sum(r["wall_s"] for r in results), 1),
         "tokens_in": sum((r.get("usage") or {}).get("input", 0) for r in results),
         "tokens_out": sum((r.get("usage") or {}).get("output", 0) for r in results),
-        "cost_usd": round(sum((r.get("usage") or {}).get("cost", 0.0) for r in results), 6),
+        "cost_usd": suite_cost(results),
         "budget_exceeded": over_budget,
         "cost_over_limit": over_cost,        # post-run label; never a reason to fail a task
         "budget_limits": {"wall_per_task_s": a.timeout, "verifier_s": verify_timeout,
@@ -692,7 +715,8 @@ def main():
                               "credit", "wall_s", "tokens_in", "tokens_out", "cost_usd",
                               "budget_exceeded", "cost_over_limit")}) + "\n")
     print(f"\n{arm_name}: {passed}/{len(results)} pass, {record['wall_s']}s, "
-          f"tokens {record['tokens_in']}→{record['tokens_out']}, ${record['cost_usd']:.4f} → {outdir}")
+          f"tokens {record['tokens_in']}→{record['tokens_out']}, {fmt_cost(record['cost_usd'])} "
+          f"→ {outdir}")
     # For a wrapper: prose is for a reader, this line is for a script. On 2026-12-11 a wrapper
     # grepped the prose line above and handed a progress line to gate.py as --dev-base.
     print(f"OUTDIR {outdir}", flush=True)

@@ -339,6 +339,20 @@ scored as `n=0`, which would have reported a lens as free). `dispatch()` passes
 `<role>.plan.md`; admission refusals (rc 3) also cost 4 folds and are queued with
 `PI_ADMIT_DELEGATE_WAIT` on a rerun.
 
+**Completion (2026-12-23, task #1022): the missing pairs are run, every lens is at n=6.** Seven
+case/lens dispatches filled the panel out (`delegate-judge` x `recovery` + `boundaries`,
+`cadence-off`/`oracle`, `agenda-gate`/`state`, `mentor-busy`/`state`, `text-refusal`/`recovery`,
+`modelgate-base`/`recovery`; 120 s / 12 calls, all rc 0), 21 findings judged by root identity, all
+real, artefact `delegation/panel-yield-2026-12-23.json`. The `n` column above counted folds whose
+report parsed, so it understated three lenses; corrected counts over the six cases are solo 6,
+`boundaries` 4, `oracle` 4, `state` 5, `recovery` 5, and combined with 1e.1 (2/2/1/1) each lens sits
+at **n=6 exactly**. New roots the panel alone found, by lens: `boundaries` `backlog-no-ts`,
+`posteriors-last-wins`; `oracle` `off-skip-mark`; `state` `bug-dedupe-ref`, `suite-pins-busy`;
+`recovery` `verdict-collapse`, `reconcile-collapse`, `torn-row-skip`, `null-cost-accept`,
+`base-tag-unchecked`, `bug-guard-open`. The falsifier is unchanged: no lens is cut. The one
+high finding re-run by the parent (`null-cost-accept`: a null `cost_usd` reads as $0, so modelgate
+ACCEPTs a candidate with unknown cost) is a live defect in this repo, filed as its own task.
+
 ## 1f. A worker that needs a model key runs behind a credential gateway (task #393)
 
 `pi-sandbox` isolates arbitrary code, but a Pi worker is not arbitrary code: it needs the model
@@ -568,6 +582,7 @@ task while the count is non-zero.
   limit stands). Falsifier for this entry: the next retro shows `verifier-spec` with at least one
   quoted criterion among post-gate verifier passes, and `bulker/other`'s fail column equal to its
   verdict count rather than its row count.
+- **v4.8 (2026-12-23, task #1022)** — panel completed to n=6 per lens (7 dispatches, 21 findings, all real, `delegation/panel-yield-2026-12-23.json`); §1e.2's corrected n column and the new roots are recorded there. The falsifier still does not fire. One finding re-run by the parent (`null-cost-accept`) is filed as a live bug.
 - **v4.7 (2026-12-17, task #733)** — the §1e.1 falsifier run on the next 6 fix commits (§1e.2):
   no lens reached 0 unique roots or 2 false positives over its cases, so nothing is cut, and the
   v4.6 cut of `boundaries`/`recovery` does not survive fresh cases (each found a root no other role

@@ -59,7 +59,10 @@ def check():
     # The gate is the thing that decides whether the harness may change, so its own rules are a
     # pinned test, not a promise (external review 2026-11-17: an unequal-reps pair read as +3).
     # ... and so is the runner's resource contract (policy loaded, group killed, cost labelled).
-    for name, line in (("gate", "selftest_gate.py"), ("runner", "selftest_run.py"),
+    # modelgate decides the default model the whole machine runs on, so its rule is pinned here
+    # too: on 2026-12-23 it shipped a null cost reading as $0 and ran unguarded (#1136, INC-233).
+    for name, line in (("modelgate", "selftest_modelgate.py"),
+                       ("gate", "selftest_gate.py"), ("runner", "selftest_run.py"),
                        ("confirm", "selftest_confirm.py"),
                        ("contract", "selftest_contract.py"),
                        ("judge_calib", "judge_calib.py --selftest")):

@@ -10,47 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-129.md` — INC-101 to INC-129, 31 entries
-
-## INC-130 — an agreement gate was read as a correctness check (2026-12-02, task #720)
-
-- **What happened**: the only smoke test of the local rail — `pi-delegate local --agent bulker
-  --task 'Is 2+2 four? Answer yes or no.'` — answered **"no"** and still logged
-  `answered=1/1 gate=shuffle-2`, with the ledger row `status: completed`, `cost: 0`,
-  `escalated: 0`. A wrong factual answer occupied the residue-free path, which is the one path
-  where nobody reads it again.
-- **Cause**: two things were conflated in one word. `--shuffle-votes` re-asks with the options in a
-  different order; it measures *position stability* (83% accurate at 75% coverage on 40 labelled
-  items), and cross-model agreement measures that two families share a belief — neither is an
-  outside verdict on correctness. `cmd_local` then set `status = "completed" if not unresolved`,
-  where `unresolved` only meant "no answer came back", so every gate that produced a token was
-  reported as success. With one model family and no checker, nothing in the pipeline could ever
-  disagree with a confidently wrong answer.
-- **Fix applied**: the gate is now recorded, not implied — `bin/local-batch` writes `gate`
-  (`check|check-failed|check-error|second|shuffle|none`) and `verified` (true only for `check`), and
-  gained `--check PATH` (JSON `{id,text,answer}` on stdin, exit 0 = correct, non-zero = escalate, an
-  unrunnable checker = `check-error` and escalate). `pi-delegate local` computes `status` from those
-  fields: `completed` only when every answered item is verified, `unverified` otherwise, and the
-  stderr line counts `verified=V/N` beside `answered`. The answer is still delivered at $0 — what
-  changed is the claim, and factual answers now reach the cloud rail.
-- **Guard, and it runs**: `tests/local-batch.sh` drives a stub origin (no model, 0.8 s) through five
-  behaviours: a wrong answer surviving shuffle is `gate=shuffle verified=false`; a rejecting checker
-  escalates it and writes the escalation file; a passing checker is `gate=check verified=true`; a
-  checker that cannot run is `check-error` and escalated; the checker receives the answer it judges.
-  `tests/pi-delegate.sh` pins the ledger side — `status: unverified`, `gate: shuffle`, `verified: 0`,
-  `verified=0/1` on stderr and the "not correctness" warning, and `completed` only with a checker.
-  `pi-tool check local-batch` runs the suite twice and diffs (`ok`); `pi-tool pins --update` moved
-  `local-batch` from unpinned to pinned (33 → 32 unpinned).
-- **Measured on the real router after the change**: the same command, same model
-  (qwen2.5-1.5b-instruct-q4_k_m) — the model still answers "no", and the run now reports
-  `local-batch unverified answered=1/1 verified=0/1 gate=none`; with `--check` rejecting "no" the
-  same item is `gate=check-failed`, `out: ""`, exit 1, and lands in `escalate.jsonl`. The wrong
-  answer did not change; the claim about it did.
-- **Class rule**: a status word that a downstream path keys on must name the *evidence* it rests on.
-  "Answered" is a fact about the pipeline; "verified" is a fact about the world, and only an outside
-  check can produce the second.
-- **Lives in**: `bin/local-batch` (`gate`/`verified`/`--check`), `bin/pi-delegate` (`cmd_local`),
-  `tests/local-batch.sh`, `tests/pi-delegate.sh`, `skills/local-models`, `delegation/policy.md` v3.7.
+- `incidents/INC-101-130.md` — INC-101 to INC-130, 32 entries
 
 ## INC-131 — the router advertised a model its own binary could not load, for eight days (2026-12-03, task #697)
 
@@ -2506,3 +2466,56 @@ residue -0.000000.
 
 **Lives in.** `bin/pi-spend-audit` (`daily_report`, `selftest`), `tests/pi-spend-audit.sh`,
 `burn/calls.jsonl`.
+
+## INC-232 — two guards existed and neither ran before the gate that needed it, so the hourly publish failed for hours (2026-12-23, task #1133)
+
+**What happened.** `pi-publish.service` exited 5 at 09:33 with two FAILs: `units restore`
+drift on `llama-router.service.d/10-upstream.conf` (the b13656 upgrade, task #1132) and
+`probe` — five claims past review-by 2026-12-23. Both had guards already: `pi-units backup`
+(7d row, Sat 22:25) and `probe-review` (`pi-probe run --due`, 1d, 19:32). The gate that
+failed runs hourly from 08:00.
+
+**Cause.** Both guards sat *after* the window they protect. A unit edited on Tuesday waited
+up to six days for the weekly backup; a claim coming due at midnight blocked every publish
+from 08:00 until 19:32 — and the same failure is in `agenda/journal.jsonl` from 2026-12-16.
+A guard is only a guard if it runs before the thing it guards.
+
+**Guard, and it runs.** (1) `bin/pi-update` `cmd_apply` now calls `pi-units backup --quiet`
+right after the post-upgrade snapshot, at the moment the tree changes, and records it as the
+`units` step — an upgrade that rewrites a unit can no longer leave drift behind. Verified by
+importing the module and running that exact argv: rc 0, `pi-units status` → `drift 0 path(s)`.
+(2) `probe-review` moved from 19:32 to 07:30, before the 08:00 publish window opens; a late
+run never pushes the next slot later, so it stays there. Verified: `pi-agenda show` →
+`Thu 2026-12-24 07:29`.
+
+**Lives in.** `bin/pi-update` (`cmd_apply`), `agenda/agenda.db` (`probe-review` row),
+`bin/pi-units`, `bin/pi-probe`.
+
+## INC-233 — an unmeasured cost read as $0, so the model gate ACCEPTed a candidate nobody priced (2026-12-23, task #1136)
+
+- **What happened**: `selfimprove/modelgate.py` — the gate that decides the machine's `defaultModel`
+  — summed each run's cost with `float(r.get("cost_usd") or 0)`. A result whose cost was `null`,
+  absent or non-numeric therefore contributed `$0.0000`, and a run with no measurement at all read
+  as the cheapest possible candidate: on a pair with equal passes the gate printed
+  `cost delta -100.0%` and `ACCEPT`, exit 0, which `modelgate_apply.py` turns into a settings.json
+  flip. Reproduced on the pre-fix file: base $0.3000 vs cand `null` → `ACCEPT`, rc 0.
+- **Cause**: "unknown" and "free" were the same value at two boundaries. The gate coalesced `None`
+  to 0, and `run.py` did the same at the producer (`usage["cost"] += ((u.get("cost") or {}).get("total") or 0)`),
+  so a provider that reports no price wrote `cost_usd: 0.0` into result.json and no downstream
+  reader could tell it from a genuinely free local run. A gate that treats an unpriced candidate
+  as infinitely cheap rewards not measuring.
+- **Fix applied**: `modelgate.cost_of()` accepts only a finite, non-negative, non-bool number;
+  `load()` counts unmeasured results per run, and the gate returns VOID (exit 1) naming the run and
+  the task ids before any cost-dependent verdict — while a REJECT (hard break, >= min_delta loss)
+  still wins, since quality does not need a price. `run.py` now records `cost_usd: None` when no
+  assistant message carried a cost object (`usage["priced"] == 0`) and `suite_cost()` returns None
+  if any task in the run was unpriced; `confirm.py` propagates the same rule. A genuine $0.00 (the
+  local rail) still compares as cheaper and still ACCEPTs.
+- **Guard, and it runs**: `selftest_modelgate.py` grew from 10 to 18 cases (cand null → VOID, base
+  null → VOID, missing key → VOID, one unmeasured rep → VOID, both free 0.0 → HOLD not VOID, cand
+  genuinely free → ACCEPT, REJECT beats VOID, a summary file → VOID not a traceback), and
+  `selftest_modelgate.py` is now in `maintain.py --check`'s own selftest list — the rule was pinned
+  before and no check ran the pin. Measured: `maintain.py --check` rc 0, modelgate 18/18, gate
+  36/36, runner 11/11, confirm 18/18.
+- **Lives in**: `selfimprove/modelgate.py`, `selfimprove/run.py`, `selfimprove/confirm.py`,
+  `selfimprove/selftest_modelgate.py`, `selfimprove/maintain.py`.

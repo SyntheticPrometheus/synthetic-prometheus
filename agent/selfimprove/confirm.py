@@ -358,7 +358,9 @@ def merge(paths, k):
                   "wall_s": round(sum(r.get("wall_s", 0) for r in recs), 1),
                   "tokens_in": sum(r.get("tokens_in", 0) for r in recs),
                   "tokens_out": sum(r.get("tokens_out", 0) for r in recs),
-                  "cost_usd": round(sum(r.get("cost_usd", 0) for r in recs), 6)})
+                  # a rep nobody priced leaves the total unknown, not $0 (task #1136)
+                  "cost_usd": (None if any(r.get("cost_usd") is None for r in recs)
+                               else round(sum(r.get("cost_usd", 0) for r in recs), 6))})
     first["pass_rate"] = round(first["passed"] / first["n"], 4) if first["n"] else 0.0
     return first
 

@@ -176,6 +176,12 @@ pi-delegate verdict pass --last --criterion "bin/check exits 0" --note "re-ran i
 pi-delegate verdict fail --last --note "digest missed the socket writer in proxy.ts"
 ```
 
+   A fan-out is **N rows, not one**: score the panel, then close **each** dispatch
+   (`for r in <run ids>; do pi-delegate verdict pass --run "$r" --note "<artifact> adopted"; done`).
+   Closing the agenda row and committing the folded artefact is not a verdict — the grove audience
+   panel of 2026-12-22 wrote its four rater JSONs, scored VALID 4/4 and still left four rows open
+   for the weekly row to file (#1135, 0.7d).
+
 ## 7. Keep the loop alive (weekly)
 
 ```sh
