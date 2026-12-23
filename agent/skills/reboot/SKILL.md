@@ -1,6 +1,6 @@
 ---
 name: reboot
-description: What happens to this machine across a reboot, and how to take one without losing work — pre-reboot drain (detached jobs, leases, sessions, intent), the boot path the firmware takes, the post-boot reconciler bin/pi-boot, the watchdog that speaks when no session appears, and the state a reboot invalidates (pids, leases, boot ids, jobs with no completion event). Use before rebooting, after a boot looks wrong, when a lease or job reads stale, and when changing anything in the boot chain (BootOrder, lightdm autologin, kernel, systemd units).
+description: What survives a reboot and how to take one without losing work — drain jobs/leases/sessions, the boot path, `bin/pi-boot` reconciler, the watchdog. Use before rebooting, after a boot looks wrong, or when a lease or job reads stale.
 ---
 
 # reboot — a handover, measured on both sides

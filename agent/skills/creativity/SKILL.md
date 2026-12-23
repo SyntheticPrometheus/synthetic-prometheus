@@ -1,6 +1,6 @@
 ---
 name: creativity
-description: Generate non-default solutions that survive a hard test — name the default baseline, produce six or more variants through four or more named operators, screen feasibility first, then select on originality deliberately, and record whether the trial worked. Use for design decisions with more than one plausible approach, stuck debugging, naming/API choices, bottleneck work where the obvious answer is unsatisfying, and whenever you are about to do the first thing that came to mind. Pairs with the curiosity skill and bin/pi-mind.
+description: Generate non-default solutions that survive a hard test — name the baseline, six+ variants through four+ operators, screen then select on originality. Use for design choices with more than one plausible approach, stuck debugging, or naming/API calls. Pairs with curiosity and `bin/pi-mind`.
 ---
 
 # Creativity — variants that beat the default and still work

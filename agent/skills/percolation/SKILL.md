@@ -1,6 +1,6 @@
 ---
 name: percolation
-description: "Treat the harness as a percolation problem — which single resource failure takes a measured share of the machine with it, and does the machine still reach itself after f of its parts are gone. Use when deciding what to harden or back up, when something failed and you want to know what it took down, when a check reports that fragility regressed, before adding a shared dependency to a new tool, and when a failure looks systemic. Runs bin/pi-percolate; theory and verified citations in research/percolation.md."
+description: Which single resource failure takes a measured share of the machine with it, and does it still reach itself after f parts are gone. Use when deciding what to harden or back up, after a systemic-looking failure, or before adding a shared dependency. Runs `bin/pi-percolate`.
 ---
 
 # Percolation — fragility you can measure instead of argue

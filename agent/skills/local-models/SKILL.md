@@ -1,6 +1,6 @@
 ---
 name: local-models
-description: Run small GGUF models locally on this host (llama.cpp router as a systemd user service, `bin/local-gen` one-shot batch, `bin/local-batch` unattended resumable runner with the corroboration gate, `local/*` models in Pi). Read this when the goal is offline independence rather than cost — the measured verdict is that local time is cheap and unattended wall-clock is free, so the way to cut cloud reliance is local-does-the-bulk + escalate-only-the-residue, gated by cross-model agreement (16/16 precise at 40% coverage). Every frontmatter value must avoid a colon followed by a space inside an unquoted plain scalar, because YAML reads that as a nested mapping and the loader silently drops the skill. A Pi session on a local model now fits a measured 1,409-token prompt (extensions/local-slim.ts, guarded by bin/pi-local-ctx) so a turn is 1-3 min instead of a 25-minute prefill, but batch tools are still the default for volume.
+description: Run GGUF models locally on this host — llama.cpp router, `bin/local-gen`, `bin/local-batch` (corroboration gate), `local/*` in Pi. Use for offline independence, batch volume, or when cloud is out. A frontmatter value must not contain a colon-space.
 ---
 
 # Local models on this host

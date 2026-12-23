@@ -72,6 +72,13 @@ at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs ou
   refill, and keep the turn small. **Style**: answer first, no filler, no restating the
   question; paths when touching files, fenced blocks for output, no emojis unless the user used
   them. Never claim it works without running it.
+- **A bill starts when the request leaves, not when the answer arrives.** `extensions/spend-requests.ts`
+  writes `burn/requests.jsonl` at dispatch (id, model, payload size, estimated prompt tokens) and at
+  settle (status, cost, generation id, real tokens), so a request aborted by a suspend, a kill -9 or a
+  dropped connection still has a row while its price does not: `bin/pi-spend-requests` names every
+  settled/silent/no-response/abandoned/no-send request, `--check` exits 1 on one silent past `--stale`
+  minutes, the hourly `request-ledger` row runs it, and `bin/pi-spend-audit --sources` counts those
+  rows as an unpriced named cause instead of unexplained residue (task #1117).
 
 ## Engineering defaults
 

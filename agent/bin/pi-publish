@@ -736,6 +736,17 @@ def main():
         record("skip", why[0][1], changed)
         return 0
 
+    # MAP.md is derived from the live path set, so a new tool or extension stales it the moment it
+    # lands — and a file no commit ever saw (untracked, or added by a session that never ran the
+    # pre-commit hook) cannot be caught at commit time. Regenerating a derived index is not the
+    # decision a publish refuses over (INC-228): the write happens here, and anything still wrong
+    # after it (an area with no purpose, a pointer to a deleted path) preflight blocks as before.
+    mp = AGENT / "bin" / "pi-map"
+    if mp.exists():
+        m = subprocess.run([str(mp), "--check"], capture_output=True, text=True)
+        if m.returncode != 0 and "MAP.md is stale" in (m.stdout + m.stderr):
+            subprocess.run([str(mp), "--write"], capture_output=True, text=True)
+
     pre = subprocess.run([str(AGENT / "bin" / "pi-preflight"), "--quiet"],
                          capture_output=True, text=True)
     if pre.returncode != 0:

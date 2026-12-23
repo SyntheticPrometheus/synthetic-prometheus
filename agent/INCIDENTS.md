@@ -10,64 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-126.md` — INC-101 to INC-126, 27 entries
-
-## INC-127 — a dead pergola daemon read as "3 health failures" for five hours (2026-12-05)
-
-- **What happened**: the 12-hour `pergola-soak` row failed with `pergola health: 3 failure(s)`
-  (daemon does not answer, no pergola process, unreadable layout json) and the task loop opened
-  #747. The three failures were one cause: the daemon had been down since an X restart at
-  2026-12-04 22:23, not a health regression (the third is `pergola tree` printing nothing while
-  no daemon answers).
-- **Cause**: `pergola.service` was `WantedBy=graphical-session.target` with
-  `PartOf=graphical-session.target`. At 22:23 the unit failed 11 times in 6 s (X still down after
-  the restart), the session target went away, and nothing on this XFCE host re-activates it — so
-  the unit sat stopped with no restart and no retry.
-- **Fix applied**: the unit is anchored to `default.target`, `PartOf` is dropped, and an
-  `ExecStartPre` waits up to 60 s for `/tmp/.X11-unix/X<display$DISPLAY>` (falling back to `:0`)
-  before exec, so a login that races X costs a wait instead of the restart budget.
-  `scripts/guard.sh` (installed as `~/.local/bin/pergola-guard`) starts the unit when it is not
-  active.
-- **Measured here**: `pergola-health --quiet` rc 0 (8 checks ok, was rc 1 with 3 failures);
-  `systemctl --user restart` → active; `pkill -9 pergola` → `NRestarts=1`, active, health rc 0;
-  the wait one-liner returns in 3 ms when `X0` exists and still waits at 3 s for a missing
-  `:9`; `systemd-analyze --user verify` rc 0.
-- **Guard, and it runs**: agenda row `pergola-guard` (10m) — tested by stopping the unit, running
-  it (started, rc 0) and `pi-agenda run pergola-guard` → `ok (exit 0)`.
-- **Class rule**: a unit that only starts when a target nobody re-activates is reached has no
-  restart policy worth the name — anchor it to the target that always starts, and wait for the
-  resource it needs instead of failing before it exists.
-- **Lives in**: `~/Projects/pergola/systemd/pergola.service`, `scripts/guard.sh`,
-  `packaging/aur/README.md`, `install.sh`; agenda row `pergola-guard`.
-
-## INC-127 — the research gate checked that a loop *said* `guard:` and never that the guard existed (2026-12-03, task #671)
-
-- **What happened**: a digest's loop carried `guard: \`tests/local-frontier.sh\`` for two weeks before that
-  file existed, and `pi-research check` passed every run. A sweep of all 40 guard lines found a second
-  phantom (`design/audience.mjs` in the AI-playtester digest) and three guards that were prose: a filed
-  task id, a bare `--record` flag, and "the same test's four failure fixtures". The gate's only assertion
-  was that the string `guard:` appeared on the line.
-- **Cause**: a field's presence was treated as evidence of its referent. The line named a command, the
-  gate checked the naming, and nobody diffed the name against the disk — the same shape as INC-121
-  (a task whose `gate:` now exits 0 is a FAIL until it is closed): the declaration and the thing were
-  allowed to disagree indefinitely.
-- **Fix applied**: `bin/pi-research check` now resolves each loop's guard — its first backticked span, or
-  the command itself, past `VAR=1` prefixes — under the agent tree, the script's own `bin/`, `PATH`, and
-  each `~/Projects/*` repo (a digest about `overfit` writes `design/audience.mjs`, as that repo names it,
-  so a single root reported a live file as missing). A guard may also be declared `none — <reason>` or
-  annotated `(filed, task #N)`, accepted only when task #N is **open** and its `ref` is this digest's
-  path, read from the agenda in read-only mode (`PI_AGENDA_DB` overrides for the pin). The three prose
-  guards and the one stale loop (`#322` closed months ago, now `tests/mem-eval.sh` and 40 held-out
-  queries rather than a task id) were rewritten to commands that exist.
-- **Guard, and it runs**: `tests/pi-research.sh` gained five mutations — a guard path that exists nowhere,
-  `guard: none` with no reason, a filed guard on a closed task, on another topic's task, and on a task
-  re-closed after being open — plus one positive: an open task whose ref is the digest accepts the filed
-  guard. `pi-tool check pi-research` runs the pin twice and diffs: `ok`.
-- **Class rule**: when a document names a command as its proof, the gate resolves the name against the
-  filesystem or against an open tracked task — "the digest says so" is a claim, not a check.
-- **Lives in**: `bin/pi-research` (`guard_state`, `guard_program`, `guard_exists`, `guard_task_open`),
-  `tests/pi-research.sh`, `research/rr/{when-to-use-spec-kit,brain-region-connectivity-as-a-cognitive-
-  core-architecture,pruning-and-distilling-mixture-of-experts-into-dense-languag}.md`.
+- `incidents/INC-101-127.md` — INC-101 to INC-127, 29 entries
 
 ## INC-128 — `--implemented` was a claim with no referent, so a ship could vanish from the metric (2026-12-02, task #682)
 
@@ -2485,3 +2428,57 @@ also refused rather than silently stealing the first: `bin/pi-netconsole-tun sta
 `already armed (pid N) — run stop first` when netconsole is loaded and that pid is alive.
 
 **Lives in.** `tests/pi-netconsole-tun.sh`, `bin/pi-netconsole-tun`.
+
+## INC-227 — a session row ran and left its note behind, so publish failed every hour (2026-12-22, task #1121)
+
+**What happened.** `pi-publish.timer` fired at 18:42, `pi-publish --push` exited 5, and the agenda
+filed #1121: `FAIL agenda rows 2 session row(s) carry a note older than their last run —
+creative-daily (note 2026-12-21, ran 2026-12-22); kaggle (note 2026-12-21, ran 2026-12-22)`. Both
+rows had been *closed correctly* with real evidence 48 min and 7 min earlier; only the note column
+was left at the previous day's pointer.
+
+**Cause.** `stale_notes` compares a note's `[YYYY-MM-DD]` stamp with the row's `last_run` and fails
+lint — a loud, correct check. But nothing updated the note when a session closed the row, so the
+class is structural: **every** session row that runs without an explicit `pi-agenda note` becomes a
+publish-blocking FAIL on the next tick, and stays one until a human rewrites prose. Two rows
+drifting a day apart took the whole publish unit down.
+
+**Guard, and it runs.** `pi-agenda touch` now rewrites a note whose stamp is older than the run it
+is closing, using the evidence the touch already carries (that evidence is the run's current
+state, capped at 900 chars) and printing what it replaced; a note the session stamped *today* is
+left untouched so its own wording stands. `exec:`/`timer:` rows are unaffected (they are not closed
+by touch). Pinned in `tests/pi-agenda.sh`: a stale note is stale before the touch, is rewritten by
+it, the row lint-clean afterwards, and a note stamped today survives. Verified: `pi-agenda lint`
+exit 0, preflight 0 FAIL, `systemctl --user start pi-publish.service` exit 0 and `pushed`.
+
+**Lives in.** `bin/pi-agenda` (`cmd_touch`), `tests/pi-agenda.sh`.
+
+## INC-228 — a request in flight at suspend was billed by the provider and recorded nowhere (2026-12-23, task #1117)
+
+**What happened.** In the 12-09 22:22->23:53 window the provider counter rose $0.9850 while this
+host's transcripts and ledgers carried $0.1111. A title/summariser path was ruled out (no such path
+in pi 1.10.0) and the cache-warm path was shown never to have fired (0 entries). The residue sat in
+the sleep window 19:36->22:36: one request was in flight when the box suspended, so the provider
+billed the prompt and the aborted response left no `usage` entry — and there was no record of the
+*send* either, so no interval could name it.
+
+**Cause.** Every instrument here observes the *answer*: `usage.cost.total` on the assistant
+message, the compaction entry, the delegate close row. A bill starts when the request leaves. One
+that never returns carves a hole no reader of these logs can see, which is why four passes over the
+residue could only ever shave it by naming other callers.
+
+**Guard, and it runs.** `extensions/spend-requests.ts` hooks `before_provider_request` and appends a
+`send` row (id, model, payload chars, estimated prompt tokens) to `burn/requests.jsonl` *before*
+the HTTP call, then `response` (status, latency), `settle` (cost, generation, real tokens) or
+`abandon` (reason). `bin/pi-spend-requests --check` exits 1 on a request still unpriced past
+`--stale` minutes, and the hourly `request-ledger` agenda row runs it. `bin/pi-spend-audit` folds
+the same rows through that tool's classifier (imported, not copied) so an interval containing one
+reports an unpriced named cause instead of unexplained residue. A `settle` carrying zero usage is
+recorded `unpriced`, not settled — measured: pi synthesises `cost 0 / 0 tokens` for an aborted
+stream, which would otherwise have priced the abort at zero and hidden the very case this exists
+for. Verified end to end: a real turn wrote send->200->settle ($0.001269425, 18,088 prompt tokens
+against an estimate of 17,385), a `kill -9` mid-request left a lone `send` row the tool named
+`no-response`, and `tests/pi-spend-requests.sh` pins all five states plus the exit codes.
+
+**Lives in.** `extensions/spend-requests.ts`, `bin/pi-spend-requests`, `bin/pi-spend-audit`,
+`tests/pi-spend-requests.sh`, agenda row `request-ledger`.
