@@ -10,45 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-130.md` — INC-101 to INC-130, 32 entries
-
-## INC-131 — the router advertised a model its own binary could not load, for eight days (2026-12-03, task #697)
-
-- **What happened**: `~/models/Inkling-2-Mini-UD-IQ1_S.gguf` sat in the llama-router's
-  `--models-dir` from 24 Nov to 2 Dec and `/v1/models` listed it every day, while
-  `llama-cli -m … -n 4` refused it in 0.2 s with `unknown model architecture: 'inkling2_loop'`.
-  The first "fix" moved the file to `~/models/unloadable/` and the router kept advertising it
-  (as id `unloadable`) because it scans the directory recursively; the same sweep found
-  `raon-1-nano-Q4_K_M.gguf` had never been loadable either.
-- **Cause**: the advertisement was a directory listing, and nothing on the machine compared a
-  model's `general.architecture` with the architecture table of the binary that has to load it.
-  A file that exists is not a model that loads — the router's list was a fact about the disk
-  read as a promise about capability.
-- **Fix applied**: `bin/pi-models check` reads `general.architecture` straight from each GGUF
-  header (a few KB of metadata, no load) and compares it with the architecture names the running
-  server's own `libllama` was compiled with — a string table, plus the mangled class typeinfo a
-  build may keep instead (`_ZTV17llama_model_<arch>`), which is how `qwen2` on build 12359 loads
-  fine and would otherwise have been reported broken. Discovery is from systemd's `ExecStart`
-  (the real `--models-dir`, recursively), and `PI_MODELS_DIR`/`PI_MODELS_SERVER` override it.
-  `pi-preflight` gained the blocking `models` check, whose message is the handler's own line.
-- **Measured here (2026-12-03, router up since 15:26)**: `/v1/models` on `127.0.0.1:9931` lists 12
-  ids; `pi-models check` reports `12/12 advertised model(s) loadable by /usr/bin/llama-server
-  (268815 architectures known)` in 1.35 s (`pi-preflight models` rc 0). The negative control ran on
-  the live tree: a 100-byte stub with `inkling2_loop` dropped into `~/models` made
-  `pi-preflight models` print `FAIL models … architecture 'inkling2_loop' is not in
-  llama-server's table` and exit 1; deleting it returned the same command to rc 0.
-- **Guard, and it runs**: `tests/local-registry.sh` (aliased as `tests/pi-models.sh` so `pi-tool`
-  finds the pin under the tool's name) pins 11 behaviours against stub GGUF headers and a stub
-  `libllama`: a known arch passes; an unknown one is rc 1 and names file and arch; a nested file
-  is caught (the router is recursive); a binary that knows the arch turns the same tree green (no
-  hardcoded list); arch-known-only-as-typeinfo passes; a truncated header fails with a reason; an
-  empty dir is rc 0 and an unresolvable server is rc 2 (cannot answer, never a false pass);
-  `--quiet`/`--json` shapes; a 512 MB header is adjudicated in under 3 s with no load; and this
-  host's real `~/models` is green. 11 `ok`, rc 0.
-- **Class rule**: an advertisement is a claim about the future, so the thing that advertises must
-  be checked against the thing that has to serve it — presence on disk is not capability.
-- **Lives in**: `bin/pi-models`, `bin/pi-preflight` (`model_registry`, `models` in `CHECKS`),
-  `tests/local-registry.sh`, `tests/pi-models.sh`.
+- `incidents/INC-101-131.md` — INC-101 to INC-131, 33 entries
 
 ## INC-132 — a deliberate stop was recorded as an unknown, and blocked the done check (2026-12-04, task #727)
 
@@ -2519,3 +2481,10 @@ run never pushes the next slot later, so it stays there. Verified: `pi-agenda sh
   36/36, runner 11/11, confirm 18/18.
 - **Lives in**: `selfimprove/modelgate.py`, `selfimprove/run.py`, `selfimprove/confirm.py`,
   `selfimprove/selftest_modelgate.py`, `selfimprove/maintain.py`.
+
+## INC-234 — apply resolved a shipped tool through the redirectable config root, so the units backup crashed the weekly run (2026-12-23, task #1137)
+- **What happened**: `pi-publish.timer` failed three consecutive hours with `FAIL tools — pi-update test failed: a kernel flip is not a failure (want 0, got 1)`, and no snapshot reached GitHub from 14:33 to 15:33.
+- **Cause**: the units backup added for INC-232 called `AGENT / "bin" / "pi-units"`, where `AGENT` is `PI_UPDATE_AGENT` — the env var the test redirects to a temp dir. In that dir there is no `bin/pi-units`, so `subprocess.run` raised `FileNotFoundError` and `apply` died with a traceback *after* `pacman -Syu`, before the kernel/report path. The single failing assertion was the 2026-11-20 kernel-flip pin, which is why the diagnostic named a kernel flip for an unrelated crash.
+- **Fix applied**: the binary is resolved as `Path(__file__).resolve().parent / "pi-units"` (it ships beside the script), and a missing binary is a `note(..., True, "backup skipped")`, not an exception. Commit `0a3f589`.
+- **Guard, and it runs**: `tests/pi-update.sh` already fails on that traceback — the pin existed and went red the moment the uncommitted change landed in the tree; `pi-preflight tools` runs it (88 pins, `suite budget 3000s`) and that is exactly the row that blocked publish. The class fix is the resolution rule: a tool that lives in the harness install is found from `__file__`, never from a path a test (or an operator) can redirect.
+- **Lives in**: `bin/pi-update` (`cmd_apply`), `tests/pi-update.sh`.

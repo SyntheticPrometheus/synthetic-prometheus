@@ -18,8 +18,8 @@ what it said.**
 | which sources work *today* | — | `pi-web doctor` |
 | cache size / clear | — | `pi-web cache --stats` / `--clear` |
 
-Default search sources: `marginalia,wiby,hn,wikipedia`. Add technical ones explicitly:
-`--source arxiv,crossref,mdn,stackexchange,crates,github,openalex` (each has its own rate limit).
+Default search sources: `ddg,marginalia,wiby,hn,wikipedia`. `--source bing` adds the other
+mainstream index; technical ones are explicit: `--source arxiv,crossref,mdn,stackexchange,crates,github,openalex` (each has its own rate limit).
 
 ## What actually answers (2026-11-15, re-measured by `pi-web doctor`)
 
@@ -27,10 +27,12 @@ Default search sources: `marginalia,wiby,hn,wikipedia`. Add technical ones expli
 |---|---|---|
 | Marginalia (`old-search.marginalia.nu`) | works, **throttled by shared IP** | the small-web index: docs, blogs, technical writing. On "barraged by bots" the tool sets a 15 min cooldown and serves the last good SERP for that query marked `(stale)` |
 | Wiby (`wiby.me`) | works | curated old web; small index, real sites |
-| r.jina.ai (reader) | works | URL → markdown, 20 req/min keyless |
+| r.jina.ai (reader) | works | URL → markdown, 20 req/min keyless; a challenge page it returns is detected and the read falls through |
+| obscura (headless browser) | works, installed 0.2.9 | the fallback for a walled read: `--stealth fetch URL --dump markdown`, cached 1 h. `/usr/local/bin/obscura`, override with `PI_WEB_OBSCURA` |
 | Wikipedia, HN Algolia, StackExchange, MDN, crates.io, GitHub, Crossref, arXiv | work | structured APIs; arXiv wants ≤1 req/3 s, GitHub 10/min unauthenticated |
 | OpenAlex, Semantic Scholar | **per-IP budgets shared with the whole network** | 429 "insufficient budget" or "too many requests"; use Crossref/arXiv today, retry tomorrow |
-| DuckDuckGo (html/lite), Bing, Google, Brave, Mojeek, Startpage, Ecosia, public SearXNG | **bot-walled** | challenges, "verify you are human", or unrelated cached results. `doctor` re-probes them so this line can go stale safely |
+| DuckDuckGo (html/lite), Bing | **bot-walled to curl, answered by `--source ddg` and `--source bing`** | plain clients get a 302/no SERP; `obscura --stealth` renders the real SERP (measured 2026-12-23: ddg 0.78 s, bing 2.3 s / 44 MB, 4-6 real hits, cached 900 s). Brave still shows a challenge, Google throws a JS error |
+| Google, Brave, Mojeek, Startpage, Ecosia, public SearXNG | **bot-walled** | challenges, "verify you are human", or a JS error page. `doctor` re-probes them so this line can go stale safely |
 | PyPI | JSON per package only (no search) | `pi-web api https://pypi.org/pypi/<pkg>/json --shape` |
 
 Do not re-test an engine because a result was disappointing — run `doctor`; it records the reason
@@ -61,8 +63,9 @@ per source (blocked, throttled, rate limited, no results) into `~/.cache/pi-web/
 - `web_api --shape` exists because indexing a response you have not looked at is a real failure
   mode here: five consecutive `KeyError: 'issues'` calls in one session on the GitHub search API
   (the key is `items`).
-- No login walls, no CAPTCHA solving, no browser. If a source needs a session, the answer is a real
-  API or a runbook step driven by you (`skills/account-setup`), not a scrape.
+- No login walls, no CAPTCHA solving. `get` uses obscura when a plain client is challenged, but a
+  session wall is not a scraping problem: the answer is a real API or a runbook step driven by you
+  (`skills/account-setup`).
 
 ## Video transcripts (a page with no text)
 
