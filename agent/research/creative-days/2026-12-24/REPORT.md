@@ -46,3 +46,35 @@ items carry the sample, not a gate.
 and n=44, Fisher power ordering 44 < 96) and re-runs `gate.py` per pin — 9 s, twice by
 `pi-tool check`; it fails if the split-half check ever becomes powerful enough to be a gate, which
 is the condition that reverses this decision.
+
+## n=44 bracketed run — task #1074 (measured 2026-12-24 16:4x EST)
+
+Extended the blind key from 24 to 44 items: five unused journal pools (12–16) contributed
+four anchors each, evenly spaced across that pool's embedding range
+(`validity_study.py extend --dir mind/validity_3b --pools 5 --anchors 4`), then
+`validity_v1_gen.py --extend` regenerated **only** the 20 missing anchored items with the same
+3B reader (5 free-pool defaults also added; old generations untouched, append-only).
+The 20 new items were judged blind on both orders by `~google/gemini-flash-latest`
+(cost 0.0536 + 0.0438); the 24 old labels were not re-judged.
+
+```
+n 44   A_anch_r 0.0491   p 0.7516   CI95 [-0.2515, 0.3410]   mde80 0.4116   power 0.061
+       old 24 items r 0.2992 | new 20 items r -0.1528
+       LOO r [-0.0326, 0.1295], 1 sign flip | split-half agree 401/2000 (0.2005)
+       bootstrap (2000 draws) r50 0.0433, 2.5/97.5% [-0.2987, 0.3761], 39.5% of draws <= 0
+       n_for_ci_low_at_r 1594 | ship-embedding r -0.0749
+verdict fail; falsifier_fired false (0.0491 > 0)
+```
+
+The bracket resolves the question the 24-item run could not: the 0.294 was a small-sample
+draw, and the effect does not appear on fresh pools (new-20-only r = -0.153) or on the
+combined set. The pre-registered rule escalates to n=96 only when the CI low lands in
+[0, +0.05); -0.25 is not marginal, so **no escalation**: v1 fails the gate and the cloud
+judge stays (decision 21 closed kept). It is not "dead" by its own falsifier (>0.0), but a
+true r of 0.049 needs ~1594 items to put the CI low above zero, which is not a ruler.
+
+**Instrument defect found while extending**: A_anch for unchanged item `a01` moved 0.791 ->
+0.7702 between runs. `bin/mem.embed` pads the batch to its longest sequence but never passes
+`attention_mask` to the ONNX model, so padded tokens are attended to and every vector depends
+on what else is in the same batch. Per-item readings are therefore not reproducible; batch
+size is now a hidden parameter of every embedding record. Filed as a bug task (see agenda).

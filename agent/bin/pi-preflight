@@ -2215,6 +2215,37 @@ def identity():
     return True, f"{name} <{email}>, every ~/Projects repo can author a commit"
 
 
+def peer_stream():
+    """A child's raw stream redirected into a file has no natural end.
+
+    Task #1067, measured 2026-12-20: `bin/pi-peer` spawned every reply session with stdout and
+    stderr into one append handle, so 73 sessions of full JSON stream concatenated to 215,180,421 B
+    at `peer/reply.log` and nothing capped or rotated it — the same class as INC-192, where a log
+    that only grows failed a gate on a clock instead of on a defect. The rotation runs at spawn
+    (`open_reply_log`); this check measures the file and the call, so a refactor that drops the
+    rotation fails here rather than after another 215 MB.
+    """
+    bound = 10 * 1024 * 1024          # the task's own gate; the tool caps at 5 MiB + a 512 KiB tail
+    peer = AGENT / "peer"
+    bad, sizes = [], []
+    for name in ("reply.log", "reply.log.1"):
+        p = peer / name
+        if p.exists():
+            n = p.stat().st_size
+            sizes.append(f"{name} {n // 1024} KB")
+            if n > bound:
+                bad.append(f"{name} is {n // (1024 * 1024)} MiB (> 10 MiB)")
+    src = AGENT / "bin" / "pi-peer"
+    text = src.read_text(errors="replace") if src.exists() else ""
+    if "def open_reply_log(" not in text or "log = open_reply_log()" not in text:
+        bad.append("bin/pi-peer does not open reply.log through open_reply_log()")
+    if not (AGENT / "tests" / "pi-peer.sh").exists():
+        bad.append("tests/pi-peer.sh missing (the rotation's pin)")
+    if bad:
+        return False, "; ".join(bad) + " — rotate by opening a session, or lower the cap"
+    return True, ", ".join(sizes) + " (bounded at 5 MiB + 512 KiB tail, rotated at spawn)"
+
+
 def completions():
     """A detached job's unread failure is a failure.
 
@@ -2928,6 +2959,7 @@ CHECKS = [
     ("boot", boot_login),
     ("admit", admit),
     ("completions", completions),
+    ("peer stream", peer_stream),
     ("residue", residue),
     ("replay consumers", replay_consumers),
     ("github hooks", github_hooks),

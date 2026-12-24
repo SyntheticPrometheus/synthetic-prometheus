@@ -770,3 +770,30 @@ would have refused the family. Relaunching let `freeze --rejudge` retire
 `confirm/3d47ac7ebc33.superseded-20261224T112455` and freeze fresh bytes; no run from the
 cancelled attempt is evidence. Rule that follows: finish every edit to a hashed file
 (`run.py`, `fixtures.py`, `gate.py`, `audit.py`, `confirm.py`) *before* launching a chain.
+
+## 2026-12-24 — cand-brief HELD at the dev floor: 75/75 → 75/75, output tokens +12.3%
+
+Candidate `arms/cand-brief.md`, sha `33109a3aec43` (5 added output-discipline lines), frozen family
+`confirm/33109a3aec43` (never measured — the chain measures only after the floor accepts). The pair
+was launched detached 2026-12-23 23:22 EST by task #1028 and finished 00:02; ledger rows
+`20261223T232231` (base) and `20261223T234228` (cand-brief), k=3, harness_rev `c9fb8aa`, suite
+`3ee4c9bc`, model deepseek/deepseek-v4.1-flash-1017:
+
+    base 75/75   cand 75/75   delta +0
+    out-tokens 146179 -> 164128 (+12.3%)   wall 1191.6 s -> 1177.8 s
+    gate rc=2: HOLD: UNINFORMATIVE — base passes all 25 tasks at k=3; no cost win either
+
+The candidate's stated purpose was output discipline and it spends 12.3% more output tokens, so the
+direction is against its own claim, not merely short of the policy bar (`gate.cost_win_frac` 0.10).
+Nothing is promoted; the arm file stays frozen as evidence and `AGENTS.md`/`skills/` are unchanged.
+
+Falsifier (dated 2026-12-31): rerun the same pair (`selfimprove/devpair-cand-brief.sh`) — if the
+cand arm shows ≥10% fewer output tokens at equal pass, or any task delta at k=3, this HOLD is wrong.
+Guard: `gate.py`'s ceiling branch already refuses to accept an equal-pass pair without a cost win, so
+a saturated suite cannot promote a narration arm on noise (this is the measured case that branch was
+written for).
+
+Note for the next reader: the HOLD line still says "Widen the suite (agenda #112)", but #112 is
+`done`; the live statement of the same fact is DESIGN.md "At ceiling: the cost axis (cycle 15)".
+The pointer was left alone because `gate.py` is a hashed judge file and a `cand-cost-v5` chain
+finished the same morning; it is prose in a hold message, not a rule.

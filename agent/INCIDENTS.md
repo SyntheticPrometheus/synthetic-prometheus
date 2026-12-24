@@ -10,40 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-131.md` — INC-101 to INC-131, 33 entries
-
-## INC-132 — a deliberate stop was recorded as an unknown, and blocked the done check (2026-12-04, task #727)
-
-- **What happened**: j75282032 (`caveling-iq2-download`) launched at 00:21:15Z and was stopped on
-  purpose 34 s later by the session that had launched it, once it found the model already on disk
-  (task #700). The unit's journal shows `Stopping …` / `Stopped …` and `Triggering OnSuccess`; no
-  result file was written. `pi-done check` then read the row as `UNKNOWN … the unit started and
-  never reported a result`, exit 1, which filed this p1 task and blocked `pi-preflight done`.
-- **Cause**: a cancel and a crash were the same evidence. `systemctl stop` signals every process
-  in the cgroup, so the job body was killed between its command and its `_result.json`; the
-  notifier's journal reader had no branch for the manager's own `Stopping …` line, and a missing
-  result was hard-wired to "started, no outcome". Nothing recorded *who* ended the run.
-- **Fix applied**: `_exec` installs SIGTERM/SIGINT/SIGHUP handlers that write the result with
-  `cancelled: <signal>` before re-raising, so a stopped body still leaves its last act on disk;
-  `_journal` treats the manager's `Stopping …` line as an attribution and returns `cancelled`;
-  `judge` reports `ok: null, cancelled: true` with a reason that says a cancel is not a failure;
-  `cmd_check` prints `CANCELLED …` and never blocks on it. The stored j75282032 row was re-read
-  from the same journal (ok stays null; the reason and `cancelled` changed, with a `corrected` note).
-- **Measured here**: live cancel — `pi-done run --no-admit -- sleep 45`, then
-  `systemctl --user stop` 1.9 s in: result file `{"cancelled": "SIGTERM", "rc": null}`, ledger
-  reason `stopped by the manager (SIGTERM) 1.9s into the run … a deliberate stop, not a failure`,
-  and `pi-done check` exit 0. Journal-only path — `judge("j75282032")` on the real journal now
-  returns `cancelled: true, ok: null`; before the change it returned
-  `started-no-outcome`. `bin/pi-done --selftest` passes and is byte-identical across two runs.
-- **Guard, and it runs**: the selftest's T10 (journal `Stopping/Stopped` → cancel, not unknown),
-  T10b (a result carrying `cancelled` → cancel) and the `check: a cancelled job is reported and
-  does not block` case, all in `bin/pi-done --selftest`; `pi-preflight done` consumes the same
-  `check` exit code, so a p1 can no longer be bought by a deliberate stop.
-- **Class rule**: an unread outcome is not a bad one, and a stop the manager asked for is
-  attributable — a tool that cannot tell "ended by request" from "died" turns every cancel into a
-  failure notice nobody can action.
-- **Lives in**: `bin/pi-done` (`_exec` signal handlers, `_journal` `cancelled` status, `judge`,
-  `cmd_check`).
+- `incidents/INC-101-132.md` — INC-101 to INC-132, 34 entries
 
 ## INC-133 — a generated page's `file:line` citations drifted, and only the 12-hour soak noticed (2026-12-04, task #732)
 
@@ -2488,3 +2455,17 @@ run never pushes the next slot later, so it stays there. Verified: `pi-agenda sh
 - **Fix applied**: the binary is resolved as `Path(__file__).resolve().parent / "pi-units"` (it ships beside the script), and a missing binary is a `note(..., True, "backup skipped")`, not an exception. Commit `0a3f589`.
 - **Guard, and it runs**: `tests/pi-update.sh` already fails on that traceback — the pin existed and went red the moment the uncommitted change landed in the tree; `pi-preflight tools` runs it (88 pins, `suite budget 3000s`) and that is exactly the row that blocked publish. The class fix is the resolution rule: a tool that lives in the harness install is found from `__file__`, never from a path a test (or an operator) can redirect.
 - **Lives in**: `bin/pi-update` (`cmd_apply`), `tests/pi-update.sh`.
+
+## INC-235 — a reply session's whole JSON stream was appended to one file, and nothing capped it (2026-12-24, task #1067)
+- **What happened**: `peer/reply.log` held 215,180,421 B — 73 reply sessions' full pi JSON stream concatenated, nothing rotated, nothing capped, dormant only because the closed engagement suppresses replies.
+- **Cause**: `spawn_reply` opened `(DIR / "reply.log").open("a")` and handed that fd to the child as stdout+stderr. A file that is appended to and never bounded grows with the number of sessions, so the first evidence would have been a full disk or an unreadable log — the same class as INC-192, where the grow-only file failed a gate on a clock rather than on a defect.
+- **Fix applied**: `open_reply_log()` rotates at spawn (the only moment the file grows): over 5 MiB, the last 512 KiB is written to `reply.log.1` on a line boundary and the live file is emptied; the archive is one file, overwritten each rotation, so the bound is 5 MiB + 512 KiB rather than a directory of history. The stream is duplicative — the same events live in `sessions/*/peer-*.jsonl` — so only a readable tail is kept. The live file was rotated the same way: 215 MB -> 0 B live, 511 KB tail.
+- **Guard, and it runs**: `bin/pi-preflight` check `peer stream` fails if `reply.log` or `reply.log.1` exceeds 10 MiB or if `bin/pi-peer` stops opening the stream through `open_reply_log()`; `tests/pi-peer.sh` pins the rotation (tail kept, archive starts on a line boundary, live stream emptied, an under-cap file untouched) and runs under `pi-tool check pi-peer` and `pi-preflight tools`. Negative control measured: an 11 MiB file and a stripped rotation call each fail the check by name.
+- **Lives in**: `bin/pi-peer` (`open_reply_log`, `spawn_reply`), `tests/pi-peer.sh`, `bin/pi-preflight` (`peer stream`).
+
+## INC-236 — mem's vectors depended on which text they were embedded with (2026-12-24, task #1155)
+- **What happened**: `mem.embed(["a"])` and row 0 of `mem.embed(["a", long])` gave cos 0.984 (max diff 0.027 on a unit vector) for the same tokens, so a validity anchor's `A_anch` moved 0.791 -> 0.770 for an unchanged item and every stored vector written by a batch-16 `mem embed` disagreed with the single-text one written by `store_emb`.
+- **Cause**: not padding and not the mask — both were already fed (`attention_mask` and `[PAD]`=0 verified). The graph's rows are not independent: the same row's `last_hidden_state` moved by up to 0.27 when only a *neighbour* changed (`a|b` vs `a|c` = 0.31), while two identical rows matched the single-row output bit for bit. Batching was therefore an input to the vector.
+- **Fix applied**: `embed()` runs one text per `session.run` (~33 ms vs ~10 ms in a batch; invariant is worth 3x); the model tag moves to `minilm-l6-quint8-avx2-b1` so `mem embed` re-wrote all 830 rows in 78.8 s and no mixed-provenance vectors remain.
+- **Guard, and it runs**: `tests/mem-embed.sh` fails unless the padded-batch row is bit-identical to the single-text row and every row of a mixed batch equals its own single call; `pi-tool check` enumerates every `tests/*.sh` stem, so it runs in the tools gate.
+- **Lives in**: `bin/mem.py` (`embed`), `tests/mem-embed.sh`.

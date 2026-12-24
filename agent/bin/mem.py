@@ -22,7 +22,7 @@ EVALP = os.path.join(BASE, "eval.json")
 VENV_PY = os.path.join(FUND, "venv", "bin", "python")
 MODEL_ONNX = os.path.join(FUND, "model", "model.onnx")
 TOK_JSON = os.path.join(FUND, "model", "tokenizer.json")
-EMB_MODEL = "minilm-l6-quint8-avx2"
+EMB_MODEL = "minilm-l6-quint8-avx2-b1"
 
 TAU = {"fact": 90.0, "pref": 60.0, "decision": 120.0, "lesson": 180.0, "task": 14.0,
        "note": 30.0, "source": 120.0, "digest": 180.0, "playbook": 240.0}
@@ -75,6 +75,7 @@ CUE_OLD = re.compile(r"\b(previously|used to|formerly|was|deprecated|older|old:)
 # pairs spanning cosine 0.02-0.95 and demoted unrelated rows ("Reboot boots UEFI first" was
 # superseded by a display-resume bisect, INC-142).
 SUP_COS = 0.72
+EMB_DIM = 384
 
 
 # ---------------------------------------------------------------- embeddings
@@ -103,19 +104,31 @@ def embedder():
 
 
 def embed(texts):
+    # One text per inference call. This graph's rows are not independent: a row's
+    # last_hidden_state moved by up to 0.27 when a *neighbour* in the batch changed
+    # (measured 2026-12-24, task #1155), so tokenizer padding and the fed
+    # attention_mask are not the cause and batching any text with another changes
+    # its vector. A call of one costs ~33 ms against ~10 ms in a batch; invariance
+    # is worth the ~3x because a vector that depends on its batch makes every
+    # downstream cosine (dedup, supersede, validity anchors) unreproducible.
     import numpy as np
+    if not texts:
+        return np.zeros((0, EMB_DIM), dtype=np.float32)
     sess, tok = embedder()
-    encs = tok.encode_batch([re.sub(r"\s+", " ", t)[:1500] for t in texts])
-    ids = np.array([e.ids for e in encs], dtype=np.int64)
-    mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
-    feeds = {"input_ids": ids, "attention_mask": mask}
-    if "token_type_ids" in {i.name for i in sess.get_inputs()}:
-        feeds["token_type_ids"] = np.zeros_like(ids)
-    out = sess.run(None, feeds)[0]
-    m = mask[..., None].astype(np.float32)
-    v = (out * m).sum(1) / np.maximum(m.sum(1), 1e-6)
-    v /= np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
-    return v.astype(np.float32)
+    names = {i.name for i in sess.get_inputs()}
+    vs = []
+    for t in texts:
+        e = tok.encode(re.sub(r"\s+", " ", t)[:1500])
+        ids = np.array([e.ids], dtype=np.int64)
+        mask = np.array([e.attention_mask], dtype=np.int64)
+        feeds = {"input_ids": ids, "attention_mask": mask}
+        if "token_type_ids" in names:
+            feeds["token_type_ids"] = np.zeros_like(ids)
+        out = sess.run(None, feeds)[0]
+        m = mask[..., None].astype(np.float32)
+        v = (out * m).sum(1) / np.maximum(m.sum(1), 1e-6)
+        vs.append(v[0] / max(float(np.linalg.norm(v[0])), 1e-9))
+    return np.array(vs, dtype=np.float32)
 
 
 def store_emb(c, mem_id, title, body, checksum):
