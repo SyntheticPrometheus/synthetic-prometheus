@@ -113,5 +113,9 @@ no-op (verified: `head_candidates: 0`, no error). Measured on a copy of the live
 counts identical (774 memories / 363 edges / 928 events).
 
 Known false-positive family in the output: digests (`Theme: window` vs `Theme:
-windows`, ids 168/171) are extractive indexes over the same memories and read alike;
-a later pass should exclude `kind='digest'` from head scoring.
+windows`, ids 168/171) are extractive indexes over the same memories and read alike.
+Excluded from head scoring (2026-12-24, task #1027): `bin/mem.py` skips a pair when
+either row is `kind='digest'`, dedupe still sees digests, and
+`tests/mem-consolidate-head.sh` pins both directions — the same closure pair reports 0
+as digests and 1 as facts. Measured on the live store: 150 candidates before the
+exclusion (168/171 in the top ten) against 147 after it, no digest pair in the top ten.

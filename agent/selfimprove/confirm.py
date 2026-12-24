@@ -519,7 +519,7 @@ def cmd_decide(a):
               f"(sign p={p:.3f} > {man['alpha']})")
         return 2
     if "ACCEPT_COST" in gout:
-        print("CONFIRM_COST: equal pass with fewer output tokens on unseen cases — an efficiency "
+        print("CONFIRM_COST: no regression with fewer output tokens on unseen cases — an efficiency "
               "win, not a capability gain")
         return 0
     print("CONFIRM: improvement reproduced on cases frozen before the candidate existed")

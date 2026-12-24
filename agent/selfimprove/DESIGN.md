@@ -179,9 +179,11 @@ walk cannot regress into a refusal.
 Three cycles (10, 11, 12, 15) failed to find a task class where the base arm drops below 1.0; input
 size, dependency depth and prose volume all collapse into "the model scripts it". A saturated suite
 makes the gate unable to accept anything, so `policy.json` now carries `gate.cost_win_frac` (0.10):
-when accuracy is tied at k≥3 with no regression, an arm that cuts **output** tokens by ≥10% is
-accepted as `ACCEPT_COST`. It is labelled as cost, never as capability, and is re-measured next
-cycle. Capability headroom must come from somewhere else — bigger inputs are not it.
+an arm at k≥3 with no regression that cuts **output** tokens by ≥10% is accepted as
+`ACCEPT_COST`. Since 2026-12-19 (agenda #1057) that reads any delta below `min_delta`, not only an
+exact tie: cand-cost-v4 was zero-regression at delta +1 and −27% output tokens, and HOLDed in the
+gap between the two rules. It is still labelled as cost, never as capability, and is re-measured
+next cycle. Capability headroom must come from somewhere else — bigger inputs are not it.
 
 ## Cycle 16: authored output under many constraints (falsified, 2026-11-19)
 

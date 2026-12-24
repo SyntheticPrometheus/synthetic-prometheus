@@ -1,0 +1,24 @@
+{
+  "n": 24,
+  "reading": "A_anch (regeneration, >=3B), labels = two-order cloud judge mean",
+  "observed_r": 0.294,
+  "loo_sign_flips": 0,
+  "split_half_agree": 0.7935,
+  "perm_null_mean": 0.4865,
+  "perm_p": 0.1697,
+  "perm_crit_95": 0.9311,
+  "power_at_r0.30": 0.0,
+  "power_at_r0.15": 0.0,
+  "mean_agreement_if_r0.30": 0.7373,
+  "fisher_n_for_ci_low_0.30": 44,
+  "fisher_power_n24": 0.294,
+  "fisher_power_n44": 0.509,
+  "fisher_power_n96": 0.847,
+  "split_half_crit_95_at_n44": 0.9377,
+  "split_half_power_at_r0.30_n44": 0.0,
+  "cost": {
+    "split_half": "0 generations (data on disk)",
+    "n44": "21 local 3B generations + 1 judge pass",
+    "n96": "72 more generations (72 over the 24) + judge pass"
+  }
+}

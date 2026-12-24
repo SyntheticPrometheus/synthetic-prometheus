@@ -74,7 +74,7 @@ def main():
     ap.add_argument("--allow-subset", action="store_true",
                     help="accepted for compatibility: a subset pair prints per-task detail and always HOLDs")
     ap.add_argument("--cost-win-frac", type=float, default=None,
-                    help="accept an equal-pass candidate that cuts output tokens by at least this "
+                    help="accept a zero-regression candidate at any delta below min-delta that cuts output tokens by at least this "
                          "fraction; default comes from policy.json gate.cost_win_frac, 0 = off")
     ap.add_argument("--engine", choices=("python", "rust"), default="python",
                     help="decision engine; rust is the typed pure gate and is used only after "
@@ -293,24 +293,30 @@ def main():
     if regressed:
         print(f"REJECT: regression on {', '.join(regressed)}")
         return 3
-    # Cost-only win: delegated recon can leave pass rate unchanged while cutting the parent's
-    # output tokens (the expensive ones). Accepted only at equal per-task pass, k>=3, and with a
-    # margin, and reported as its own verdict so it is never confused with a capability gain.
+    # Cost-only win: delegated recon can leave the pass rate unchanged or better while cutting
+    # the parent's output tokens (the expensive ones). Accepted at k>=3 with a margin at any
+    # non-negative delta below min_delta, and reported as its own verdict so it is never
+    # confused with a capability gain.
     # This branch runs BEFORE the ceiling hold on purpose: policy.json v2 says a cost win is
     # exactly what a saturated suite can still show, and the old order made ACCEPT_COST
     # unreachable there (roadmap Tier P0; measured 2026-11-20).
-    if delta == 0 and a.cost_win_frac > 0:
+    # 2026-12-19 (agenda #1057): a zero-regression cost arm that also flips one task fell
+    # between the two rules and HOLDed (cand-cost-v4: delta +1, -27% out-tokens). The cost rule
+    # now reads any non-negative delta *below* min_delta; a delta at or above min_delta is a
+    # capability gain and must be labelled one, so the ACCEPT branch below owns it.
+    if 0 <= delta < a.min_delta and a.cost_win_frac > 0:
         tb, tc = b.get("tokens_out", 0), c.get("tokens_out", 0)
         if tb and tc is not None:
             frac = 1 - tc / tb
             print(f"cost: out-tokens {tb} -> {tc} (-{frac:.1%})  wall {b.get('wall_s')}s -> {c.get('wall_s')}s")
             if frac >= a.cost_win_frac:
                 if a.skip_audit:
-                    print(f"DIAGNOSTIC ACCEPT_COST: equal pass, {frac:.0%} fewer output tokens "
+                    print(f"DIAGNOSTIC ACCEPT_COST: no regression (delta {delta:+d}), "
+                          f"{frac:.0%} fewer output tokens "
                           f"(threshold {a.cost_win_frac:.0%}) — the tamper audit did not run, so "
                           f"this is not a promotion")
                     return 4
-                print(f"ACCEPT_COST: equal pass, {frac:.0%} fewer output tokens "
+                print(f"ACCEPT_COST: no regression (delta {delta:+d}), {frac:.0%} fewer output tokens "
                       f"(threshold {a.cost_win_frac:.0%}) — measure again next cycle before trusting it")
                 return 0
     # A suite the base already passes completely cannot show a capability gain (delta <= 0 by

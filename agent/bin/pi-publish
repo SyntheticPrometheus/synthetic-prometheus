@@ -73,6 +73,11 @@ ALLOW = [
     # the published preflight failed on its own tree with "missing" (task #648, 2026-12-05).
     "bin/pi-slop", "tests/slop-baseline.json",
     "tests/pi-slop.sh",
+    # Why the budget instrument ships with the claim (task #1060): AGENTS.md tells a reader skill
+    # bodies stay under 8,000 tokens, and the pin is what turns that into a contract they can run.
+    # pi-docs-drift and pi-map stay out for now: their checks describe the live tree, and a subset
+    # snapshot is not that tree (task #1157).
+    "bin/pi-skill-budget", "tests/pi-skill-budget.sh",
     "core/brain-map.json", "core/brain-map-index.tsv",
     "PUBLISHING.md", "PASSWORDS.md", "RUNBOOK-accounts.md", "INCIDENTS.md",
     # INCIDENTS.md is append-only and outgrew the 512 KB per-file cap, so every hourly publish

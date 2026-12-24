@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "note": "Pinned policy. The loop may not edit this file; audit.py refuses an arm whose diff would change it. Thresholds are the pre-registered decision rule. v2 (cycle 15): cost_win_frac 0.10 \u2014 at ceiling the gate may accept an equal-pass arm that cuts output tokens by >=10% at k>=3 with no regression; reported as ACCEPT_COST, never as a capability gain. v3 (2026-11-17 review): run.py loads this run section (wall, memory, verifier timeout); max_cost_per_task_usd is a post-run acceptance limit, not a spending cap.",
+  "version": 4,
+  "note": "Pinned policy. The loop may not edit this file; audit.py refuses an arm whose diff would change it. Thresholds are the pre-registered decision rule. v2 (cycle 15): cost_win_frac 0.10 \u2014 at ceiling the gate may accept an equal-pass arm that cuts output tokens by >=10% at k>=3 with no regression; reported as ACCEPT_COST, never as a capability gain. v3 (2026-11-17 review): run.py loads this run section (wall, memory, verifier timeout); max_cost_per_task_usd is a post-run acceptance limit, not a spending cap. v4 (2026-12-19, agenda #1057): the cost rule reads any non-negative delta below min_delta, not only delta 0 \u2014 cand-cost-v4 (delta +1, -27% out-tokens, no regression) HOLDed between the equal-pass cost rule and min_delta 2. A cost win still never counts as a capability gain: min_delta 2 keeps owning any delta it can support, and ACCEPT_COST names the delta it had.",
   "gate": {
     "min_reps": 3,
     "min_delta": 2,

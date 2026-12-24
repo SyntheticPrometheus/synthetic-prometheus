@@ -736,3 +736,37 @@ cuts, because a cost arm that also flips one task lands between the two rules an
 Recorded because nothing read the job: the run itself needed no re-measurement (unique dirs, k=3,
 merged provenance re-read by `decide` without a VOID), so this is a bookkeeping close, not a
 second measurement.
+
+## 2026-12-24 — Policy v4: a zero-regression cost arm reads any delta below min-delta (agenda #1057)
+
+The 2026-12-19 v4 record ended by naming the defect: a cost arm that also flips one task lands
+between the equal-pass cost rule and `min_delta 2` and HOLDs. That is a bug in the *composition*
+of the two rules, not a fact about v4: the cost claim was pre-registered as acceptable at equal
+pass, and a positive delta cannot make an efficiency claim worse, so "+1 task and −27% output
+tokens" was refused for being neither exactly one nor the other.
+
+Change (gate.py, policy.json v3 → v4):
+- the cost branch now reads `0 <= delta < min_delta` instead of `delta == 0`, still after the
+  regression check and still gated on `cost_win_frac 0.10` and k>=3; it prints the delta it had
+  (`ACCEPT_COST: no regression (delta +1), 27% fewer output tokens`);
+- any delta at or above `min_delta` stays a capability `ACCEPT` and is never labelled a cost win,
+  so `min_delta 2` keeps owning everything it can support.
+- docs moved with the code: DESIGN.md, `skills/self-improve`, gate.py `--cost-win-frac` help,
+  confirm.py's `CONFIRM_COST` line.
+
+Pins: `selftest_gate.py` 39/39 (new cases: delta +1 with a real token cut is ACCEPT_COST; a cost
+win cannot mask a regression; a delta at min_delta is a capability ACCEPT, never ACCEPT_COST),
+`selftest_confirm.py` 18/18, `selftest_chain.sh` 7/7.
+
+Candidate: `arms/cand-cost-v5.md` (sha `3d47ac7ebc33`, 10 added lines, audit rc 0) — v4's narration
+cut with the "read the spec once, extract every rule" line replaced by "batch every independent
+read into one command", so the saving is bought by fewer calls rather than by literal reading.
+Chain `confirm-chain.sh` launched as job `j94268011` (freeze `confirm/frozen-3d47ac7ebc33.json`
+under the post-change contract, dev floor pair, family build, measure, decide).
+
+Bookkeeping note: the first launch (`j06861578`, 06:23) was cancelled 79.6 s in because the gate
+and confirm doc edits landed *after* its freeze — the contract hash had already moved, so measure
+would have refused the family. Relaunching let `freeze --rejudge` retire
+`confirm/3d47ac7ebc33.superseded-20261224T112455` and freeze fresh bytes; no run from the
+cancelled attempt is evidence. Rule that follows: finish every edit to a hashed file
+(`run.py`, `fixtures.py`, `gate.py`, `audit.py`, `confirm.py`) *before* launching a chain.

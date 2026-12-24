@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""pi-skill-budget — the token a skill costs when it is invoked, against the 8,000-token step budget.
+
+The failure this answers (RinDig/icm-architect, invariant 7 "load only what the step needs" and
+references/core.md "Keeping steps small"): a SKILL.md is the one file a session reads the moment the
+skill is called, and nothing measured its size, so it grows by appended sections until it is a
+document nobody reads whole. ICM names the ceiling for a step's whole context: about 8,000 tokens.
+
+  pi-skill-budget [--root DIR] [--budget N] [--json]   exit 1 over budget
+  pi-skill-budget --help
+
+Contract:
+  input     skills/*/SKILL.md under the agent root (default ~/.pi/agent), frontmatter excluded
+            (the description is in every session's prompt already, so it is not a load)
+  output    one line per skill, widest first: `TOKENS  BODY_BYTES/NREF  skill`
+            where TOKENS = ceil(bytes/4) — the instrument is 4 bytes per token, stated here so a
+            number is never compared against one measured another way; NREF is how many files the
+            skill's `references/` holds. Then `N skills, M over 8000-token budget`.
+  fails     exit 1 when a skill's body is over the budget and names no `references/` folder it can
+            move detail into (an over-budget skill that already has references is a FAIL too: the
+            detail exists and was not moved); exit 2 on usage
+  frozen    the 8,000-token step budget is ICM's, not mine. `--budget` exists for a measurement,
+            not to make a red tree green.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+
+def body_of(path: Path) -> str:
+    """SKILL.md minus its YAML frontmatter: the part a session pays for on invocation."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            nl = text.find("\n", end + 1)
+            return text[nl + 1:] if nl != -1 else ""
+    return text
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="pi-skill-budget")
+    ap.add_argument("--root", default=str(Path.home() / ".pi" / "agent"))
+    ap.add_argument("--budget", type=int, default=8000)
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+
+    root = Path(a.root)
+    skills = sorted(root.glob("skills/*/SKILL.md"))
+    if not skills:
+        print(f"no skills/*/SKILL.md under {root}", file=sys.stderr)
+        return 2
+
+    rows = []
+    for skill in skills:
+        body = body_of(skill).encode("utf-8")
+        refdir = skill.parent / "references"
+        nref = len(sorted(refdir.glob("*.md"))) if refdir.is_dir() else 0
+        rows.append({
+            "skill": skill.parent.name,
+            "bytes": len(body),
+            "tokens": math.ceil(len(body) / 4),
+            "references": nref,
+        })
+    rows.sort(key=lambda r: (-r["tokens"], r["skill"]))
+
+    over = [r for r in rows if r["tokens"] > a.budget]
+    if a.json:
+        print(json.dumps({"budget": a.budget, "skills": rows, "over": len(over)}, indent=2, sort_keys=True))
+    else:
+        for r in rows:
+            mark = "OVER" if r["tokens"] > a.budget else "    "
+            print(f"{mark} {r['tokens']:6d}  {r['bytes']:6d}/{r['references']:<2d}  {r['skill']}")
+        print(f"{len(rows)} skills, {len(over)} over {a.budget}-token budget")
+    if over:
+        for r in over:
+            print(f"FAIL {r['skill']}: {r['tokens']} tokens > {a.budget} — move detail into "
+                  f"skills/{r['skill']}/references/ and point at it from SKILL.md", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1045,6 +1045,12 @@ def cmd_consolidate(a, c):
                 dup_pairs.append((max(j, dc), x, y))
                 event(c, "near-dup", {"a": x, "b": y, "jac": round(j, 3), "cos": round(dc, 3)})
             elif head is not None:
+                # a digest is a generated index over rows that are still primary (Raw-RAG), so a
+                # closure between two of them is a restatement, not a duplicate to link: on the
+                # live store the head fired on digest ids 168/171, both theme rows whose bodies
+                # quote the same memories. Excluded from the head only — dedupe still sees them.
+                if "digest" in (by_kind.get(x), by_kind.get(y)):
+                    continue
                 # cheap prefilter: a closure pair shares an entity or reads alike; below
                 # this no head threshold has ever fired on the labelled set.
                 if dc < 0.25 and not (ents_of[x] & ents_of[y]):

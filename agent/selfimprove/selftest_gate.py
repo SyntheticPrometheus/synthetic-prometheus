@@ -253,6 +253,40 @@ def _c25():
     return gate(b, c, "--cost-win-frac", "0.1")
 
 
+@case("a cost arm at delta +1 with a real token cut is ACCEPT_COST, not HOLD", 4, "delta +1")
+def _c36():
+    """agenda #1057: cand-cost-v4 was zero-regression, -27% out-tokens and +1 task, and HOLDed
+    between the equal-pass cost rule and min-delta 2. The cost branch must read any non-negative
+    delta below min_delta, and say which delta it had."""
+    import json as _j
+    b = run({"task1": [False] * 3, "task2": [True] * 3}, 3, "base", "aaa")
+    c = run({"task1": [True] * 3, "task2": [True] * 3}, 3)
+    d = _j.loads(Path(c).read_text()); d["tokens_out"] = 50
+    Path(c).write_text(_j.dumps(d))
+    rc, out = gate(b, c, "--cost-win-frac", "0.1")
+    return rc, out + ("\nDIAGNOSTIC ACCEPT_COST delta +1" if "delta +1" in out else "\nNO-DELTA")
+
+
+@case("a cost win cannot mask a regression", 3, "REJECT: regression")
+def _c37():
+    import json as _j
+    b = run({"task1": [True] * 3, "task2": [True] * 3}, 3, "base", "aaa")
+    c = run({"task1": [False] * 3, "task2": [True] * 3}, 3)
+    d = _j.loads(Path(c).read_text()); d["tokens_out"] = 5
+    Path(c).write_text(_j.dumps(d))
+    return gate(b, c, "--cost-win-frac", "0.1")
+
+
+@case("a delta at min_delta is a capability ACCEPT, never ACCEPT_COST", 4, "DIAGNOSTIC ACCEPT:")
+def _c38():
+    import json as _j
+    b = run({"task1": [False] * 3, "task2": [False] * 3, "task3": [True] * 3}, 3, "base", "aaa")
+    c = run({"task1": [True] * 3, "task2": [True] * 3, "task3": [True] * 3}, 3)
+    d = _j.loads(Path(c).read_text()); d["tokens_out"] = 10
+    Path(c).write_text(_j.dumps(d))
+    return gate(b, c, "--cost-win-frac", "0.1")
+
+
 @case("an override cannot lower min-delta below the policy floor", 2, "below min-delta 2")
 def _c26():
     return gate(run({"task1": [False] * 3}, 3, "base", "aaa"),
