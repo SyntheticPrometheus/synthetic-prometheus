@@ -633,6 +633,22 @@ function taskSha(task: string | undefined): string {
 	return createHash("sha256").update((task ?? "").replace(/\s+/g, " ").trim()).digest("hex").slice(0, 12);
 }
 
+/**
+ * The last lines of a child's reply, kept on its ledger row (task #1065). The ledger used to keep
+ * token counts only, so a dispatch judged days later could not be read at all and expired as "body
+ * not retained" (12 of 60 in 7d). Mirrors bin/pi-delegate's reply_tail: 40 lines, 2000 chars, cut
+ * from the end — the child's claim and its ACCEPTANCE line live there.
+ */
+const REPLY_TAIL_LINES = 40;
+const REPLY_TAIL_CHARS = 2000;
+
+function replyTail(text: string | undefined): string | null {
+	const body = (text ?? "").trim();
+	if (!body) return null;
+	const kept = body.split("\n").slice(-REPLY_TAIL_LINES).join("\n");
+	return kept.length > REPLY_TAIL_CHARS ? kept.slice(-REPLY_TAIL_CHARS) : kept;
+}
+
 function verdictHint(results: SingleResult[]): string {
 	if (results.length === 0) return "";
 	const lines = results.map((r) => `${taskSha(r.task)}  ${r.agent}  ${r.status}`);
@@ -667,6 +683,7 @@ function appendDelegationLedger(details: SubagentDetails): void {
 				turns: r.usage.turns,
 				cost: r.usage.cost,
 				wall_ms: r.wallMs ?? null,
+				reply_tail: replyTail(getResultOutput(r)),
 			});
 		});
 		if (rows.length > 0) fs.appendFileSync(path.join(dir, "ledger.jsonl"), `${rows.join("\n")}\n`);

@@ -192,6 +192,8 @@ pi-delegate backlog --days 30        # rows nobody judged; --file-task opens one
 
 The weekly `delegation-backlog` row runs `backlog --quiet --file-task`; close a row with a verdict,
 never with a bulk `expire` (it needs `--force` because it erases the evidence).
+A row keeps the last lines of the child's reply (`reply_tail`, task #1065): `pi-delegate show
+--run RUN` prints them, `backlog` marks them `[tail]`, and an age-based `expire` withholds them.
 
 - KEEP / DROP / MEASURE per cell; a cell with mostly unverified rows is MEASURE, never success.
 - A policy change needs evidence: `selfimprove/run.py --subagent --arm arms/deleg-par.md --reps 3`

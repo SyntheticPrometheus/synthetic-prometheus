@@ -17,6 +17,8 @@ self-improve suite, or a shell where no TUI is running.
                                                           is trusted, residue escalates to cloud
   pi-delegate record --agent window:<name> --task "..." [--cwd DIR] [--cost X]
                                                           log a human-visible window (pi-term) as a dispatch
+  pi-delegate show  --run RUN|--sha SHA [--json]        print a dispatch row and the reply tail it
+                                                          kept, so a late verdict is checkable
   pi-delegate verdict pass|fail [--run RUN|--sha SHA|--last] [--note "..."] [--criterion "..."]
                                                           record the real outcome; a verifier pass
                                                           must quote the acceptance line. --run
@@ -228,6 +230,27 @@ def task_sha(task: str) -> str:
     import hashlib
 
     return hashlib.sha256(" ".join(task.split()).encode()).hexdigest()[:12]
+
+
+REPLY_TAIL_LINES = 40
+REPLY_TAIL_CHARS = 2000
+
+
+def reply_tail(text: str | None, lines: int = REPLY_TAIL_LINES,
+               chars: int = REPLY_TAIL_CHARS) -> str | None:
+    """The last lines of a child's own reply, kept on its dispatch row (task #1065).
+
+    The ledger stored token counts and no body, so a completed dispatch whose verdict came late
+    could not be judged at all: 12 of 60 rows in 7d expired, and the 04:00Z free-rail probe had
+    to be re-run to be checkable. The evidence a verdict quotes sits at the end of the reply (the
+    child's own claim and its ACCEPTANCE line), so the tail is what is kept — capped so an
+    append-only ledger stays readable.
+    """
+    body = (text or "").strip()
+    if not body:
+        return None
+    kept = "\n".join(body.splitlines()[-lines:])
+    return kept[-chars:] if len(kept) > chars else kept
 
 
 def classify(task: str) -> list[str]:
@@ -709,7 +732,9 @@ def cmd_local(args) -> int:
     else:
         status = "unverified"
     run_id = f"local-{os.getpid()}-{int(t0)}"
+    answer = "\n".join(r["out"] for r in answered)
     row = {"ts": now(), "mode": "local-batch", "agent": args.agent, "agent_source": "user",
+           "reply_tail": reply_tail(answer), "reply_chars": len(answer),
            "run_id": run_id,
            "model": f"local/{primary}", "status": status,
            "stop_reason": "escalated" if unresolved else None, "cwd": str(cwd),
@@ -721,7 +746,6 @@ def cmd_local(args) -> int:
            "out_dir": str(out_dir), "gate": gate_label,
            "corroborator": second or (f"shuffle-{shuffle}" if shuffle else None)}
     append([row])
-    answer = "\n".join(r["out"] for r in answered)
     if args.json:
         print(json.dumps({"row": row, "output": answer}, indent=1))
     else:
@@ -976,6 +1000,7 @@ def cmd_run(args) -> int:
     else:
         row_auth = None
     row = {"ts": now(), "mode": "cli", "agent": args.agent, "agent_source": "user",
+           "reply_tail": reply_tail(final), "reply_chars": len(final),
            "model": model_seen or model, "status": status, "stop_reason": stop_reason,
            "cwd": str(cwd), "bucket": classify(args.task), "sandbox": bool(args.sandbox),
            "sandbox_probe": sandbox_probe, "sandbox_auth_bytes": row_auth,
@@ -1039,6 +1064,61 @@ def cmd_record(args) -> int:
     else:
         print(f"recorded {agent} bucket={','.join(row['bucket'])} status=open sha={sha} "
               f"run={run_id} cost=${row['cost']:.4f}")
+    return 0
+
+
+def cmd_show(args) -> int:
+    """Print one dispatch row with the reply tail it kept (task #1065).
+
+    A verdict is written days after a dispatch, often by a session that never saw the output; the
+    ledger used to keep only token counts, so those rows expired as "body not retained" (12 of 60
+    in 7d) and one probe had to be re-run to be checkable. `show` is the read path for the tail:
+    the child's closing claim and its ACCEPTANCE line are what a verdict quotes.
+
+    A row written before reply_tail existed has no tail, and that is said out loud instead of
+    printing an empty body — "no body retained" and "the child said nothing" are different facts.
+    """
+    rows = read_ledger()
+    claims = claimed(rows)
+    dispatch = None
+    if args.run:
+        dispatch = next((r for r in rows if r.get("run_id") == args.run
+                         and r.get("type") != "verdict"), None)
+    elif args.sha:
+        cands = [r for r in rows if r.get("type") != "verdict" and r.get("agent")
+                 and r.get("task_sha") == args.sha]
+        # the newest unjudged row first: that is the one a late verdict still has to close
+        cands.sort(key=lambda r: (id(r) in claims, r.get("ts") or ""))
+        dispatch = cands[0] if cands else None
+    else:
+        sys.exit("pi-delegate: show needs --run RUN or --sha SHA (`backlog` lists run ids)")
+    if dispatch is None:
+        sys.exit(f"pi-delegate: no dispatch row for {args.run or args.sha}")
+    verdict = claims.get(id(dispatch))
+    tail = dispatch.get("reply_tail")
+    if args.json:
+        print(json.dumps({"row": dispatch, "verdict": verdict, "reply_tail": tail}, indent=1))
+        return 0
+    print(f"{dispatch.get('ts')}  {dispatch.get('agent')}  {dispatch.get('status')}  "
+          f"run={dispatch.get('run_id') or '-'}  sha={dispatch.get('task_sha')}  "
+          f"${float(dispatch.get('cost') or 0):.4f}")
+    print(f"task: {' '.join((dispatch.get('task') or '').split())[:400]}")
+    if verdict:
+        print(f"verdict: {verdict.get('verdict')} by {verdict.get('by')}"
+              + (f" — {verdict.get('note')}" if verdict.get("note") else ""))
+    elif dispatch.get("run_id"):
+        print(f"verdict: none yet — judge it with `pi-delegate verdict pass|fail "
+              f"--run {dispatch['run_id']}`")
+    else:
+        print("verdict: none yet")
+    if not tail:
+        print("reply tail: not retained (row written before reply_tail existed; only a re-run "
+              "is evidence)")
+        return 0
+    total = dispatch.get("reply_chars") or len(tail)
+    print(f"reply tail: last {len(tail.splitlines())} line(s) of {total} char(s)")
+    print("---")
+    print(tail)
     return 0
 
 
@@ -1123,6 +1203,7 @@ def cmd_expire(args) -> int:
     # Task #483 had 6 rows whose output no longer exists anywhere and no age-based bulk run could
     # name them without also erasing rows that still had evidence (#396).
     only = set(args.sha or [])
+    withheld = []
     for r in rows:
         if r.get("type") == "verdict" or not r.get("agent"):
             continue
@@ -1136,11 +1217,27 @@ def cmd_expire(args) -> int:
             if not only:                  # a named row is expired on the caller's decision, not by age
                 continue
             ts = 0.0
+        if not only and ts < cutoff and r.get("reply_tail"):
+            # Task #1065: a row that kept its reply tail is still judgeable, so an age-based run
+            # does not erase it — that is exactly the evidence expiry used to consume (12 of 60
+            # rows in 7d). A named --sha is a caller's decision and keeps the tail on the verdict
+            # row instead, so the evidence survives whichever way the row closes.
+            withheld.append(r)
+            continue
         if only or ts < cutoff:
-            out.append({"ts": now(), "type": "verdict", "task_sha": r["task_sha"],
-                        "run_id": r.get("run_id"),
-                        "verdict": "expired", "by": "guard" if not only else "manual",
-                        "note": args.note or f"unverifiable after {args.days}d without a verdict"})
+            v = {"ts": now(), "type": "verdict", "task_sha": r["task_sha"],
+                 "run_id": r.get("run_id"),
+                 "verdict": "expired", "by": "guard" if not only else "manual",
+                 "note": args.note or ("expired by a named decision; reply tail kept on this row"
+                                       if r.get("reply_tail")
+                                       else f"unverifiable after {args.days}d without a verdict")}
+            if r.get("reply_tail"):
+                v["reply_tail"] = r["reply_tail"]
+            out.append(v)
+    if withheld:
+        print(f"pi-delegate: {len(withheld)} row(s) older than {args.days}d keep a reply_tail and "
+              "are withheld from expiry — each is still judgeable (`pi-delegate show --run RUN`)",
+              file=sys.stderr)
     if not out:
         print(f"expired 0 dispatch(es) older than {args.days}d")
         return 0
@@ -1201,6 +1298,7 @@ def cmd_backlog(args) -> int:
         "rows": [{"sha": r.get("task_sha"), "run_id": r.get("run_id"),
                   "agent": r.get("agent"),
                   "age_days": round((time.time() - ts) / 86400, 1),
+                  "tail": bool(r.get("reply_tail")),
                   "task": (r.get("task") or "")[:120]}
                  for ts, r in open_rows],
     }
@@ -1218,10 +1316,14 @@ def cmd_backlog(args) -> int:
         if not args.quiet:
             for ts, r in disp_rows:
                 age = round((time.time() - ts) / 86400, 1)
+                # [tail] = the row kept its reply tail, so it can be judged now even though the
+                # session that dispatched it is gone (`pi-delegate show --run RUN`, task #1065)
                 print(f"  {age:>5.1f}d  {r.get('task_sha')}  {r.get('run_id') or '-':<24} "
-                      f"{(r.get('agent') or ''):<20} {(r.get('task') or '')[:120]}")
+                      f"{(r.get('agent') or ''):<20} {(r.get('task') or '')[:120]}"
+                      + ("  [tail]" if r.get("reply_tail") else ""))
             print("close each dispatch with `pi-delegate verdict pass|fail --run RUN` (or --sha "
-                  "SHA for the newest unjudged row of that text); `expire` is a manual decision "
+                  "SHA for the newest unjudged row of that text); a row marked [tail] can be "
+                  "re-read with `pi-delegate show --run RUN`; `expire` is a manual decision "
                   "that erases the evidence, so it is never a row")
     if args.file_task and n > 0:
         return _file_backlog_task(n, len(win_rows), oldest, args)
@@ -2207,6 +2309,12 @@ def main() -> int:
     p.add_argument("--win-id", help="pi-term registry id; makes the append idempotent")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_record)
+
+    p = sub.add_parser("show")
+    p.add_argument("--run", help="dispatch run id (printed as `record: ... --run RUN`)")
+    p.add_argument("--sha", help="newest unjudged dispatch of that task text")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_show)
 
     p = sub.add_parser("verdict")
     p.add_argument("verdict", choices=["pass", "fail"])

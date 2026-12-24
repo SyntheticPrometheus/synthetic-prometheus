@@ -426,7 +426,7 @@ integration point and a retrospective. This harness has the same artefacts; use 
 | Claim / assignee lock | `bin/pi-claim` + SCOPE field | claim the tree before the first write; one writer per file |
 | Definition of Ready | `pi-delegate plan` contract check (6 fields) | <6 fields → not dispatched |
 | WIP limit | `MAX_CONCURRENCY=4`, `MAX_PARALLEL_TASKS=8` | count `pi-delegate flow`; don't raise the cap to hide a stall |
-| Definition of Done | fold shape + verdict row | "completed" ≠ correct; only a verdict closes the item |
+| Definition of Done | fold shape + verdict row | "completed" ≠ correct; only a verdict closes the item; the row keeps `reply_tail` |
 | Code review | `verifier` on the acceptance command | evidence, not the worker's summary |
 | Integration / release | `integrator` after a fan-out | owns hub files, runs the whole-task check |
 | Retrospective | `pi-delegate flow` + `pi-delegate report` | weekly; proposals go through `selfimprove/gate.py` |
@@ -531,6 +531,10 @@ cut cost 94.2% while raising success).
    it and opens one task while an actionable dispatch is open. `expire` is a manual decision
    that erases the evidence and needs `--force`; an unverified cell is reported as MEASURE, never
    success.
+   A dispatch row keeps `reply_tail` (the last 40 lines / 2000 chars of the child's reply, task
+   #1065), so a verdict written days later quotes what the child actually said: read it with
+   `pi-delegate show --run RUN`, `backlog` marks such rows `[tail]`, and an age-based `expire`
+   withholds them instead of erasing a row that can still be judged.
 3. Weekly: `pi-delegate flow` (throughput, cycle time, first-pass yield, rework, cost per verified
    pass) and `pi-delegate report` (per agent×bucket posterior, KEEP/DROP/MEASURE), plus
    `report --agreement` when a cue default was promoted (policy §1a).
