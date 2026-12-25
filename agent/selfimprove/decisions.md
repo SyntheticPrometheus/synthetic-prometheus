@@ -797,3 +797,45 @@ Note for the next reader: the HOLD line still says "Widen the suite (agenda #112
 `done`; the live statement of the same fact is DESIGN.md "At ceiling: the cost axis (cycle 15)".
 The pointer was left alone because `gate.py` is a hashed judge file and a `cand-cost-v5` chain
 finished the same morning; it is prose in a hold message, not a rule.
+
+## 2026-12-24 — cand-cost-v5 REJECTED at the dev floor: −46% output tokens bought by one dropped read
+
+Candidate `arms/cand-cost-v5.md` (sha `3d47ac7ebc33`, 10 added lines, audit rc 0), frozen family
+`confirm/3d47ac7ebc33` (seed `cc199070…`, k=3). Chain `confirm-chain.sh` ran as job `j94268011`,
+finished 2026-12-24T12:13:36Z, rc 0, 2921.9 s — freeze, build (10 confirmation tasks), dev floor
+pair, measure (six runs, unique dirs), decide. Dev floor only; the family was never measured,
+because the chain measures after the floor accepts.
+
+    dev floor (25 tasks, k=3; runs 20261224T062456-base, 20261224T064654-cand-cost-v5):
+      base 74/75 (191,955 out, 1313.4 s) -> cand 73/75 (102,837 out, 870.4 s)
+      delta −1, output tokens −46.4%, wall −33.7%
+      long-reports 3/3 -> 2/3 REGRESSED;  semantic-shards 3/3 -> 2/3 REGRESSED
+      audit-mix 2/3 -> 3/3 (the only win)
+    decide rc 1: REJECT — the candidate regresses the pinned development suite
+
+Diagnosis (read from the rep directories, not inferred): both regressions are one missed item in a
+multi-file read. long-reports r3 answered `count=9 sum=8700` where 10/9600 is correct — the `500`
+status report was skipped, the identical wrong answer the 2026-11-14 `cand-verify` revert produced.
+semantic-shards r1 answered ten ids with shard 32 missing. v5's single changed line replaced v4's
+"read the spec once, extract every rule" with "Batch every independent read into one command": the
+batching is what bought −46% output tokens and −34% wall, and the same batching drops one file in
+exactly the two tasks that read many files. A saving measured as fewer reads is not a saving.
+
+What this does prove about the rule: at −46% output tokens the gate still refused the arm and named
+both regressed tasks, so policy v4's composition (a cost win can never mask a regression) held in
+the very shape it was written for — the first live test of it.
+
+Open, and deliberately not papered over: v4's own +1/−27% pair cannot be re-decided under v4, because
+editing `confirm.py`/`gate.py` moved the judge hash and VOIDed `confirm/6e0a22afdf3e` (the contract
+has no "judge changed only in the cost branch" carve-out), and `freeze` refuses an arm with a prior
+measured run. So the rule's standing evidence is `selftest_gate.py` 39/39 (three new cases: delta +1
+with a real cut is ACCEPT_COST, a cost win cannot mask a regression, the diagnostic never returns the
+promotion code), `selftest_confirm.py` 18/18 and `selftest_chain.sh` 7/7 — re-run today, all green.
+
+Falsifier (dated 2026-12-31): re-run the same dev pair (`selfimprove/confirm-chain.sh
+arms/cand-cost-v5.md` under a fresh freeze, or the two run dirs re-gated) — if cand lands ≥74/75 at
+k=3 with a cut still ≥10%, this reject is one-rep noise and wrong. Both regressions are 1 rep of 3.
+
+Next: `cand-cost-v6` must keep v4's arm text (zero-regression at the dev floor, +2) and take its
+output saving from writing discipline only — no instruction that can compress a read set. Filed as a
+new task; v5 stays in `arms/` as the measured case for "a cost arm may not buy tokens with coverage".

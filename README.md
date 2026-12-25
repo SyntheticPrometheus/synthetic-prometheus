@@ -11,7 +11,7 @@ an explicit allowlist; see `PUBLISHING.md`.
 - `agent/` — harness: AGENTS.md, agents/, skills/, prompts/, extensions/, bin/, research/,
   selfimprove/ (design, decisions, suite, gate, audit, maintenance)
 - `dotfiles/` — shell, systemd user units, autostart, lightdm autologin
-- files: 365 · snapshot: 2026-12-24
+- files: 366 · snapshot: 2026-12-24
 
 Research behind the loop: `agent/research/self-improving-harnesses.md`.
 

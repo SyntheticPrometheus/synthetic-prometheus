@@ -73,8 +73,11 @@ combined set. The pre-registered rule escalates to n=96 only when the CI low lan
 judge stays (decision 21 closed kept). It is not "dead" by its own falsifier (>0.0), but a
 true r of 0.049 needs ~1594 items to put the CI low above zero, which is not a ruler.
 
-**Instrument defect found while extending**: A_anch for unchanged item `a01` moved 0.791 ->
-0.7702 between runs. `bin/mem.embed` pads the batch to its longest sequence but never passes
-`attention_mask` to the ONNX model, so padded tokens are attended to and every vector depends
-on what else is in the same batch. Per-item readings are therefore not reproducible; batch
+**Instrument defect found while extending** (cause corrected the same day, 69291a1): A_anch for unchanged item `a01` moved 0.791 ->
+0.7702 between runs. `bin/mem.embed` batched 16 texts per call and a row's vector moved when a
+neighbour changed (attention_mask *was* fed; the intra-batch interaction, not padding, is the
+cause), so every vector depended on what else was in its batch. Per-item readings are therefore not reproducible; batch
 size is now a hidden parameter of every embedding record. Filed as a bug task (see agenda).
+
+Episodes for this date (curiosity + creativity) are in `EPISODE.md`: the n=44 ruler's point
+estimate was the embedder's batch shape (0.0491 -> 0.0002 under per-text calls).
