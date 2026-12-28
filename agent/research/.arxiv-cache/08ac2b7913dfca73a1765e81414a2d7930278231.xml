@@ -1,0 +1,132 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/bh/zqcq/vptBV55HzLr5gYfq+gM</id>
+  <title>arXiv Query: search_query=all:boredom&amp;id_list=&amp;start=0&amp;max_results=5</title>
+  <updated>2026-12-25T16:32:15Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:boredom&amp;start=0&amp;max_results=5&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>5</opensearch:itemsPerPage>
+  <opensearch:totalResults>61</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2404.14057v2</id>
+    <title>Bored to Death: Artificial Intelligence Research Reveals the Role of Boredom in Suicide Behavior</title>
+    <updated>2024-04-26T11:50:25Z</updated>
+    <link href="https://arxiv.org/abs/2404.14057v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2404.14057v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Background: Recent advancements in Artificial Intelligence (AI) contributed significantly to suicide assessment, however, our theoretical understanding of this complex behavior is still limited. Objective: This study aimed to harness AI methodologies to uncover hidden risk factors that trigger or aggravate suicide behaviors. Method: The primary dataset included 228,052 Facebook postings by 1,006 users who completed the gold-standard Columbia Suicide Severity Rating Scale. This dataset was analyzed using a bottom-up research pipeline without a-priory hypotheses and its findings were validated using a top-down analysis of a new dataset. This secondary dataset included responses by 1,062 participants to the same suicide scale as well as to well-validated scales measuring depression and boredom. Results: An almost fully automated, AI-guided research pipeline resulted in four Facebook topics that predicted the risk of suicide, of which the strongest predictor was boredom. A comprehensive literature review using APA PsycInfo revealed that boredom is rarely perceived as a unique risk factor of suicide. A complementing top-down path analysis of the secondary dataset uncovered an indirect relationship between boredom and suicide, which was mediated by depression. An equivalent mediated relationship was observed in the primary Facebook dataset as well. However, here, a direct relationship between boredom and suicide risk was also observed. Conclusions: Integrating AI methods allowed the discovery of an under-researched risk factor of suicide. The study signals boredom as a maladaptive 'ingredient' that might trigger suicide behaviors, regardless of depression. Further studies are recommended to direct clinicians' attention to this burdening, and sometimes existential experience.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-04-22T10:16:02Z</published>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>www.frontiersin.org/journals/psychiatry/articles/10.3389/fpsyt.2024.1328122</arxiv:journal_ref>
+    <author>
+      <name>Shir Lissak</name>
+    </author>
+    <author>
+      <name>Yaakov Ophir</name>
+    </author>
+    <author>
+      <name>Refael Tikochinski</name>
+    </author>
+    <author>
+      <name>Anat Brunstein Klomek</name>
+    </author>
+    <author>
+      <name>Itay Sisso</name>
+    </author>
+    <author>
+      <name>Eyal Fruchter</name>
+    </author>
+    <author>
+      <name>Roi Reichart</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2311.15327v6</id>
+    <title>FRAC-Q-Learning: A Reinforcement Learning with Boredom Avoidance Processes for Social Robots</title>
+    <updated>2024-11-29T10:02:40Z</updated>
+    <link href="https://arxiv.org/abs/2311.15327v6" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2311.15327v6" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The reinforcement learning algorithms have often been applied to social robots. However, most reinforcement learning algorithms were not optimized for the use of social robots, and consequently they may bore users. We proposed a new reinforcement learning method specialized for the social robot, the FRAC-Q-learning, that can avoid user boredom. The proposed algorithm consists of a forgetting process in addition to randomizing and categorizing processes. This study evaluated interest and boredom hardness scores of the FRAC-Q-learning by a comparison with the traditional Q-learning. The FRAC-Q-learning showed significantly higher trend of interest score, and indicated significantly harder to bore users compared to the traditional Q-learning. Therefore, the FRAC-Q-learning can contribute to develop a social robot that will not bore users. The proposed algorithm has a potential to apply for Web-based communication and educational systems. This paper presents the entire process, detailed implementation and a detailed evaluation method of the of the FRAC-Q-learning for the first time.</summary>
+    <category term="cs.RO" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.HC" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2023-11-26T15:11:17Z</published>
+    <arxiv:primary_category term="cs.RO"/>
+    <author>
+      <name>Akinari Onishi</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/1806.01502v1</id>
+    <title>Boredom-driven curious learning by Homeo-Heterostatic Value Gradients</title>
+    <updated>2018-06-05T05:34:46Z</updated>
+    <link href="https://arxiv.org/abs/1806.01502v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1806.01502v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>This paper presents the Homeo-Heterostatic Value Gradients (HHVG) algorithm as a formal account on the constructive interplay between boredom and curiosity which gives rise to effective exploration and superior forward model learning. We envisaged actions as instrumental in agent's own epistemic disclosure. This motivated two central algorithmic ingredients: devaluation and devaluation progress, both underpin agent's cognition concerning intrinsically generated rewards. The two serve as an instantiation of homeostatic and heterostatic intrinsic motivation. A key insight from our algorithm is that the two seemingly opposite motivations can be reconciled---without which exploration and information-gathering cannot be effectively carried out. We supported this claim with empirical evidence, showing that boredom-enabled agents consistently outperformed other curious or explorative agent variants in model building benchmarks based on self-assisted experience accumulation.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="stat.ML" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2018-06-05T05:34:46Z</published>
+    <arxiv:comment>21 pages, 4 figures</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <author>
+      <name>Yen Yu</name>
+    </author>
+    <author>
+      <name>Acer Y. C. Chang</name>
+    </author>
+    <author>
+      <name>Ryota Kanai</name>
+    </author>
+    <arxiv:doi>10.3389/fnbot.2018.00088</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.3389/fnbot.2018.00088" title="doi"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2004.12129v1</id>
+    <title>Assessing the impact of the coronavirus lockdown on unhappiness, loneliness, and boredom using Google Trends</title>
+    <updated>2020-04-25T12:41:36Z</updated>
+    <link href="https://arxiv.org/abs/2004.12129v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2004.12129v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The COVID-19 pandemic has led many governments to implement lockdowns. While lockdowns may help to contain the spread of the virus, it is possible that substantial damage to population well-being will result. This study relies on Google Trends data and tests whether the lockdowns implemented in Europe and America led to changes in well-being related topic search terms. Using different methods to evaluate the causal effects of lockdown, we find a substantial increase in the search intensity for boredom in Europe and the US. We also found a significant increase in searches for loneliness, worry and sadness, while searches for stress, suicide and divorce on the contrary fell. Our results suggest that people's mental health may have been severely affected by the lockdown.</summary>
+    <category term="physics.soc-ph" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CY" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.SI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2020-04-25T12:41:36Z</published>
+    <arxiv:primary_category term="physics.soc-ph"/>
+    <author>
+      <name>Abel Brodeur</name>
+    </author>
+    <author>
+      <name>Andrew E. Clark</name>
+    </author>
+    <author>
+      <name>Sarah Fleche</name>
+    </author>
+    <author>
+      <name>Nattavudh Powdthavee</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/1009.2617v1</id>
+    <title>Understanding Fashion Cycles as a Social Choice</title>
+    <updated>2010-09-14T10:32:44Z</updated>
+    <link href="https://arxiv.org/abs/1009.2617v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1009.2617v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We present a formal model for studying fashion trends, in terms of three parameters of fashionable items: (1) their innate utility; (2) individual boredom associated with repeated usage of an item; and (3) social influences associated with the preferences from other people. While there are several works that emphasize the effect of social influence in understanding fashion trends, in this paper we show how boredom plays a strong role in both individual and social choices. We show how boredom can be used to explain the cyclic choices in several scenarios such as an individual who has to pick a restaurant to visit every day, or a society that has to repeatedly `vote' on a single fashion style from a collection. We formally show that a society that votes for a single fashion style can be viewed as a single individual cycling through different choices.
+  In our model, the utility of an item gets discounted by the amount of boredom that has accumulated over the past; this boredom increases with every use of the item and decays exponentially when not used. We address the problem of optimally choosing items for usage, so as to maximize over-all satisfaction, i.e., composite utility, over a period of time. First we show that the simple greedy heuristic of always choosing the item with the maximum current composite utility can be arbitrarily worse than the optimal. Second, we prove that even with just a single individual, determining the optimal strategy for choosing items is NP-hard. Third, we show that a simple modification to the greedy algorithm that simply doubles the boredom of each item is a provably close approximation to the optimal strategy. Finally, we present an experimental study over real-world data collected from query logs to compare our algorithms.</summary>
+    <category term="cs.GT" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2010-09-14T10:32:44Z</published>
+    <arxiv:primary_category term="cs.GT"/>
+    <author>
+      <name>Anish Das Sarma</name>
+    </author>
+    <author>
+      <name>Sreenivas Gollapudi</name>
+    </author>
+    <author>
+      <name>Rina Panigrahy</name>
+    </author>
+    <author>
+      <name>Li Zhang</name>
+    </author>
+  </entry>
+</feed>

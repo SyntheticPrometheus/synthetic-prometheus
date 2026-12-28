@@ -357,6 +357,26 @@ def guards_section(fast: bool) -> dict:
             "warns": [l[5:].strip()[:120] for l in text.splitlines() if l.startswith("warn ")]}
 
 
+def roster_ever_used() -> set[str]:
+    """Agents named anywhere in the dispatch journal, not just in `flow`'s 30d window.
+
+    "never dispatched" is a question about the whole journal: `flow` reports the last 30d, so an
+    agent idle for 31 days read as unused and the suspect refired every audit with no action that
+    could clear it (task #1099, redteam/integrator). An unreadable journal answers with nothing.
+    """
+    names: set[str] = set()
+    try:
+        with open(AGENT / "delegation" / "ledger.jsonl", errors="replace") as fh:
+            for line in fh:
+                try:
+                    names.add(str(json.loads(line).get("agent") or ""))
+                except ValueError:
+                    continue
+    except OSError:
+        return set()
+    return names
+
+
 def delegation_section() -> dict:
     rc, text = run([str(AGENT / "bin" / "pi-delegate"), "flow"], 120)
     out = {"flow": re.sub(r"\s+", " ", text)[:400] if rc == 0 else text[:160]}
@@ -370,10 +390,11 @@ def delegation_section() -> dict:
         m7 = re.search(r"unverified \d+ \((\d+) older than 7d\)", text)
         out["unverified_stale"] = int(m7.group(1)) if m7 else None
     roster = {p.stem for p in (AGENT / "agents").glob("*.md")}
-    used = set(re.findall(r"^\s*(\w+)\s+n=", text, re.M))
+    used = set(re.findall(r"^\s*(\w+)\s+n=", text, re.M)) | roster_ever_used()
     # on failure `used` is empty and every agent looked never-dispatched, which fired a
     # false suspect — the roster question is only answerable from a flow report that ran.
     out["never_dispatched"] = sorted(roster - used) if rc == 0 else []
+    out["used_in_window"] = sorted(used & roster)
     if rc != 0:
         out["error"] = (text.strip().splitlines() or ["no output"])[-1][:140]
     out["$"] = None

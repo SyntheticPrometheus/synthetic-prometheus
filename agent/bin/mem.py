@@ -1431,9 +1431,12 @@ def cmd_wiki(a, c):
         while slug in pages:
             slug += "-x"
         pages.append(slug)
-        # `(task #873)` is a task id, not a memory ref: the digest that carried it made the first
-        # run report a dangling source that never was one (measured 2026-12-21, 1 of 248 refs)
-        ids = [int(m) for m in re.findall(r"(?<!task )#(\d+)", r["body"])]
+        # A digest body is `#<id> <title>; #<id> <title>; …`, so a source ref is an id at a
+        # segment start. An id anywhere else is prose inside a quoted row's own text (`closes
+        # #214`, `GROVE #1123`, `task #873`) and is not this digest's source: counting those
+        # made the live tree report 3 dangling sources that never were any (2026-12-28,
+        # measured 185 refs -> 144 and 3 dangling -> 0, every digest still has a source).
+        ids = [int(m) for m in re.findall(r"(?:^|; )#(\d+)(?= \S)", r["body"])]
         refs += len(ids)
         missing = sorted({i for i in ids if i not in have})
         dangling.extend(missing)

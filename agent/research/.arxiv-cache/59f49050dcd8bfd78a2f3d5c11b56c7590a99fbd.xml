@@ -1,0 +1,38 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/kfPGYRyAnsPmT5czg15gtIfo9Sc</id>
+  <title>arXiv Query: search_query=&amp;id_list=2605.30864&amp;start=0&amp;max_results=1</title>
+  <updated>2026-12-25T16:32:33Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=&amp;start=0&amp;max_results=1&amp;id_list=2605.30864" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>1</opensearch:itemsPerPage>
+  <opensearch:totalResults>1</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2605.30864v1</id>
+    <title>What makes an action sequence enjoyable to watch?</title>
+    <updated>2026-05-29T05:46:12Z</updated>
+    <link href="https://arxiv.org/abs/2605.30864v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2605.30864v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>People often seek out ways to watch others perform complex action sequences (e.g., sports). What makes some sequences more enjoyable to watch than others? We generated 24 video clips of gameplay from a Flappy Bird-style video game. Clips varied in difficulty (how often players succeeded on average) and in moment-to-moment uncertainty (how likely the player was to crash at any given step). Participants (N=864) rated each video on one of three dimensions: how much they enjoyed it, how difficult the level appeared, or how dangerous the player's trajectory appeared. We found that participants preferred videos where the player seemed to be completing more difficult obstacle courses, but dangerousness did not predict enjoyment ratings. These findings show how procedurally generated stimuli can isolate the factors that affect how enjoyable an action sequence is to watch.</summary>
+    <category term="cs.HC" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="q-bio.NC" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-05-29T05:46:12Z</published>
+    <arxiv:comment>6 pages, 4 figures, cogsci 2026</arxiv:comment>
+    <arxiv:primary_category term="cs.HC"/>
+    <author>
+      <name>Jean-Peïc Chou</name>
+    </author>
+    <author>
+      <name>Kristine Zheng</name>
+    </author>
+    <author>
+      <name>Junyi Chu</name>
+    </author>
+    <author>
+      <name>Maneesh Agrawala</name>
+    </author>
+    <author>
+      <name>Judith E. Fan</name>
+    </author>
+  </entry>
+</feed>

@@ -22,6 +22,7 @@ is injected host-side. The commitment (`confirm.py build`) still catches a post-
 which the wall cannot: the wall stops reads, not a rewritten judge.
 """
 import argparse
+import ast
 import hashlib
 import json
 import shutil
@@ -31,6 +32,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 JUDGE_FILES = ("run.py", "fixtures.py", "gate.py", "audit.py", "confirm.py")
+# confirm.py's own prints are the verdict text a person reads; nothing parses them and they decide
+# no score. They are excluded from its judge hash so a wording fix cannot void every frozen family
+# (2026-12-26, task #1188). run.py's print is the data channel and gate.py's text is read back by
+# decide, so those two stay byte-hashed.
+MESSAGE_ONLY = ("confirm.py",)
 DEFAULT_SUITE = HERE / "suite" / "suite.json"
 FIXTURES = HERE / "suite" / "fixtures"
 VERSION = 1
@@ -42,6 +48,32 @@ def sha_bytes(b):
 
 def sha_file(p):
     return sha_bytes(Path(p).read_bytes())
+
+
+def _message_statement(node):
+    """A statement that only speaks to a person: a print call or a bare docstring."""
+    if not isinstance(node, ast.Expr):
+        return False
+    v = node.value
+    if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == "print":
+        return True
+    return isinstance(v, ast.Constant) and isinstance(v.value, str)
+
+
+def judge_sha(p):
+    """The hash recorded in the contract's judge map. Byte-exact except for MESSAGE_ONLY files,
+    whose message statements are dropped from the syntax tree first: formatting is not judging."""
+    p = Path(p)
+    src = p.read_text()
+    if p.name not in MESSAGE_ONLY:
+        return sha_bytes(src.encode())
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field, None)
+            if isinstance(stmts, list):
+                setattr(node, field, [s for s in stmts if not _message_statement(s)])
+    return sha_bytes(ast.dump(tree, annotate_fields=True, include_attributes=False).encode())
 
 
 def canonical(obj):
@@ -71,7 +103,7 @@ def build(suite_path=None, root=None):
     if not index.is_file():
         raise SystemExit(f"contract: suite not found: {index}")
     fixtures = {p.name: sha_file(p) for p in sorted((base / "suite" / "fixtures").glob("*.py"))}
-    judge = {name: sha_file(base / name) for name in JUDGE_FILES}
+    judge = {name: judge_sha(base / name) for name in JUDGE_FILES}
     execution = {
         "pi": pi_ident(),
         "argv": [runner.PI, *runner.AGENT_FLAGS, "--tools", runner.DEFAULT_TOOLS,

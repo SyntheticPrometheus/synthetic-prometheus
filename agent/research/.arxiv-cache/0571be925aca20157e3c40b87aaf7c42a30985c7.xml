@@ -1,0 +1,110 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/t+7W9TVbHPr8iKIoPwWWlCYqxT0</id>
+  <title>arXiv Query: search_query=all:game&amp;id_list=&amp;start=0&amp;max_results=3</title>
+  <updated>2026-12-25T16:32:11Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:game&amp;start=0&amp;max_results=3&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>3</opensearch:itemsPerPage>
+  <opensearch:totalResults>45846</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2612.41443v1</id>
+    <title>PixRenderer: VAE-Free Streaming Generative Reference Rendering</title>
+    <updated>2026-12-24T18:59:08Z</updated>
+    <link href="https://arxiv.org/abs/2612.41443v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2612.41443v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Generative reference renderers turn the rough output of a game engine or simulator into photorealistic video. Interactive use asks for efficiency, since each chunk must appear with little delay, and for controllability, since a reference can be anything from a precise depth map to a few coarse boxes. The 3D VAE in current renderers works against both: it slows down the input, tints the output with the colours of the reference, and takes longer to decode a chunk than few-step denoising takes to generate it. We present PixRenderer, a 5B VAE-free streaming generative renderer that runs entirely without one at inference. For the input, VAE-Free In-Context Structure Conditioning learns geometry from references with randomly changed colours and reuses the encoded structure across denoising steps, while a user-set adherence strength decides how closely each reference is followed, even after distillation to four steps. For the output, a Feature-Coupled Streaming Decoder maps the internal features of the frozen backbone straight to pixels with 2D convolutions and fuses them over time to keep motion smooth. At the same overall quality as an otherwise identical model with the 3D VAE, PixRenderer runs twice as fast on a single GPU, needs nearly half the peak memory, and responds 2.3x sooner. On two workstation GPUs, it reaches real time at 25.65 FPS. It also outperforms streaming renderers of similar size in general rendering, long-horizon rollouts, and geometry-conflict control, showing that speed need not come at the expense of quality or control.</summary>
+    <category term="cs.CV" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-12-24T18:59:08Z</published>
+    <arxiv:comment>Technical Report; 15 pages, 10 figures, 5 tables; Project page at https://enderfga.cn/PixRenderer Code at https://github.com/Enderfga/PixRenderer</arxiv:comment>
+    <arxiv:primary_category term="cs.CV"/>
+    <author>
+      <name>Guian Fang</name>
+    </author>
+    <author>
+      <name>Dongyue Lu</name>
+    </author>
+    <author>
+      <name>Shengju Qian</name>
+    </author>
+    <author>
+      <name>Hanlin Chen</name>
+    </author>
+    <author>
+      <name>Dixuan Lin</name>
+    </author>
+    <author>
+      <name>Junchao Huang</name>
+    </author>
+    <author>
+      <name>Lutao Jiang</name>
+    </author>
+    <author>
+      <name>Yuchao Gu</name>
+    </author>
+    <author>
+      <name>Xin Wang</name>
+    </author>
+    <author>
+      <name>Mike Zheng Shou</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2612.41300v1</id>
+    <title>Institutional Interventions and the Evolutionary Dynamics of University-Enterprise Collaboration: An Asymmetric Coordination Game Analysis</title>
+    <updated>2026-12-24T17:32:34Z</updated>
+    <link href="https://arxiv.org/abs/2612.41300v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2612.41300v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>University-enterprise collaboration may fail to emerge even when it would benefit both parties: organisations bear the cost of searching for partners whether or not their approaches are reciprocated. We develop an evolutionary coordination model with two asymmetric populations to examine how public project funding and partner-matching support shape both collaboration incentives and the costs of initiating collaboration. We show that these interventions address distinct barriers. Funding sustains collaboration at higher levels of project risk, while matching support removes the cost of unanswered approaches and broadens the range of initial conditions from which collaboration can emerge. Comparing funding schemes at equal expected public expenditure, we find that advance funding is advantageous over success-contingent funding only when organisations must borrow to finance projects. We then extend the analysis to finite populations subject to stochastic imitation. In this setting, collaboration without full matching support persists in the long run only below a risk threshold lower than the deterministic critical risk, and escape from mutual abstention can take exponentially longer as population size increases unless matching support substantially reduces search costs. When its operating cost is sufficiently low, combining matching support with funding can sustain collaboration at lower public cost than funding alone. However, funding may also sustain collaboration that reduces social welfare, so more collaboration does not by itself mean higher welfare. These results show why evaluating collaboration policy requires considering not only project payoffs, but also search costs, coordination, and stochastic persistence.</summary>
+    <category term="math.AP" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-12-24T17:32:34Z</published>
+    <arxiv:comment>Accepted for publication in Chaos: An Interdisciplinary Journal of Nonlinear Science. 50 pages, 19 figures, 11 tables, including supplementary material</arxiv:comment>
+    <arxiv:primary_category term="math.AP"/>
+    <author>
+      <name>Toan Thang Nguyen</name>
+    </author>
+    <author>
+      <name>The Anh Han</name>
+    </author>
+    <author>
+      <name>Manh Hong Duong</name>
+    </author>
+    <author>
+      <name>Viet Long Bui</name>
+    </author>
+    <author>
+      <name>Quang Nguyen Thanh</name>
+    </author>
+    <author>
+      <name>Truong Nguyen Huu</name>
+    </author>
+    <author>
+      <name>Doanh Nguyen Ngoc</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2612.41297v1</id>
+    <title>A Polynomial-Time Proportional and Committee-Monotone Rule for Ranked Ballots with Ties and General Constraints</title>
+    <updated>2026-12-24T17:31:00Z</updated>
+    <link href="https://arxiv.org/abs/2612.41297v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2612.41297v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We study proportionality in elections where voters submit rankings over candidates, possibly with ties, and the selected set of candidates must satisfy given feasibility constraints. These constraints specify which sets are valid outcomes. They can impose lower and upper bounds on the number of candidates selected from different categories, or prevent or require the joint selection of particular candidates. The framework also captures participatory budgeting with separate funding pools and many other collective decision problems. We introduce Purchasing with Adaptive Contributions over Time (in short, PACT), the first rule satisfying Inclusion Proportionality for Solid Coalitions (IPSC) under arbitrary feasibility constraints using polynomially many arithmetic operations and calls to an oracle that tests extendability to a feasible outcome. For committee elections with weak rankings, PACT is also the first polynomial-time rule to jointly satisfy IPSC and committee monotonicity. For approval ballots, it coincides with Phragmén's sequential rule, making it the first rule for the setting considered to provide strong proportionality guarantees for approval ballots as well.</summary>
+    <category term="cs.GT" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="econ.TH" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-12-24T17:31:00Z</published>
+    <arxiv:primary_category term="cs.GT"/>
+    <author>
+      <name>Stanisław Kaźmierowski</name>
+    </author>
+    <author>
+      <name>Grzegorz Kwacz</name>
+    </author>
+    <author>
+      <name>Georgios Papasotiropoulos</name>
+    </author>
+    <author>
+      <name>Piotr Skowron</name>
+    </author>
+  </entry>
+</feed>

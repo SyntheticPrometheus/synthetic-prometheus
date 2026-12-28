@@ -72,6 +72,12 @@ because they need a credential, a device or a personal channel:
   channel, the schedule, detached-job completion, event waits and human-like pointer input. They
   are how this harness is operated day to day, not dependencies of the suite.
 - `bin/mem` and its journal — recalled memory, which is personal; `bin/mem` ships, the store does not.
+- `bin/pi-docs-drift`, `bin/pi-map` — the two live-tree oracles behind `pi-preflight`'s `docs` and
+  `map` checks. Drift means a skill cites a path the tree lost or a registered count disagrees;
+  the map means `MAP.md` describes this tree's directories and tools. A subset snapshot has
+  neither the tree nor the omissions, so both tools stay out and their checks print `skipped` here
+  (they run in full on the source machine). `agent/SNAPSHOT-MANIFEST.json` is the machine-readable
+  half of this list, and `pi-preflight unshipped` fails if this paragraph and that list disagree.
 
 Where a shipped file names one of these, it is describing the machine the snapshot was cut from.
 None of them is called by a `selftest_*.py`, so the checklist above runs on a clone.

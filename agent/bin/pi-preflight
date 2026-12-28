@@ -26,6 +26,9 @@ Each check exists because something went wrong once (see INCIDENTS.md):
                the rule is prose a reader follows into nothing
   docs         a path, `bin/` subcommand or registered inventory count cited by a skill or a
                delegation policy must match the tree (`bin/pi-docs-drift`, research/egm.md item 4)
+  agents page  a section paged out of AGENTS.md must still reach its page: every pre-move rule line
+               is in the page, the pointer names the file/trigger/topics, no rule sits in both
+               places, and the inline payload stays under the ceiling paging bought (#1124)
   justify      a comment that asserts behaviour (safe because, idempotent, ...) must be backed by
                a test that names the subject and the predicate, or the comment is the only evidence
   speckit      every repo .specify/ tree is coherent — templates, scripts, no duplicate prompts,
@@ -249,6 +252,77 @@ def allowlist():
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "ALLOW":
             return ast.literal_eval(node.value)
     return []
+
+
+# `bin/pi-publish`'s render() writes this beside the files it copies; the live tree never has it.
+SNAPSHOT_MANIFEST = "SNAPSHOT-MANIFEST.json"
+
+
+def publish_list(name):
+    """A literal list `bin/pi-publish` declares (ALLOW, UNSHIPPED), read without importing it."""
+    try:
+        tree = ast.parse((AGENT / "bin" / "pi-publish").read_text())
+    except (OSError, SyntaxError):
+        return []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == name:
+            try:
+                return list(ast.literal_eval(node.value))
+            except ValueError:
+                return []
+    return []
+
+
+def is_snapshot():
+    """This tree is a published subset, not the live harness (task #1151).
+
+    A snapshot is `<repo>/agent/`, built by `bin/pi-publish`'s render(), which writes
+    SNAPSHOT-MANIFEST.json next to the copied files. The live tree never carries that file, so the
+    `skipped` verdict below cannot be reached by deleting a tool from `~/.pi/agent`: there the same
+    absence is a FAIL, which is the whole point of the check.
+    """
+    return (AGENT / SNAPSHOT_MANIFEST).is_file()
+
+
+def omitted_by_design(rel):
+    """A tool the snapshot declares it does not ship, on a tree that declares itself a snapshot."""
+    return is_snapshot() and rel in publish_list("UNSHIPPED")
+
+
+def unshipped():
+    """A tool the snapshot omits must be named in SNAPSHOT.md, and must still exist here.
+
+    2026-12-25 (task #1151, from #1060): `bin/pi-docs-drift` and `bin/pi-map` assert things about
+    the live tree — a cited path exists, MAP.md is fresh, a registered inventory count matches — so
+    a subset snapshot cannot run them and cannot ship them. Declaring that in `bin/pi-publish`'s
+    UNSHIPPED list is what makes the published `docs` and `map` checks print `skipped` instead of
+    FAIL. This check is the other half: a declared omission that SNAPSHOT.md never explains is a
+    reader met by a quiet gap, and a declared omission whose path is gone from this host is a
+    stale claim covering a deleted tool. On a snapshot the live half is unanswerable by
+    construction, so it says so rather than failing on its own subject.
+    """
+    declared = publish_list("UNSHIPPED")
+    if not declared:
+        return False, "bin/pi-publish declares no UNSHIPPED list"
+    if is_snapshot():
+        return True, (f"snapshot tree: {len(declared)} omission(s) declared by the manifest "
+                      f"(the live half of this check needs the source host)")
+    doc = AGENT / "SNAPSHOT.md"
+    text = doc.read_text(errors="ignore") if doc.exists() else ""
+    head = "Referenced but deliberately unpublished"
+    if head not in text:
+        return False, f"SNAPSHOT.md has no {head!r} section to explain an omission"
+    body = text.split(head, 1)[1].split("\n## ", 1)[0]
+    undocumented = [p for p in declared if Path(p).name not in body]
+    absent = [p for p in declared if not (AGENT / p).exists()]
+    if undocumented or absent:
+        return False, (
+            f"{len(declared)} declared omission(s): "
+            + (f"{len(undocumented)} not named in SNAPSHOT.md ({', '.join(undocumented[:2])}); "
+               if undocumented else "")
+            + (f"{len(absent)} missing from this host, so the omission is stale "
+               f"({', '.join(absent[:2])})" if absent else ""))
+    return True, f"{len(declared)} omission(s) documented in SNAPSHOT.md and present here"
 
 
 def snapshot_inputs():
@@ -536,6 +610,29 @@ def graph():
     return r.returncode == 0, (lines[-1] if lines else f"exit {r.returncode}")
 
 
+CRASH_UNIT = "systemd-coredump@"
+
+
+def classify_failed(names, harness):
+    """Split failed unit names into judged capabilities and crash records.
+
+    A `systemd-coredump@*` instance is the record of a crash, not a capability: it fails when
+    writing the dump (2026-12-28 08:57: 888 MB of a laya SIGILL exceeded its 5 min RuntimeMaxSec)
+    and then sits in `--failed` until someone runs reset-failed, so it latched publish while every
+    capability was up (task #1213). The crash keeps its own record in coredumpctl, which is where a
+    reader looks for it; here the count is reported, never judged.
+    """
+    bad, dumps = [], 0
+    for name in names:
+        if name in harness:
+            continue
+        if name.startswith(CRASH_UNIT):
+            dumps += 1
+            continue
+        bad.append(name)
+    return bad, dumps
+
+
 def units():
     """A failed unit is a broken capability that nobody looks at again until it is asked for.
 
@@ -547,12 +644,12 @@ def units():
     # judged by their own checks (review, timers, publish) instead.
     harness = {"pi-review.service", "pi-selfimprove.service", "pi-publish.service",
                "pi-preflight.service", "pi-agenda.service"}
-    bad = []
+    names = []
     for scope in (["--system"], ["--user"]):
         r = subprocess.run(["systemctl", *scope, "--failed", "--no-legend", "--plain"],
                            capture_output=True, text=True)
-        bad += [l.split()[0].lstrip("\u25cf\u00d7*") for l in r.stdout.splitlines()
-                if l.strip() and l.split()[0].lstrip("\u25cf\u00d7*") not in harness]
+        names += [l.split()[0].lstrip("\u25cf\u00d7*") for l in r.stdout.splitlines() if l.strip()]
+    bad, dumps = classify_failed(names, harness)
     # a test that installs a unit and forgets it leaves a live ExecStart behind: 2026-11-17 found
     # done@.service and marker@.service from an OnSuccess experiment, both writing to /tmp/ntest.
     stray = []
@@ -570,7 +667,10 @@ def units():
         if stray:
             detail.append("stray test unit(s): " + ", ".join(stray))
         return False, "; ".join(detail)
-    return True, "no failed units, no stray test units"
+    msg = "no failed units, no stray test units"
+    if dumps:
+        msg += f" ({dumps} failed core-dump record(s), see coredumpctl)"
+    return True, msg
 
 
 def units_restore():
@@ -1235,6 +1335,12 @@ def control_consumer():
            if jpath.exists() else [])
     applied = [r for r in dec if r.get("kind") == "apply"]
     dropped = [r for r in dec if r.get("kind") == "drop"]
+    # 2026-12-27 (task #1169): `pi-control propose` can fail transiently under load, and the
+    # dispatch row then says task-planless forever even after the token is minted. A planless row
+    # whose task *does* hold a journal token is a late proposal, not a skipped controller.
+    _tok = {str(r.get("key", "")).removeprefix("task-") for r in
+            rows(jpath) if jpath.exists()} if jpath.exists() else set()
+    planless = [r for r in planless if str(r.get("task")) not in _tok]
     if planless:
         return False, (f"{len(planless)} session(s) in {days}d ran with no decision token "
                        f"({', '.join(sorted({r.get('route') for r in planless}))}) — the consumer "
@@ -1617,10 +1723,29 @@ def tools():
     # cannot see an environment that broke underneath a pin nobody edited.
     complete = bool(os.environ.get("PI_PREFLIGHT_TOOLS_COMPLETE"))
     tier = [] if complete else ["--fast"]
+    # 2026-12-27 (task #1200): `subprocess.run(timeout=)` kills the direct child and then waits for
+    # its pipes — which the suite's own grandchildren hold — so a timed-out gate returned late or
+    # not at all, and the half-run suite kept burning the CPU. Measured that day: two
+    # `pi-tool check --fast` trees ran for 47 min inside one publish unit, each re-running the
+    # whole 131-pin suite, so every retry inherited the contamination of the attempt before it.
+    # The suite now gets its own session and a timeout reaps the whole group.
     try:
-        r = subprocess.run([str(tool), "check", *tier, "--quiet"], capture_output=True, text=True,
-                           timeout=budget)
+        p = subprocess.Popen([str(tool), "check", *tier, "--quiet"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as e:
+        return False, f"pi-tool check could not start: {e}"
+    try:
+        out, err = p.communicate(timeout=budget)
+        r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
         return False, (f"pi-tool check exceeded its {budget}s budget (last measured suite "
                        "in events/tool-check.json) — trim the slowest pins, don't raise the number")
     if r.returncode != 0:
@@ -1863,7 +1988,8 @@ def references():
     if not AGENT.is_dir():
         return True, "no agent tree"
     tops = {p.name for p in AGENT.iterdir() if p.is_dir()}
-    prose = ([AGENT / "AGENTS.md"] + sorted(AGENT.glob("skills/*/SKILL.md"))
+    prose = ([AGENT / "AGENTS.md"] + sorted(AGENT.glob("pages/*.md"))   # paged sections (#1124)
+             + sorted(AGENT.glob("skills/*/SKILL.md"))
              + sorted(AGENT.glob("prompts/*.md")) + sorted(AGENT.glob("agents/*.md")))
     tok = re.compile(r"`([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]*)`")
     broken, seen, files = [], 0, 0
@@ -1900,12 +2026,38 @@ def docs_drift():
     """
     tool = AGENT / "bin" / "pi-docs-drift"
     if not tool.exists():
+        if omitted_by_design("bin/pi-docs-drift"):
+            return True, ("skipped: bin/pi-docs-drift asserts the live tree (cited paths, inventory "
+                          "counts) and is deliberately not in this snapshot — see agent/SNAPSHOT.md")
         return False, "bin/pi-docs-drift missing"
     r = subprocess.run([sys.executable, str(tool)], capture_output=True, text=True, timeout=120)
     out = (r.stdout + r.stderr).strip().splitlines()
     if r.returncode != 0:
         bad = [x for x in out if x.startswith("FAIL")]
         return False, "; ".join(x[:110] for x in bad[:4]) or f"pi-docs-drift exited {r.returncode}"
+    return True, (out[-1] if out else "no output")
+
+
+def agents_page():
+    """A paged AGENTS.md section whose rule no longer reaches its page is a conduct rule gone.
+
+    task #1124 (2026-12-25): AGENTS.md is loaded into every session, so its size is a per-turn bill
+    — 32,756 bytes before paging, 27,782 after moving the Host, PDSA and Publishing sections into
+    `pages/*.md` behind a pointer. The saving is only honest if the rules still apply, so the oracle
+    holds the rule lines captured from AGENTS.md *before* the move and fails when one is missing
+    from its page, when the pointer stops naming the page/trigger/topics, when a rule sits in both
+    places (two copies drift), when a page was edited unsealed, or when the inline payload grows
+    past the ceiling paging bought. Sealing is not the oracle: a re-sealed page that dropped a line
+    still fails (tests/pi-agents-page.sh plants each class).
+    """
+    tool = AGENT / "bin" / "pi-agents-page"
+    if not tool.exists():
+        return False, "bin/pi-agents-page missing"
+    r = subprocess.run([sys.executable, str(tool), "check"], capture_output=True, text=True, timeout=60)
+    out = (r.stdout + r.stderr).strip().splitlines()
+    if r.returncode != 0:
+        bad = [x for x in out if x.startswith("FAIL")]
+        return False, "; ".join(x[:100] for x in bad[:3]) or f"pi-agents-page exited {r.returncode}"
     return True, (out[-1] if out else "no output")
 
 
@@ -1919,6 +2071,9 @@ def map_index():
     """
     tool = AGENT / "bin" / "pi-map"
     if not tool.exists():
+        if omitted_by_design("bin/pi-map"):
+            return True, ("skipped: bin/pi-map renders MAP.md from the live tree and is deliberately "
+                          "not in this snapshot — see agent/SNAPSHOT.md")
         return False, "bin/pi-map missing"
     r = subprocess.run([str(tool), "--check"], capture_output=True, text=True, timeout=120)
     out = (r.stdout + r.stderr).strip().splitlines()
@@ -2937,6 +3092,7 @@ CHECKS = [
     ("snapshot inputs", snapshot_inputs),
     ("snapshot imports", snapshot_imports),
     ("snapshot modes", snapshot_modes),
+    ("unshipped", unshipped),
     ("publish", publish),
     ("publish cadence", publish_cadence),
     ("sandbox", sandbox),
@@ -2950,6 +3106,7 @@ CHECKS = [
     ("comments", comments),
     ("references", references),
     ("docs", docs_drift),
+    ("agents page", agents_page),
     ("guards", guards),
     ("incidents", incidents),
     ("stale links", stale_links),

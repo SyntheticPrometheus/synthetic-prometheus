@@ -1,0 +1,9 @@
+{
+ "built": "2026-12-28T16:24:31Z",
+ "unshipped": [
+  "bin/pi-docs-drift",
+  "bin/pi-map"
+ ],
+ "allowlisted": 71,
+ "note": "this tree is a published subset; SNAPSHOT.md lists what is referenced but not shipped, and pi-preflight prints `skipped` for a check that needs the live tree"
+}

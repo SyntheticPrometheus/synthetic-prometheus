@@ -1,0 +1,81 @@
+keys sample: ['id', 'doi', 'title', 'year', 'cites', 'venue', 'authors', 'abstract', 'refs', 'type']
+### W2007851141 None None 10.1037/0033-2909.125.6.627
+T: A meta-analytic review of experiments examining the effects of extrinsic rewards on intrinsic motivation.
+A: 
+
+### W2894601422 None None 10.20473/jisebi.4.2.131-138
+T: The Continuance Intention of User’s Engagement in Multiplayer Video Games based on Uses and Gratifications Theory
+A: 
+
+### W2160269795 None None 10.1037/0033-2909.116.1.75
+T: The psychology of curiosity: A review and reinterpretation.
+A: 
+
+### W2981685655 None None 10.1145/3311350.3347180
+T: "It Started as a Joke": On the Design of Idle Games
+A: 
+
+### W1521891762 None None 
+T: A Theory of Fun for Game Design
+A: 
+
+### W1972888601 None None 10.1207/s15516709cog0504_2
+T: Toward a Theory of Intrinsically Motivating Instruction
+A: 
+
+### W2117726420 None None 10.1126/science.275.5306.1593
+T: A Neural Substrate of Prediction and Reward
+A: 
+
+### W2023062420 None None 10.1007/s11031-006-9051-8
+T: The Motivational Pull of Video Games: A Self-Determination Theory Approach
+A: 
+
+### W4242883546 None None 10.1037/0003-066x.55.1.68
+T: Self-determination theory and the facilitation of intrinsic motivation, social development, and well-being.
+A: 
+
+### W2143725060 None None 10.1177/0146167212436400
+T: The Challenge of Staying Happier: Testing the Hedonic Adaptation Prevention Model
+A: 
+
+### W2909598371 None None 10.3389/fnins.2018.01025
+T: Selected Principles of Pankseppian Affective Neuroscience
+A: 
+
+### W3094134784 None None 
+T: Beyond Boredom and Anxiety: Experiencing Flow in Work and Play
+A: 
+
+### W2084976085 None None 10.3758/bf03212593
+T: Novelty, complexity, and hedonic value
+A: 
+
+### W2980615522 None None 10.1016/j.ijhcs.2019.102370
+T: Development and validation of the player experience inventory: A scale to measure player experiences at the level of functional and psychosocial consequences
+A: 
+
+### W2436459148 None None 10.1111/add.13448
+T: Defining tolerance in Internet Gaming disorder: Isn't it time?
+A: 
+
+### W2469221915 None None 
+T: The Game Experience Questionnaire
+A: 
+
+### W1597184473 None None 10.26503/dl.v2003i1.65
+T: The game, the player, the world: looking for a heart of gameness
+A: 
+
+### W2330925778 None None 10.2307/1423085
+T: Analysis of the Partial Reinforcement Extinction Effect in Humans as a Function of Sequence of Reinforcement Schedules
+A: 
+
+### W2612585208 None None 10.1007/978-3-319-58750-9_10
+T: Understanding Game Design for the Development of a Game Environment
+A: 
+
+### W2127283001 None None 10.1111/j.1467-9280.1993.tb00589.x
+T: When More Pain Is Preferred to Less: Adding a Better End
+A: 
+

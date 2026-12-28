@@ -1,0 +1,56 @@
+### W606509746 2008 931 10.1201/9781003460268
+T: Game Design Workshop
+A: Create the Digital Games You Love to PlayDiscover an exercise-driven, non-technical approach to game design without the need for programming or artistic expertise using Game Design Workshop, Third Edition. Author Tracy Fullerton demystifies the creative process with a clear and accessible analysis of the formal and dramatic systems of game design. E
+
+### W7221111656 2026 0 10.1016/j.comppsych.2026.152750
+T: Pleasure and compulsion in gaming: distinct roles of hedonic and compulsive game use in gaming involvement
+A: BACKGROUND AND AIMS: Stage-related models of problematic gaming suggest that the relative prominence of reward-oriented and compulsivity-related processes may vary across levels of gaming involvement. However, few studies have jointly examined hedonic and compulsive game use across different levels of gaming involvement while accounting for relevant trait-level vulnerabilities. This study investigated their distinct associations with gaming involvement. METHODS: A total of 2259 gamers were included in the cross-sectional analyses, of whom 725 completed a one-year follow-up. Hedonic and compulsive game use, gaming time, and IGD severity were assessed using self-report measures. Cross-sectional multiple regression analyses examined their unique associations after controlling for trait-level vulnerabilities, including reward sensitivity, obs
+
+### W2979298944 2019 146 10.26503/todigra.v4i3.104
+T: Are Loot Boxes Gambling? Random Reward Mechanisms in Video Games
+A: In this paper we investigate the phenomenon colloquially known as “loot boxes”. Loot boxes became a hot topic towards the end of 2017 when several legislative bodies proposed that they were essentially gambling mechanisms and should therefore be legislated as such. We argue that the term “loot box” and the phenomena it covers are not sufficiently precise for academic use, and instead introduce the notion of “random reward mechanisms” (RRMs). We offer a categorization of RRMs, which distinguishes between RRMs that are either “isolated” from real-world economies or “embedded” in them. This distinction will be useful in discussions about loot boxes in general, but specifically when it comes to the question of whether or not they represent instances of gambling. We argue that all classes of RRMs have gambling-like features, and may be problem
+
+### W2108682032 2005 3237 10.1145/1077246.1077253
+T: GameFlow: a model for evaluating player enjoyment in games
+A: Although player enjoyment is central to computer games, there is currently no accepted model of player enjoyment in games. There are many heuristics in the literature, based on elements such as the game interface, mechanics, gameplay, and narrative. However, there is a need to integrate these heuristics into a validated model that can be used to design, evaluate, and understand enjoyment in games. We have drawn together the various heuristics into a concise model of enjoyment in games that is structured by flow. Flow, a widely accepted model of enjoyment, includes eight elements that, we found, encompass the various heuristics from the literature. Our new model, GameFlow, consists of eight elements -- concentration, challenge, skills, control, clear goals, feedback, immersion, and social interaction. Each element includes a set of criteri
+
+### W1969979059 1995 316 10.1163/156853995x00649
+T: Play Signals as Punctuation: the Structure of Social Play in Canids
+A: Actions called play signals have evolved in many species in which social play has been observed. Despite there being only few empirical demonstrations, it generally is accepted that play signals are important in the initiation ("I want to play") and maintenance ("I still want to play") of ongoing social play. In this study I consider whether a specific and highly stereotyped signal, the bow, is used to maintain social play in adult and infant domestic dogs, infant wolves, and infant coyotes. To answer this question the temporal placement of bows relative to actions that are also used in other contexts (dominance or predatory encounters) such as biting accompanied by rapid side-to-side shaking of the head was analyzed to determine if bows performed during ongoing social play are used to communicate the message "I want to play despite what 
+
+### W1918413956 2014 71 10.1162/tacl_a_00195
+T: It’s All Fun and Games until Someone Annotates: Video Games with a Purpose for Linguistic Annotation
+A: Annotated data is prerequisite for many NLP applications. Acquiring large-scale annotated corpora is a major bottleneck, requiring significant time and resources. Recent work has proposed turning annotation into a game to increase its appeal and lower its cost; however, current games are largely text-based and closely resemble traditional annotation tasks. We propose a new linguistic annotation paradigm that produces annotations from playing graphical video games. The effectiveness of this design is demonstrated using two video games: one to create a mapping from WordNet senses to images, and a second game that performs Word Sense Disambiguation. Both games produce accurate results. The first game yields annotation quality equal to that of experts and a cost reduction of 73% over equivalent crowdsourcing; the second game provides a 16.3% 
+
+### W2005451131 2009 342 10.1080/10447310902963944
+T: Dynamic Difficulty Adjustment in Computer Games Through Real-Time Anxiety-Based Affective Feedback
+A: A number of studies in recent years have investigated the dynamic difficulty adjustment (DDA) mechanism in computer games to automatically tailor gaming experience to individual player's characteristics. Although most of these existing works focus on game adaptation based on player's performance, affective state experienced by the players could play a key role in gaming experience and may provide a useful indicator for a DDA mechanism. In this article, an affect-based DDA was designed and implemented for computer games. In this DDA mechanism, a player's physiological signals were analyzed to infer his or her probable anxiety level, which was chosen as the target affective state, and the game difficulty level was automatically adjusted in real time as a function of the player's affective state. Peripheral physiological signals were measure
+
+### W3016939514 2020 83 10.1002/jcpy.1169
+T: Impatience and Savoring vs. Dread: Asymmetries in Anticipation Explain Consumer Time Preferences for Positive vs. Negative Events
+A: For positive experiences (e.g., when to eat a snack), consumers generally prefer to have them immediately, and for negative experiences (e.g., when to pay a bill), consumers often prefer to delay. Yet, across three studies (plus twelve supplemental studies) we find that anticipatory feelings push in the opposite direction, and do so differently for positive vs. negative events, leading to different time preferences: The desire for immediate positives is stronger than the desire to delay negatives. For negative events, anticipatory utility is strongly negative, reducing the desire to delay bad things (i.e., consumers want to “get it over with” to minimize the psychological discomfort), but for positive events, overall anticipatory utility is weakly positive, and therefore does little to reduce consumers’ desire to expedite good things. Thi
+
+### W4211062280 2022 100 10.1016/j.chb.2022.107232
+T: Need satisfaction, passion and wellbeing effects of videogame play prior to and during the COVID-19 pandemic
+A: 
+
+### W2328779399 1985 0 10.1037/h0099001
+T: Review of Mind and media: The effects of television, video games, and computers and Mind at play: The psychology of video games.
+A: 
+
+### W2050233777 2011 1129 10.1073/pnas.1014269108
+T: Understanding dopamine and reinforcement learning: The dopamine reward prediction error hypothesis
+A: A number of recent advances have been achieved in the study of midbrain dopaminergic neurons. Understanding these advances and how they relate to one another requires a deep understanding of the computational models that serve as an explanatory framework and guide ongoing experimental inquiry. This intertwining of theory and experiment now suggests very clearly that the phasic activity of the midbrain dopamine neurons provides a global mechanism for synaptic modification. These synaptic modifications, in turn, provide the mechanistic underpinning for a specific class of reinforcement learning mechanisms that now seem to underlie much of human and animal behavior. This review describes both the critical empirical findings that are at the root of this conclusion and the fantastic theoretical advances from which this conclusion is drawn.
+
+### W1595269884 2015 244 10.1111/brv.12172
+T: Rough‐and‐tumble play as a window on animal communication
+A: Rough-and-tumble play (RT) is a widespread phenomenon in mammals. Since it involves competition, whereby one animal attempts to gain advantage over another, RT runs the risk of escalation to serious fighting. Competition is typically curtailed by some degree of cooperation and different signals help negotiate potential mishaps during RT. This review provides a framework for such signals, showing that they range along two dimensions: one from signals borrowed from other functional contexts to those that are unique to play, and the other from purely emotional expressions to highly cognitive (intentional) constructions. Some animal taxa have exaggerated the emotional and cognitive interplay aspects of play signals, yielding admixtures of communication that have led to complex forms of RT. This complexity has been further exaggerated in some 
+
+### W1993214795 2008 1076 10.1016/j.compedu.2008.07.004
+T: EGameFlow: A scale to measure learners’ enjoyment of e-learning games
+A: 
+
+### W2890095514 2018 338 10.3389/fpsyg.2018.01682
+T: Flow and Immersion in Video Games: The Aftermath of a Conceptual Challenge
+A: One of the most pleasurable aspects of video games is their ability to induce immersive experiences. However, there appears to be a tentative conceptualization of what an immersive experience is. In this short review, we specifically focus on the terms of flow and immersion, as they are the most widely used and applied definitions in the video game literature, whilst their differences remain disputable. We critically review the concepts separately and proceed with a comparison on their proposed differences. We conclude that immersion and flow do not substantially differ in current studies and that more evidence is needed to justify their separation.
+

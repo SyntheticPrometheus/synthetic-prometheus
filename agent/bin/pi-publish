@@ -116,6 +116,17 @@ DOTFILES = [
     ".config/systemd/user/pi-publish.service",
     ".config/autostart/pi-terminal.desktop",
 ]
+# On this host but deliberately NOT in the snapshot, because the check they implement is about the
+# live tree and a subset snapshot is not that tree (task #1151, 2026-12-25):
+#   bin/pi-docs-drift  every backticked path in AGENTS.md/skills/pages must exist here; a snapshot
+#                      drops bin/pi-text, bin/pi-agenda and the rest, so every one of them drifts.
+#   bin/pi-map         MAP.md is rendered from this tree's directories and map.json; the snapshot's
+#                      areas and tool list are a subset, so `--check` can only report drift.
+# Absence alone would read as a broken tree, so `pi-preflight` prints `skipped` for a tool named
+# here when it is looking at a snapshot (SNAPSHOT-MANIFEST.json, written by render()), and still
+# fails when the tool is absent on the live tree. SNAPSHOT.md repeats each path for a reader, and
+# the `unshipped` check holds the two sides together.
+UNSHIPPED = ["bin/pi-docs-drift", "bin/pi-map"]
 # `.litwalk-cache` holds raw OpenAlex/arXiv batches (13 MB, single files up to 641 KB): cache
 # material, never snapshot material, and it is inside the allowlisted `research/`. The digests
 # beside it are what gets published.
@@ -151,6 +162,11 @@ PASS_ENTRY = re.compile(r"""(?i)(api[_-]?key|secret|password)\s*[:=]\s*['\"]pi/[
 
 # Raw research caches are large and not snapshot material; the digests beside them are.
 EXCLUDE_REL = {"research/cc"}
+# `litwalk.py walk --out research/walk-<topic>.json` leaves the raw citation graph next to the
+# digest it produced, and the fun pass wrote 709 KB of it: every hourly publish blocked for a day
+# (task #1169, 2026-12-25). Same rule as `.litwalk-cache` — the digest ships, the raw dump does
+# not — and the pattern, not the filename, so the next walk cannot block it again.
+EXCLUDE_GLOB = {"research/walk-*.json"}
 
 # Rate: the peer is a top-15% regular contributor, not the median account and not the median
 # regular (owner, 2026-11-19: acting like a top 85-95% contributor is not a ban risk when the
@@ -392,6 +408,8 @@ def build_plan():
             r = f.relative_to(AGENT)
             if any(str(r) == d or str(r).startswith(d + "/") for d in EXCLUDE_REL):
                 continue
+            if any(r.match(g) for g in EXCLUDE_GLOB):
+                continue
             pairs.append((f, Path("agent") / r))
     for rel in DOTFILES:
         src = HOME / rel
@@ -548,6 +566,17 @@ def render(pairs):
     (DST / "docs" / "FUNDING.md").write_text(FUNDING_MD)
     if (AGENT / "PUBLISHING.md").exists():
         shutil.copy2(AGENT / "PUBLISHING.md", DST / "PUBLISHING.md")
+    # The snapshot's own statement of what it is: `pi-preflight` reads this marker to tell a reader's
+    # subset clone from the live harness, so a check that cannot run against a subset says `skipped`
+    # (and names SNAPSHOT.md) instead of failing on a tool the snapshot omits by design (task #1151).
+    # Written only here — the live tree never carries it, so an absent tool there is still a FAIL.
+    (DST / "agent" / "SNAPSHOT-MANIFEST.json").write_text(json.dumps({
+        "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "unshipped": UNSHIPPED,
+        "allowlisted": len(ALLOW),
+        "note": "this tree is a published subset; SNAPSHOT.md lists what is referenced but not "
+                "shipped, and pi-preflight prints `skipped` for a check that needs the live tree",
+    }, indent=1) + "\n")
     return changed
 
 

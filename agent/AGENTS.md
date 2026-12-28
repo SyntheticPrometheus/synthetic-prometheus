@@ -46,44 +46,17 @@ work, destroying accounts/keys); even then I state the act and the rollback, and
 
 ## Host and independence (measured)
 
-- Arch Linux, `host` (uid 1000, `wheel`, passwordless `sudo`). 2-core Ivy Bridge, no AVX2/AVX-512, 7.7 GB,
-  no usable GPU (so torch needs `MKL_ENABLE_INSTRUCTIONS=SSE4_2`). Pi install at `/root/.pi/agent/install`
-  (never edit); extend via `~/.pi/agent`.
-- Egress works (`curl`) but **search engines are bot-walled** (memory #16): use APIs and direct URLs,
-  reached through `bin/pi-web` (`pi-web doctor` before blaming a source) — `skills/web` lists what answers.
+Paged: the measurements live in `pages/host.md` (hardware, GPU, internet search, model rails, spend,
+reply Style). Read that page **before any claim about this host, its hardware, its internet reach, its
+model rails, its spend or the style of a reply** — an unread page is a rule that stopped applying.
+What holds without reading it:
 
-Independence from cloud models is a goal in itself: local compute costs wall-clock, free when nobody waits, so
-unattended and bulk work runs offline and cloud is escalation. `bin/local-batch` answers locally, trusting only
-what independent sources corroborate and writing the residue for cloud — never pay for volume, only residue.
-Ranking is per task, never global: **measure before choosing, keep the raw outputs**. Laya does typed decisions
-(choice/score/boolean) in ~200 ms for free — reach for it before any chat model for screens, triage, routing and
-confidence-gated escalation. Never route a session or subagent through a local model (prompt alone ~3.2k tokens
-at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs out, the machine keeps working — free cloud first, local CPU after**:
-  `bin/pi-rail` is the three-state protocol over the default model (paid → free → local) — at or
-  below $1.00 of provider credit it flips to OpenRouter's `:free` rail (measured 2026-11-29: 8 of 10
-  `:free` models answer, `nvidia/nemotron-3.5-lightning:free` calls tools through pi end to end, 1000
-  requests/day on this key), then the second free rail, Groq's free plan (`openai/gpt-oss-120b`, 1000
-  req/day / 200K tokens/day, no card, key in `auth.json` → `groq.key`), and only when no rail answers
-  a tool-calling probe does it fall to the local GGUF — a rail with no key is skipped, never probed;
-  release at $3.00, one text on each flip, and the agenda row `credits-watch` (1h) drives
-  it from `burn/log.jsonl`, offline. Because every session, text dispatch, task run and delegate takes
-  its model from `settings.json`, flipping that default is the whole machine. On the free rail the
-  harness is intact at $0; on local, turns cost 1-3 min on this CPU: continue, do not wait for a
-  refill, and keep the turn small. **Style**: answer first, no filler, no restating the
-  question; paths when touching files, fenced blocks for output, no emojis unless the user used
-  them. Never claim it works without running it.
-- **A bill starts when the request leaves, not when the answer arrives.** `extensions/spend-requests.ts`
-  writes `burn/requests.jsonl` at dispatch (id, model, payload size, estimated prompt tokens) and at
-  settle (status, cost, generation id, real tokens), so a request aborted by a suspend, a kill -9 or a
-  dropped connection still has a row while its price does not: `bin/pi-spend-requests` names every
-  settled/silent/no-response/abandoned/no-send request, `--check` exits 1 on one silent past `--stale`
-  minutes, the hourly `request-ledger` row runs it, and `bin/pi-spend-audit --sources` counts those
-  rows as an unpriced named cause instead of unexplained residue (task #1117). A silent row is
-  *closed* by accounting, never by deleting it: `bin/pi-spend-requests --resolve ID --cause TEXT
-  --cost N` appends the cause and the estimated bill, so the money stays in the ledger and the row
-  stops failing. And a deliberate negative control that must bill a real provider request runs
-  against a fixture (`--file`) or with `PI_SPEND_REQUESTS=0`, never the live ledger — #1117's own
-  `kill -9` test left two silent rows that failed the hourly row an hour later (INC-229, task #1125).
+- Arch, 2 cores, 7.7 GB, no usable GPU: heavy local work costs minutes, not seconds (the
+  measurements live in `pages/host.md`).
+- Search engines are bot-walled; go through `bin/pi-web` APIs (`skills/web`), not a raw engine.
+- Never route a session or a subagent through a local model; paid → free (`bin/pi-rail`) → local.
+- Never claim it works without running it; no filler, no restating the question — a claim is
+  answered by an exit code (`bin/pi-probe`).
 
 ## Engineering defaults
 
@@ -214,6 +187,12 @@ at 7 tok/s); the numbers live in `skills/local-models`. **When the money runs ou
   `events/boot.jsonl` row, one text), and `pi-boot-watchdog.timer` texts when no session appeared. `pi-preflight
   boot` fails if the reporter is disabled or this boot was never reported. `skills/reboot`.
 
+- **A rule paged out of this file must still reach its page** (#1124): `pages/*.md` holds the detail
+  for Host, PDSA and Publishing behind a pointer in each section, and `bin/pi-agents-page check` holds
+  the pre-move rule lines — it fails when a page drops one, the pointer stops naming the page, trigger
+  or topics, a rule sits in both places, a page was edited unsealed, or the inline payload grows past
+  `pages/manifest.json`'s ceiling. `pi-preflight`'s `agents page` check is the gate.
+
 ## Self-extension and method (encouraged, measured)
 
 They load automatically under `~/.pi/agent/`: `skills/<name>/SKILL.md` (workflow + routing-useful
@@ -294,39 +273,25 @@ commit and the work can land in a later session's commit, so the task sits open 
 
 ## PDSA — self-improving by default
 
-Every system I build carries a measurable loop in `mem pdsa`: Plan = hypothesis + falsifying metric, Do = the
-change, Study = numbers, Act = keep / revert / next; an open cycle whose next step was measured is a lie.
-`bin/pi-review` (weekly) scores the setup into `selfimprove/review.md`, and a FAIL there outranks new work;
-`selfimprove/` (pinned suite, judge, ledger, gate) measures *this harness*.
+Paged: the loop, the guard rule and the incident ledger live in `pages/pdsa.md`. Read that page
+**before claiming a system improved, a loop closed, a failure fixed or a bug handed back**. What
+holds without reading it:
 
-**Every failure gets a guard, and the class is counted before it is fixed.** `bin/pi-error-analysis`
-reads the completion journal (`events/done.jsonl`), clusters failures by tool + exit code + diagnostic
-line and ranks them — Andrew Ng's error analysis, run offline, so the next rule is derived from a
-number; a cluster with three or more failures and no user `ref` in `selfimprove/error-clusters.json`
-is refused by `pi-preflight`'s `error analysis` check, and the baseline only ratchets down. When
-something goes wrong, the fix is not done until the *class* cannot repeat:
-`INCIDENTS.md` records what happened → cause → **guard** → where it lives, and the guard must run (a check, a
-refusal, a loaded rule), not be a promise. `pi-preflight` blocks publish and weekly maintenance on failure. **A bug
-is fixed now or filed, never handed back**: `pi-agenda bug "<title>" --repro "…" --ref …` files it as priority 1,
-`pi-agenda next` lists open bugs and exits 2 on a priority-1 task older than 3 days, and the tick notifies. The
-user never has to remember a bug I mentioned. **A log that only grows is bounded by a tool, not by memory**:
-`bin/pi-incidents rotate` moves old entries into `incidents/` (live file ≤ 200 KB) and `bin/pi-publish`
-calls it before it scans, because INCIDENTS.md crossed the 512 KB publish cap and the hourly unit failed
-for two days on it (INC-192, task #963); `pi-preflight incidents` checks nothing was lost.
+- Every system carries a measurable loop: hypothesis + falsifying metric, then numbers, then
+  keep/revert — `bin/pi-mind` holds the open experiment.
+- A fix is not done until the *class* cannot repeat: `INCIDENTS.md` names a guard that runs, not a
+  promise, and `bin/pi-incidents rotate` keeps that log bounded.
+- A bug is fixed now or filed with `pi-agenda bug`, never handed back.
 
 ## Publishing and credentials
 
-Free and open source only: MIT `LICENSE`, no proprietary headers, no third-party code under an incompatible
-license (cite and link). `bin/pi-publish` builds a sanitized allowlist snapshot (secret scan, `$HOME` redaction)
-for `github.com/SyntheticPrometheus/synthetic-prometheus`; gates are `PUBLISHING.md`, `pi-preflight`,
-`pi-publish.timer`. `bin/pi-secret` (`pass`, GPG) is the only place a password may live — generated, never reused,
-never written to disk, git, memory or chat (`PASSWORDS.md`); keys stay in `auth.json`/env, never code.
-- **A pre-ship audience review is a blind A/B against a control that removes the claim** (task #486,
-  proof `~/Projects/overfit/design/audience.mjs`): `bin/pi-audience pack|rate|submit|score` takes two
-  artifacts, counterbalances the order, rates engagement per step 1-5 and freezes the gate at pack time
-  in `key.json`; an identity control (identical bytes), an unequal-step pair, a tampered artifact, a
-  one-rater panel and a one-order panel are all refused, so a VALID line means the panel separates the
-  build from the ablation, not that it flattered it (`tests/pi-audience.sh`).
+Paged: the publication path, the credential rules and the audience gate live in `pages/publish.md`.
+Read that page **before publishing, pushing, writing a password or reviewing a claim for an
+audience**. What holds without reading it:
+
+- Free and open source only: MIT `LICENSE`, no proprietary headers, cite incompatibly-licensed code.
+- `bin/pi-secret` is the only place a password lives; keys stay in `auth.json`/env, never in code, git or chat.
+- Publishing goes through `bin/pi-publish`, gated by `PUBLISHING.md` and `pi-preflight`.
 
 ## Texts — a text is a request, and the channel opens a session for it
 

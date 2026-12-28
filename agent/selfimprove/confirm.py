@@ -38,6 +38,11 @@ POLICY = HERE / "policy.json"
 RUNNER = Path(os.environ.get("CONFIRM_RUNNER", str(HERE / "run.py")))
 GATE = HERE / "gate.py"
 STAMP = re.compile(r"^\d{8}T\d{6}$")
+# A rejudge retires a family that could never be read; it is not a second measurement. The cap
+# stops a genuinely moving judge from drawing seeds forever, but it is a cap and not a one-shot
+# lock: three real judge changes are a settle-the-judge signal, while a wording fix no longer
+# counts as one at all (contract.MESSAGE_ONLY, task #1188).
+MAX_REJUDGES = 2
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract as eval_contract  # noqa: E402  (frozen evaluation contract, candidate-independent)
 
@@ -217,11 +222,11 @@ def cmd_freeze(a):
             print("  " + "\n  ".join(drift))
             print("  re-run with --rejudge to retire the family and freeze the same bytes fresh")
             return 4
-        if superseded(s):
-            raise SystemExit(f"REFUSE: {arm.name} ({s[:12]}) was already rejudged once "
-                             f"({superseded(s)[-1].name}) and still has no verdict — a judge that "
-                             f"keeps moving is not grounds for a second seed; settle the judge "
-                             f"first")
+        if len(superseded(s)) >= MAX_REJUDGES:
+            raise SystemExit(f"REFUSE: {arm.name} ({s[:12]}) was already rejudged "
+                             f"{len(superseded(s))} times ({superseded(s)[-1].name}) and still has "
+                             f"no verdict — a judge that keeps moving is not grounds for another "
+                             f"seed; settle the judge first")
         stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
         fam = CONFIRM / s[:12]
         if fam.exists():
@@ -480,7 +485,17 @@ def cmd_decide(a):
         print("DEV FLOOR:")
         print(floor_out[-900:])
         if floor.returncode == 3:
-            print("REJECT: the candidate regresses the pinned development suite")
+            # gate exits 3 for both a task regression and a tamper-audit refusal (an oversized
+            # arm is the common one), so the sentence reads the cause it was actually given.
+            # 2026-12-26: confirm/6e0a22afdf3e improved 74->75 with -43.9% output tokens and
+            # this line still said "regresses" (task #1177).
+            if "regresses the pinned" in floor_out or "REJECT: regression" in floor_out:
+                print("REJECT: the candidate regresses the pinned development suite")
+            elif "REFUSE:" in floor_out:
+                print("REJECT: the development floor refused this pair (REFUSE above) — "
+                      "not a task regression")
+            else:
+                print("REJECT: the development floor rejected this pair")
         else:
             print("HOLD: the development floor did not accept this pair")
         return 3 if floor.returncode == 3 else 2

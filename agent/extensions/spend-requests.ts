@@ -57,6 +57,103 @@ function payloadChars(payload: unknown): number {
 	}
 }
 
+
+/**
+ * Dispatch backstop (task #1193, measured 2026-12-27): a session read 23 screenshots as base64
+ * images. pi's compaction estimator counts every image as 4800 chars (1200 tokens, see
+ * `ESTIMATED_IMAGE_CHARS` in the installed pi), while those 23 were 26.4 M chars — so compaction
+ * never fired and a 26.5 MB / ~6.6 M-token request went to the wire. The session was killed at
+ * its wall clock with that request in flight: no response, no settle, one silent row. This keeps
+ * the newest screenshots and replaces older ones with a text placeholder so the payload fits;
+ * text is never touched. PI_PROMPT_BUDGET (default 4,000,000 chars) and PI_PROMPT_KEEP_IMAGES
+ * (default 2) override it. Exported so the pin in tests/pi-spend-requests.sh can call it.
+ */
+
+export const DEFAULT_BUDGET_CHARS = Number(process.env.PI_PROMPT_BUDGET || 2_000_000);
+export const KEEP_IMAGES = Number(process.env.PI_PROMPT_KEEP_IMAGES || 2);
+export const PLACEHOLDER =
+	"[screenshot omitted: prompt budget; re-read the file if it is still needed]";
+
+type Slot = { parent: Record<string, unknown> | unknown[]; key: string | number; node: unknown };
+
+function isImageBlock(node: unknown): boolean {
+	if (!node || typeof node !== "object") return false;
+	const n = node as Record<string, any>;
+	if (n.type === "image_url" && n.image_url) return true;
+	if (n.type === "input_image" && n.image_url) return true;
+	if (n.type === "image" && (n.source || n.data)) return true;
+	return false;
+}
+
+/** Walk the payload in order, collecting every image block with the slot that holds it. */
+function collectImages(value: unknown, out: Slot[], parent?: Record<string, unknown> | unknown[], key?: string | number): void {
+	if (isImageBlock(value) && parent !== undefined && key !== undefined) {
+		out.push({ parent, key, node: value });
+		return;
+	}
+	if (Array.isArray(value)) {
+		for (let i = 0; i < value.length; i++) collectImages(value[i], out, value, i);
+	} else if (value && typeof value === "object") {
+		for (const k of Object.keys(value as Record<string, unknown>)) {
+			collectImages((value as Record<string, unknown>)[k], out, value as Record<string, unknown>, k);
+		}
+	}
+}
+
+function replaceSlot(slot: Slot, replacement: unknown): void {
+	if (Array.isArray(slot.parent)) slot.parent[slot.key as number] = replacement;
+	else (slot.parent as Record<string, unknown>)[slot.key as string] = replacement;
+}
+
+export type BudgetResult = {
+	payload: unknown;
+	before_chars: number;
+	after_chars: number;
+	images_dropped: number;
+};
+
+/**
+ * Pure: same payload and options give the same output. Returns null when the payload is already
+ * inside the budget, so a normal request is never rewritten.
+ */
+export function enforceBudget(
+	payload: unknown,
+	maxChars = DEFAULT_BUDGET_CHARS,
+	keepImages = KEEP_IMAGES,
+): BudgetResult | null {
+	let before = 0;
+	try {
+		before = JSON.stringify(payload ?? null).length;
+	} catch {
+		return null;
+	}
+	if (before <= maxChars) return null;
+
+	const slots: Slot[] = [];
+	collectImages(payload, slots);
+		// Replace the oldest images first and stop the moment the payload fits: the newest screenshots
+	// are the ones the next turn is about, and a hard "keep N" could still leave a request over the
+	// window. Past the keep limit the newest are dropped too — a request that cannot fit fails
+	// entirely, which costs more than the screenshot did.
+	const size = () => {
+		try {
+			return JSON.stringify(payload ?? null).length;
+		} catch {
+			return before;
+		}
+	};
+	const cap = Math.max(0, slots.length - Math.max(0, keepImages));
+	let dropped = 0;
+	let after = size();
+	// Trim to the keep limit once trimming has started, and past it only while still over budget.
+	while (dropped < slots.length && (after > maxChars || dropped < cap)) {
+		replaceSlot(slots[dropped], { type: "text", text: PLACEHOLDER });
+		dropped += 1;
+		after = size();
+	}
+	return { payload, before_chars: before, after_chars: after, images_dropped: dropped };
+}
+
 export default function spendRequests(pi: ExtensionAPI) {
 	if (process.env.PI_SPEND_REQUESTS === "0") return;
 	const pending: Pending[] = [];
@@ -65,8 +162,13 @@ export default function spendRequests(pi: ExtensionAPI) {
 	const proc = `${process.pid}-${randomUUID().slice(0, 8)}`;
 
 	pi.on("before_provider_request", async (event, ctx) => {
-		const payload = event.payload as Record<string, unknown> | null | undefined;
-		const chars = payloadChars(payload);
+		const original = event.payload as Record<string, unknown> | null | undefined;
+		const chars = payloadChars(original);
+		// A payload past the budget is sent anyway unless trimmed here: pi's estimator prices an
+		// image at 4800 chars regardless of its real size, so compaction cannot see the 26 MB of
+		// screenshots that produced the silent row this backstop was built for (#1193).
+		const budget = enforceBudget(original);
+		const payload = (budget?.payload ?? original) as Record<string, unknown> | null | undefined;
 		const rec: Pending = {
 			id: randomUUID(),
 			ts: new Date().toISOString(),
@@ -86,7 +188,11 @@ export default function spendRequests(pi: ExtensionAPI) {
 			session: ctx?.sessionManager?.getSessionFile?.() ?? null,
 			payload_chars: chars,
 			prompt_tokens_est: Math.ceil(chars / 4),
+			...(budget
+				? { payload_chars_sent: budget.after_chars, images_dropped: budget.images_dropped }
+				: {}),
 		});
+		return budget?.payload;
 	});
 
 	pi.on("after_provider_response", async (event) => {

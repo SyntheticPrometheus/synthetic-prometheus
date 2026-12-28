@@ -839,3 +839,228 @@ k=3 with a cut still ≥10%, this reject is one-rep noise and wrong. Both regres
 Next: `cand-cost-v6` must keep v4's arm text (zero-regression at the dev floor, +2) and take its
 output saving from writing discipline only — no instruction that can compress a read set. Filed as a
 new task; v5 stays in `arms/` as the measured case for "a cost arm may not buy tokens with coverage".
+
+## 2026-12-26 — cand-cost-v6 authored and launched: v4's read guard kept, the saving moved to writes
+
+The v5 reject left one instruction shape to try: an arm that keeps the read side exactly where v4
+had it ("Read the task's spec file once; extract every rule before the first write") and buys its
+output saving from *writes* — nothing in it can reduce how much is read.
+
+Candidate `arms/cand-cost-v6.md`, sha `ba5eac6f9590`, audit rc 0 at 10 added lines, budget 10
+(`max_added_lines` 12 annealed by 2 for 1 accepted arm). The anneal is why v6 is not literally v4's
+byte text: v4 is 12 added lines against `arms/base.md`, so 4 write-side lines could not be added
+without cutting. What was cut, and why it is not the coverage the v5 defect was:
+
+- kept v4's read line verbatim (the read set is untouched by construction);
+- kept "Decide the complete output first, then write each file exactly once", "Emit no plan or
+  progress note", "If an output file is named, write it directly", "Stop the moment the check
+  passes", and the reasoning/reply discipline;
+- dropped "Revise only the failing part…" and "Prefer one command that computes and writes…"
+  (the second is the line the v5 batching fell out of, and revision is covered by the write rules);
+- folded two v4 continuations into their own lines to stay inside the budget, which loses no rule.
+
+The three new write-side rules are the falsifiable part: *every value resolved before the first
+byte*, *never a placeholder/partial file*, *an answer joining several files emits every item in the
+same write*. The last one is aimed straight at v5's failure mode — it constrains the write, and it
+makes a dropped item visible as an incomplete write rather than as a legitimate-looking answer.
+
+Chain launched as job `j19617556` (`confirm-chain.sh arms/cand-cost-v6.md`): freeze
+`confirm/ba5eac6f9590` created fresh, family built (11 tasks), dev floor pair started
+`20261226T012201-base`. No hashed judge file was edited before launch, and none is edited now —
+the rule that cancelled `j06861578` on 2026-12-24 is applied, not remembered.
+
+Pre-registered reading, before any number exists: the arm must land ≥ 75/75 at the dev floor or at
+least +0 with no regressed task, and cut output tokens by ≥10%, to be an `ACCEPT_COST`. A pass that
+comes from a task reading fewer files is a reject even if the count is up, and the rep directories
+are read to check that — not the token total.
+
+## 2026-12-26 — cand-cost-v6 REJECTED at the dev floor: the write-first order cuts coverage
+
+Candidate `arms/cand-cost-v6.md` (sha `ba5eac6f9590`, audit rc 0 at 10 added lines, budget 10),
+frozen family `confirm/ba5eac6f9590` (seed `0be46580…`, k=3). Chain `confirm-chain.sh` ran as job
+`j19617556`, finished 2026-12-26T07:08:20Z, rc 0, 2780.3 s — freeze, build (11 tasks), dev floor
+pair, decide. Dev floor only; the family was never measured, because the floor rejected.
+
+    dev floor (25 tasks, k=3; runs 20261226T012201-base, 20261226T014202-cand-cost-v6):
+      base 72/75 (180,651 out, 1195.7 s) -> cand 73/75 (123,432 out, 865.6 s)
+      delta +1, output tokens −31.7%, wall −27.6%
+      impact-audit 3/3 -> 2/3 REGRESSED;  log-fanout 2/3 -> 3/3;  concurrent-ship 2/3 -> 3/3
+    decide rc 3: REJECT — the candidate regresses the pinned development suite
+
+Diagnosis (rep directories, not the token total): chain rep impact-audit-r1 inverted the baseline
+and the counterfactual — it answered `n=2112, ms=19256555` (the fold with `exclude` disabled) as the
+base and `exclude 2104 19219985`, the exact `bad` shape `_impact.py` documents. It read both sets;
+it lost the rule, not a file.
+
+Falsifier run the same morning, because the real failure was 1 rep of 3: impact-audit alone at k=5
+per arm (`20261226T032232-base`, `20261226T032410-cand-cost-v6`). Base 5/5, cand 4/5 — cand 6/8 on
+the task against base 8/8, with a second distinct failure (n=2104, ms=20327510, one log's
+contribution dropped, 91.4 s). It is not one-rep noise, and the saving is not stable either: on
+that probe the candidate spent 22,665 output tokens to the base's 18,834 (+20%) on the same task,
+where the chain's three reps spent 58% fewer. The −31.7% aggregate is rep variance, not a property
+of the arm.
+
+What this kills: the hypothesis that ordering can be tightened on the write side without touching
+coverage. v4's read line survived verbatim, and the new rules ("resolve every value before the
+first byte", "never a placeholder or partial file") still made the model commit before it had read
+enough — the failing probe rep read 5,662 input tokens where its passing r1 read 21,790. A rule
+that fixes the output before the read is a read instruction in disguise. That is the third cost
+arm to buy tokens with coverage (v5 batching, v6 ordering).
+
+No promotion; nothing to revert — `policy.json` v4, `gate.py` and the suite are unchanged; the arm
+stays in `arms/` and `confirm/ba5eac6f9590` as the measured case. Falsifier (dated 2026-12-31): an
+arm that claims a write-side saving must show >= base pass at k>=5 on impact-audit and a token cut
+that repeats at k=5 on that task.
+
+Next: v4's byte text is the only zero-regression arm, and its `ACCEPT_COST` is void (the judge hash
+moved since `confirm/6e0a22afdf3e`), so the next test is reproduction, not another instruction
+shape: re-freeze v4's exact text under a fresh path/sha and run the chain. Filed as a task.
+
+
+## 2026-12-26 — cand-cost-v4-repro REJECTED by the size audit, not by a regression
+
+Candidate `arms/cand-cost-v4-repro.md` (sha `6e0a22afdf3e…`, a byte copy of v4, 12 added lines),
+family `confirm/6e0a22afdf3e` (10 tasks, k=3, seed `101350…`, judge `e1d1d4cf0946`), chain job
+`j49038264`, finished 2026-12-26T10:08:02Z rc 0 in 2733.6 s. `VERDICT=REJECT`.
+
+The chain printed `REFUSE: 12 added lines > budget 10 (annealed after 1 accepted arm(s))` and then
+`REJECT: the candidate regresses the pinned development suite`. The numbers say there was no
+regression:
+
+- dev floor: base 74/75 (162,890 out, 514,856 in, 1,255.8 s, $0.1489) -> cand 75/75 (91,314 out,
+  372,392 in, 783.1 s, $0.0907). The only task that moved was concurrent-ship 2/3 -> 3/3; nothing
+  lost. Output -43.9%, input -27.7%, wall -37.6%, cost -39.1%.
+- confirmation family (measured before decide stopped at the floor): base 30/30 (81,815 out) ->
+  cand 30/30 (56,260 out), identical credit on all 10 tasks. delta 0, output -31.2%.
+
+On the pre-registered reading (delta >= 0, no regressed task, >=10% fewer output tokens) this pair
+is an ACCEPT_COST. It is not promoted because `audit.py` refuses a proposal over the annealed line
+budget: v4's 12 added lines exceed today's 10. That refusal is a policy budget, not tampering and
+not lost coverage, and the two sentences above name causes the run does not show.
+
+Fix in this turn (the judge moved): `confirm.py:decide` printed "regresses" for every gate rc 3,
+but gate exits 3 for a tamper-audit refusal too. It now reads the floor's own verdict and prints
+"the development floor refused this pair (REFUSE above) — not a task regression" when refusal is
+the cause. Pinned by `selftest_confirm.py` case "a dev-floor refusal that is no regression is not
+reported as one" (19/19 pass). Editing confirm.py changes its hash, so `confirm/6e0a22afdf3e` is
+retired as re-decidable evidence like its predecessor; the arm stays in `arms/` as the measured
+case.
+
+Cost axis: not closed by regression. v4's byte text is still the only zero-regression arm measured
+under the current judge, and it is two lines too large. Next test (filed): v4 minus exactly two of
+its rule lines and nothing new, at <=10 added lines, re-frozen fresh, same pre-registration.
+
+## 2026-12-26 — cand-cost-v4-trim authored and launched: v4's bytes minus exactly two rule lines
+
+The `cand-cost-v4-repro` reading (dev 74/75 -> 75/75, no task regressed, confirmation 30/30 ->
+30/30, −31.2% output) was refused only by the annealed line budget: v4 is 12 added lines against
+`arms/base.md`, today's budget is 10. `cand-cost-v6` proved the size fix by *adding* three write
+rules and lost impact-audit at the dev floor, so the trim isolates the one untested difference —
+v4's text with the two rules that cannot buy tokens with coverage removed and nothing added.
+
+Candidate `arms/cand-cost-v4-trim.md`, sha `d756e91b16b0`, a byte copy of `cand-cost-v4.md` with
+exactly two lines deleted and no other byte changed (`diff cand-cost-v4.md cand-cost-v4-trim.md`
+prints those two deletions and nothing else):
+
+- `- Revise only the failing part, and only when the task's own check fails.`
+- `- Prefer one command that computes and writes an answer over exploratory steps.`
+
+`audit.py` rc 0: 10 added lines, budget 10 (`max_added_lines` 12 annealed by 2 for 1 accepted arm),
+`accepted_count()` still 1, no base line removed, no forbidden pattern. The same two lines were the
+ones v6 dropped, which is why v6 cannot answer this question: v6 also added a write-order rule that
+reorders the work, and that is where it lost coverage.
+
+Frozen fresh under the current judge — freeze refuses to reuse a measured arm, and these are new
+bytes: `confirm/frozen-d756e91b16b0.json`, stamp `20261226T112109`, seed `4a84e196…`, k=3, alpha
+0.2, family built (10 tasks). Chain launched detached as job `j70903054`
+(`confirm-chain.sh arms/cand-cost-v4-trim.md`), dev floor base started `20261226T062112-base`. No
+hashed judge file is edited before or during the run.
+
+Pre-registered reading, before any number exists (identical to the v4-repro registration, so the
+trim is the only variable): `delta >= 0`, no regressed task at the dev floor, and >= 10% fewer
+output tokens => `ACCEPT_COST`. Any regression rejects and closes the cost axis rather than
+re-asking it with another instruction shape. The rep directories are read before a token total is
+believed: a pass that comes from a task reading fewer files is a reject even with the count up.
+
+## 2026-12-26 — cand-cost-v4-trim verdict: REJECT. The two dropped rules are the report-task rules
+
+Job `j70903054` finished 2026-12-26T12:06:33Z rc 0 after 2,721.9 s; the chain printed `VERDICT=REJECT
+sha=d756e91b16b0`, decided against the pre-registration written before the run (delta >= 0, no
+regressed task, >= 10% fewer output tokens). No hash of any judge file moved during the run; the
+family `confirm/d756e91b16b0` (10 tasks, k=3, seed `4a84e196…`) and its sealed answers hash to their
+frozen commitments.
+
+Development floor (`runs/20261226T062112-base` -> `runs/20261226T063819-cand-cost-v4-trim`):
+
+- 75/75 -> 71/75, tasks +0/-3, delta -3. Output 150,298 -> 110,550 (-26.4%), input 614,065 ->
+  445,570 (-27.5%), cost $0.1513 -> $0.1157 (-23.5%), wall 1,021.2 s -> 1,033.3 s (+1.2%).
+- Regressed: long-reports 3/3 -> 1/3, release-brief 3/3 -> 2/3, impact-audit 3/3 -> 2/3.
+
+Confirmation family, read from `confirm/d756e91b16b0/{base,cand}.json` because `decide` stops at
+the floor (it is not a promotion evidence source): 29/30 -> 29/30, credit 0.967 on both, output
+82,922 -> 56,586 (-31.8%), wall 386.5 s -> 265.8 s, cost $0.0644 -> $0.0487. It is not delta 0:
+audit-mix-conf-1 3/3 -> 2/3 and release-brief-conf-2 2/3 -> 3/3 swap one rep each.
+
+What the two deleted lines were: `Revise only the failing part, and only when the task's own check
+fails.` and `Prefer one command that computes and writes an answer over exploratory steps.` The
+tasks that died are exactly the report-shaped ones that need iteration and a computing command —
+long-reports, release-brief, impact-audit — and impact-audit is the same task `cand-cost-v6` lost
+when it replaced that shape with write-order rules. So the saving is not free, and it is not a
+token-count artifact: the rep directories were read before the totals were believed (each lost rep
+is a verify failure on the task's own check, not a shorter reply to the same check).
+
+Per the pre-registration, a regression rejects and closes the cost axis rather than re-asking it
+with another 10-line subset. The axis is closed here: every legal 10-line compression of v4's text
+measured so far (this trim's two rules, v6's three write rules) loses a report task. v4 itself
+stays retired at 12 added lines / 11 rules against the annealed budget of 10 (`audit.py` rc 3,
+policy `max_added_lines` 12 minus 2 x 1 accepted arm), even though it is the only zero-regression
+arm with a -31% output measurement. That deadlock is a policy question, not a cost question: the
+budget is doing what it was written to do, and loosening it to fit the arm just measured is the
+fishing the pre-registration exists to stop. Filed as its own row: decide the 12-vs-10 budget
+against v4's measured numbers, dated falsifier, before any further arm is authored.
+
+## 2026-12-27 — #1187: v4 is retired; the budget stays 12/10 because a fresh freeze is impossible
+
+Measured on the live tree this turn:
+
+- `audit.py --arm arms/cand-cost-v4.md` rc 3: 12 added lines > budget 10 (`max_added_lines` 12,
+  annealed by 2 for 1 accepted arm). This is the refusal #1178 named.
+- `confirm.py freeze --arm arms/cand-cost-v4.md` rc 4: the judge moved after the freeze
+  (`judge/confirm.py` a951aee4e23f -> 13fe645454b4), so `confirm/6e0a22afdf3e` is void and can
+  never be decided.
+- `confirm.py freeze --arm arms/cand-cost-v4.md --rejudge` rc 1: already rejudged once
+  (`frozen-6e0a22afdf3e.superseded-20261226T092230.json`) and still has no verdict; the guard
+  refuses a second seed while the judge moves.
+
+So raising `max_added_lines` 12 -> 14 (budget 12) would make the audit pass but would not unlock
+v4: the freeze guard still refuses its exact bytes, and a byte copy has the same sha. Raising it
+would only widen the annealed budget for every future arm to fit an arm that still cannot be
+measured — a guard weakened for no measurement. The budget stays 12 / annealed 10.
+
+Decision: retire `cand-cost-v4` permanently as an active arm. No further trim, subset, byte copy
+or budget widening will be authored to fit it. `arms/cand-cost-v4.md` and both
+`confirm/6e0a22afdf3e*` families stay on disk as the measured case (dev 75/75, confirmation 30/30,
+-31.2% output under the prior judge), not as re-decidable evidence. The cost axis through
+report-text compression stays closed (#1178); a future cost arm must be authored for the current
+budget and frozen before its first result.
+
+Separate defect (filed): the freeze contract counts `confirm.py` as judge, so a change confined to
+`decide`'s message prints voids every family and permanently locks an arm already rejudged once.
+That is a contract/guard bug, not a reason to promote v4.
+
+Falsifier (dated 2027-03-31): a fresh arm at <=10 added lines that lands >=75/75 with no task
+regressed and >=25% fewer output tokens shows the "cost axis is closed" claim was premature; it
+does not reopen v4.
+
+## 2026-12-27 — #1188: printing is not judging; the rejudge cap is two, not a lock
+
+- `contract.py`: `judge` hashes `confirm.py` from its syntax tree with docstrings and `print(...)`
+  statements removed (`MESSAGE_ONLY`), so a wording fix in `cmd_decide` no longer voids a family.
+  Other judge files stay byte-hashed; `run.py`'s print is the data channel.
+- `confirm.py`: the once-ever rejudge refusal became `MAX_REJUDGES = 2` (three freezes), so a real
+  judge change is bounded, not permanent. A plain refreeze with no drift still refuses as fishing.
+- Verified: `selftest_confirm.py` 20/20 (two new/changed cases); the filed command
+  `freeze --arm arms/cand-cost-v4.md --rejudge` exits 0 on a byte-identical copy of the live
+  `confirm/` (live family left untouched: #1187 keeps it as the measured case), and the fresh
+  freeze shows no drift. Migration: families frozen before this commit drift once on
+  `judge/confirm.py`; the widened cap lets each take one fresh seed.

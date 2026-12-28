@@ -1,0 +1,27 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/yKoN1AzJVQUNU98QATZ3jBWbBe4</id>
+  <title>arXiv Query: search_query=&amp;id_list=2209.02308&amp;start=0&amp;max_results=1</title>
+  <updated>2026-12-25T16:32:33Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=&amp;start=0&amp;max_results=1&amp;id_list=2209.02308" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>1</opensearch:itemsPerPage>
+  <opensearch:totalResults>1</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2209.02308v1</id>
+    <title>Is it Fun?: Understanding Enjoyment in Non-Game HCI Research</title>
+    <updated>2022-09-06T09:02:28Z</updated>
+    <link href="https://arxiv.org/abs/2209.02308v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2209.02308v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>An experience of fun can be an important factor for validating the value of games. Research on non-game HCI has been attempted to measure the enjoyment of work. However, a majority of the studies do not discuss the importance and value of the result. It is not clear as to how the term fun is understood in a non-game context. To analyze this shortcoming, we reviewed extant studies, and explored as to how researchers determine if the value of an activity is fun. Consequently, we discussed and categorized the usage of the terms and analyzed the methodologies that are used in extant studies that evaluate the effects of fun and related terms. To gain a better understanding of fun in HCI, we provided several directions that can be discussed for strengthening enjoyable HCI research beyond applications involving games.</summary>
+    <category term="cs.HC" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2022-09-06T09:02:28Z</published>
+    <arxiv:primary_category term="cs.HC"/>
+    <author>
+      <name>Michinari Kono</name>
+    </author>
+    <author>
+      <name>Koichi Araake</name>
+    </author>
+  </entry>
+</feed>

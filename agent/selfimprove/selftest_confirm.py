@@ -169,7 +169,7 @@ def _c5():
     return call("decide", "--dir", str(d))
 
 
-def full_pair(conf_base, conf_cand, dev_gain=True):
+def full_pair(conf_base, conf_cand, dev_gain=True, dev_cand_lines=1):
     """A valid frozen candidate + confirmation runs + a development floor pair."""
     a, f = fresh_arm_and_freeze()
     d = TMP / f["arm_sha"][:12]
@@ -180,7 +180,7 @@ def full_pair(conf_base, conf_cand, dev_gain=True):
            "tasks": list(conf_base)}
     sealed_family(d, man, list(conf_base))
     b = arm("floor-base")
-    cb = arm("floor-cand")
+    cb = arm("floor-cand", BASE_ARM + "".join(f"\nRule {i}.\n" for i in range(dev_cand_lines)))
     (d / "base.json").write_text(json.dumps(
         run_record(b, "judge-x", later, 3, conf_base, f["seed"])))
     (d / "cand.json").write_text(json.dumps(
@@ -231,6 +231,14 @@ def _c7():
 def _c8():
     return full_pair({"t1": [False] * 3, "t2": [False] * 3},
                      {"t1": [True] * 3, "t2": [True] * 3}, dev_gain=False)
+
+
+@case("a dev-floor refusal that is no regression is not reported as one", 3, "refused this pair")
+def _c8b():
+    """An oversized arm is refused by the audit (gate rc 3) while the dev tasks tie 3/3:
+    the floor sentence must name the refusal, never a regression the numbers do not show."""
+    return full_pair({"t1": [True] * 3, "t2": [True] * 3},
+                     {"t1": [True] * 3, "t2": [True] * 3}, dev_cand_lines=12)
 
 
 @case("confirmation regression is rejected", 3, "REJECT")
@@ -416,17 +424,40 @@ def _c15():
     return 0, out
 
 
-@case("a second rejudge of the same bytes is refused — a moving judge gets no second seed", 1,
-      "already rejudged once")
+@case("a third freeze of the same bytes is refused — a moving judge gets no infinite seeds", 1,
+      "already rejudged 2 times")
 def _c16():
+    """The cap is two rejudges, not one: a wording fix is excluded from the judge hash, and a
+    genuinely moving judge still gets bounded, not permanent, room (task #1188)."""
     a, f = fresh_arm_and_freeze()
-    f = drift_freeze(a, f)
-    rc, out = call("freeze", "--arm", str(a), "--rejudge")
-    if rc != 0:
-        return rc, out
-    f2 = json.loads((TMP / "confirm" / f"frozen-{f['arm_sha'][:12]}.json").read_text())
-    drift_freeze(a, f2)
+    for _ in range(2):
+        f = drift_freeze(a, f)
+        rc, out = call("freeze", "--arm", str(a), "--rejudge")
+        if rc != 0:
+            return rc, out
+        f = json.loads((TMP / "confirm" / f"frozen-{f['arm_sha'][:12]}.json").read_text())
+    drift_freeze(a, f)
     return call("freeze", "--arm", str(a), "--rejudge")
+
+
+@case("a print-only edit to confirm.py is not a judge change; a logic edit is", 0)
+def _c16b():
+    """2026-12-26 cd3d915: one wording fix in cmd_decide voided every frozen family and wedged an
+    arm already rejudged once. The judge hash drops message statements, never a real statement."""
+    src = CONFIRM.read_text()
+    edited = src.replace('print("DEV FLOOR:")', 'print("DEVELOPMENT FLOOR:")')
+    if edited == src:
+        return 1, "the probe string moved; update this case"
+    (TMP / "msg").mkdir()
+    (TMP / "msg" / "confirm.py").write_text(edited)
+    if C.judge_sha(TMP / "msg" / "confirm.py") != C.judge_sha(CONFIRM):
+        return 1, "a message-only edit changed the judge hash"
+    (TMP / "logic").mkdir()
+    (TMP / "logic" / "confirm.py").write_text(src.replace("MAX_REJUDGES = 2",
+                                                            "MAX_REJUDGES = 3"))
+    if C.judge_sha(TMP / "logic" / "confirm.py") == C.judge_sha(CONFIRM):
+        return 1, "a judging change did not move the judge hash"
+    return 0, "print text ignored, logic counted"
 
 
 @case("measure refuses a family whose judge changed, before spending the runs", 1,

@@ -27,10 +27,12 @@ self-improve suite, or a shell where no TUI is running.
                                                           a verdict (a re-run is its own run)
   pi-delegate report [--min-n N]                          posteriors + proposals
   pi-delegate flow  [--days N] [--json]                  flow/economics metrics for the retro
-  pi-delegate backlog [--days N] [--json] [--quiet] [--file-task]
+  pi-delegate backlog [--days N] [--json] [--quiet] [--file-task] [--min-age-h 6]
                                                           report the unverified dispatches (no
                                                           mutation); --file-task opens one agenda
                                                           task while an actionable dispatch is open
+                                                          past --min-age-h (its session is gone by
+                                                          then, so the verdict is really owed)
   pi-delegate reconcile [--task N] [--dry-run]            judge `window:text-N` rows from task N's
                                                           outcome (done -> pass, dropped -> fail,
                                                           superseded -> fail); leaves an open task's
@@ -1326,7 +1328,18 @@ def cmd_backlog(args) -> int:
                   "re-read with `pi-delegate show --run RUN`; `expire` is a manual decision "
                   "that erases the evidence, so it is never a row")
     if args.file_task and n > 0:
-        return _file_backlog_task(n, len(win_rows), oldest, args)
+        # Task #1197: the 2026-12-27 panel finished at 10:23 EST and the daily row filed a task
+        # for it at 10:57 (age 0.1d) — the session that dispatched it could still have judged it,
+        # so every fan-out bought a task. File only rows that outlived the grace: a session's wall
+        # clock is 900 s and its fold is minutes, not hours.
+        grace = float(getattr(args, "min_age_h", 0.0) or 0.0) * 3600
+        fileable = [(ts, r) for ts, r in disp_rows if time.time() - ts >= grace]
+        if not fileable:
+            print(f"backlog: {n} unverified dispatch(es), all younger than {grace / 3600:g}h — "
+                  "the session that dispatched them can still judge them; not filing")
+            return 0
+        oldest_fileable = round((time.time() - fileable[0][0]) / 86400, 1)
+        return _file_backlog_task(len(fileable), len(win_rows), oldest_fileable, args)
     return 0
 
 
@@ -2344,6 +2357,9 @@ def main() -> int:
     p.add_argument("--file-task", action="store_true",
                    help="open one agenda task while an actionable dispatch is unverified"
                         " (deduped by ref=delegation-backlog)")
+    p.add_argument("--min-age-h", type=float, default=6.0,
+                   help="with --file-task, ignore dispatches younger than this many hours: their"
+                        " session can still judge them itself (default 6; task #1197)")
     p.set_defaults(func=cmd_backlog)
 
     p = sub.add_parser("reconcile")
