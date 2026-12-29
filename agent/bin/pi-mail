@@ -27,6 +27,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -106,6 +107,32 @@ def atom_messages(sender=None, minutes=None):
     return out
 
 
+# ---------------------------------------------------------------- web transport (full bodies)
+
+
+def web_payload(query):
+    """The search page of Gmail's own UI, with the session cookies. It carries whole message bodies
+    in its initial payload, where the Atom summary stops at ~200 chars."""
+    url = "https://mail.google.com/mail/u/0/h/?s=q&q=" + urllib.parse.quote(query) + "&v=c"
+    req = urllib.request.Request(url, headers={
+        "Cookie": firefox_cookies(), "User-Agent": UA, "Referer": "https://mail.google.com/",
+    })
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def web_bodies(html, contains):
+    """Escaped body fragments around `contains`, in payload order (oldest first)."""
+    pat = r"([^\"\\]{20,8000}?" + re.escape(contains) + r"[^\"\\]{0,300})"
+    out = []
+    for m in re.finditer(pat, html, re.I):
+        try:
+            out.append(m.group(1).encode().decode("unicode_escape", "replace"))
+        except Exception:
+            out.append(m.group(1))
+    return out
+
+
 # ---------------------------------------------------------------- IMAP transport (app password)
 
 
@@ -168,13 +195,34 @@ def find_code(text, n):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["check", "latest", "otp", "wait"])
+    ap.add_argument("cmd", choices=["check", "latest", "otp", "wait", "body"])
+    ap.add_argument("--query", help="body/inbox search term (web transport)")
+    ap.add_argument("--contains", default="verification code", help="phrase the full body must contain")
     ap.add_argument("--from", dest="sender")
     ap.add_argument("--minutes", type=int, default=30)
     ap.add_argument("--n", type=int, default=5)
     ap.add_argument("--len", type=int, default=6)
     ap.add_argument("--timeout", type=int, default=300)
     a = ap.parse_args()
+
+    if a.cmd == "body":
+        if not a.query:
+            print("pi-mail body: --query is required", file=sys.stderr)
+            return 2
+        try:
+            found = web_bodies(web_payload(a.query), a.contains)
+        except Exception as e:
+            print(f"pi-mail: web transport failed: {e}", file=sys.stderr)
+            return 2
+        if not found:
+            print(f"pi-mail: no full body containing *{a.contains}* for q={a.query!r}", file=sys.stderr)
+            return 3
+        for i, text in enumerate(found, 1):
+            print(f"--- [{i}/{len(found)}]\n{re.sub(r'\\s+', ' ', text).strip()[:1200]}")
+        codes = list(dict.fromkeys(re.findall(re.escape(a.contains) + r"[^0-9]{0,20}(\d{6})", " ".join(found), re.I)))
+        if codes:
+            print(f"--- distinct codes in the payload (payload order is not chronological): {' '.join(codes)}")
+        return 0
 
     pw = secret("google/imap-app-password")
     if pw:

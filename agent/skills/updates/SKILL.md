@@ -15,7 +15,7 @@ Three parts, each one a thing that runs:
 |---|---|---|
 | `bin/pi-update check` | fresh sync dbs in a throw-away dbpath, pending counts, pi vs npm, age | interactive + `--json` |
 | `bin/pi-update apply --detach` | the real upgrade, as a detached `pi-done` job | `updates` agenda row, weekly |
-| `bin/pi-update status` | offline state/markers, exit 1 on attention | `pi-preflight` (`updates`) |
+| `bin/pi-update status` | offline state/markers, exit 1 on attention; a marker older than 2d also files one agenda task (dedup per marker ts) | `pi-preflight` (`updates`) |
 | `tests/pi-update.sh` | pins the decision logic against a fake root | `pi-tool check` |
 
 ## The weekly row (automatic)

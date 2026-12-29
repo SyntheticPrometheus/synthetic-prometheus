@@ -10,58 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-141.md` — INC-101 to INC-141, 44 entries
-
-## INC-142 — mem consolidate superseded unrelated memories on an entity+word match (2026-12-06, memory-consolidate row)
-
-- **What**: the 7d `memory-consolidate` row ran `mem consolidate` and reported 15 supersessions;
-  the store held 78. Measured: 64 of them were unrelated rows, demoted only, including pinned CORE
-  rules — "Reboot boots UEFI Arch entry first" (superseded by a display-resume bisect, body cosine
-  0.459), "a skill name plus a topic is that skill's task" (by the testing-cleanup rule, 0.291),
-  "never call the human 'owner'" (by the local-models-speed note, 0.022). Pinned #236 was already
-  demoted the same way by an explicit add.
-- **Cause**: the supersede gate was `same entity` AND `CUE_NEW` in the new body AND (`CUE_OLD` in
-  the old body OR jaccard > 0.5). `CUE_NEW` is `now|currently|no longer|instead|…` and `CUE_OLD`
-  is `previously|used to|was|…`: nearly every technical note contains one of each, so **sharing one
-  entity was sufficient**. Nothing measured whether the two rows were about the same subject.
-  Supersession writes `valid_to`/`superseded_by`, which drops a row from `prior()` (1.0 -> 0.25),
-  from recall ranking and from the pinned CORE block `mem brief` prints.
-- **Fix**: `SUP_COS = 0.72` — a candidate pair must be about the same subject, measured as cosine
-  between the two stored MiniLM embeddings, and a pinned row can no longer be superseded by
-  consolidate at all. The 64 false rows were un-superseded (`valid_to`/`superseded_by` cleared,
-  `supersedes` edges deleted, one `supersede-revert` event each): live rows 650 -> 637.
-- **Guard, and it runs**: `tests/mem-consolidate-dryrun.sh` now adds a third memory that shares
-  the fixture entity and carries both cues but is about a different subject; it asserts
-  `"superseded": 0` on the dry run and on the real run. That fixture reported `superseded: 1` under
-  the old `mem.py` and 0 under the new one; 6/6 checks pass.
-- **Lives in**: `bin/mem.py` (`SUP_COS`, `cos_of`, the supersede loop), `tests/mem-consolidate-dryrun.sh`, this incident.
-
-## INC-143 — falsify staged only the target, so a suite using $BIN/<sibling> died at 127 (2026-12-06, falsify-scan row)
-
-- **What**: the `falsify-scan` row's command (`pi-falsify scan --target bin/pi-wait --sandbox`)
-  failed with `error: baseline suite is not green (rc=127)`, last line `ok json: no status is exit 0`.
-  The suite was green when run by hand. `tests/pi-falsify.sh`, `tests/pi-wait.sh` and the whole
-  pi-wait CLI contract were fine.
-- **Cause**: two, stacked. (1) `scan()` staged only the target into `tmp_bin` and exported
-  `BIN=tmp_bin`, so `tests/pi-wait.sh`'s pi-done fixture (`"$BIN/pi-done" run …`) hit 127;
-  `set -eu` ended the suite there, and the scan reported that as a red suite — the harness's
-  missing file blamed on the test. 17 suites shell out to a sibling (`$BIN/pi-done`, `pi-wait`,
-  `pi-control`, `pi-agenda`…), so the class was not pi-wait's. (2) Under `--sandbox`, `pi-sandbox`
-  drops `XDG_RUNTIME_DIR` and the user bus by design, so the same fixture could not reach systemd
-  and `pi-done run` refused with rc=3 — a second red baseline behind the first.
-- **Fix**: new `stage_bin(tmp_bin, skip)` makes `$BIN` a complete bin tree (the target is the
-  mutant, every other tool a symlink to the real one), used by both `scan` and `reproduce`; rc 126/127
-  from a baseline now prints "baseline suite could not execute a command — not a verdict on the
-  target" instead of "not green". `tests/pi-wait.sh` runs its pi-done fixture only when a user
-  systemd session exists and otherwise prints `skip pi-done wait (no user systemd session)` — the
-  fixture declares itself unmeasurable under the seal rather than the seal being widened.
-- **Guard, and it runs**: `tests/pi-falsify.sh` gained "suite may use a sibling from the staged $BIN"
-  (a fixture suite calling `$BIN/demo` and `$BIN/pi-wait`), which returns rc=127 under the old
-  staging and green under the new one; `pi-tool check pi-falsify` and `pi-tool check pi-wait` run
-  the pins twice and diff.
-- **Measured after**: the filed command completes — baseline green, 15 mutants, 5 killed,
-  SCORE 33% mutation detection, 16 suite runs, 3m7s (filed with --budget 240).
-- **Lives in**: `bin/pi-falsify` (`stage_bin`, `scan`, `reproduce`), `tests/pi-falsify.sh`, `tests/pi-wait.sh`, this incident.
+- `incidents/INC-101-143.md` — INC-101 to INC-143, 46 entries
 
 ## INC-144 — the creativity floor counted entries and labels, not mechanisms (2026-12-07, task #480)
 
@@ -2450,3 +2399,49 @@ run never pushes the next slot later, so it stays there. Verified: `pi-agenda sh
 - **Guard, and it runs**: `tests/pi-peer.sh` case 9 pins both halves — a dropped connection is
   retried and the message after the blip is stored; a 404 is asked exactly once and fails with
   `poll failed`. `bin/pi-tool check --fast` re-ran the pin twice green.
+
+## INC-247 — the crash evidence file printed a different boot's pi-ring samples (task #1225)
+- **What happened**: `forensics/last-crash.md` for the Dec 20 13:29 EST stop was titled "Last
+  pi-ring samples … before the stop" and held three rows from **boot f5622941** — the boot doing
+  the reporting, eight days after the boot that died. `f["ring"]` was `ring_tail(3)`, the tail of
+  the shared file, never filtered by boot. `ring.jsonl` keeps 24 h (`pi-ring` KEEP_LINES=2880),
+  so a stop older than that has no rows at all: the section was systematically wrong for exactly
+  the stops a late scan exists to catch.
+- **Cause**: the evidence writer used the *report's* machine state for the *dead* boot's section.
+  The one file whose job is evidence carried a false claim, and the file's own advice ("read
+  `pi-ring show` for the last half hour before the stop") sent the next session to the same
+  unfiltered tail.
+- **Fix applied**: `ring_for(bid)` filters `ring.jsonl` by the dead boot's id and, when the file
+  no longer holds that boot, reads that boot's own journal (`--output=short-iso`, not `cat` —
+  `cat` drops the `pi-ring[pid]:` prefix, so the first version of this always matched nothing).
+  The heading and the "next, in order" paragraph name the source: from `ring.jsonl`, from the
+  dead boot's journal, or "no ring curve survives — treat the state at death as unmeasured".
+  Regenerated evidence for e8bfd72b now shows its real curve: 13:28:12–13:29:43 EST, pkg 59–66C,
+  fan ~3200, load 1.35 → 0.81, mem ~3.17G of 3.3G, io PSI 46.81 → 20.62 → 3.21 → 4.03.
+- **Guard, and it runs**: `bin/pi-boot --selftest` cases "the ring section is the dead boot's,
+  never the reporting boot's" (a fixture holding one row per boot: the dead boot's row is in the
+  file, the reporting boot's is not) and "a boot the ring no longer holds says so instead of
+  printing another boot's state"; `tests/pi-boot.sh` pin 56 → both green twice.
+
+## INC-248 — `mem consolidate --refresh-digests` hard-DELETEd digest rows the journal still described (task #1198)
+- **What happened**: the refresh path ran `DELETE FROM memories WHERE kind='digest'` over every
+  digest, plus its embeddings, mentions and edges, then rebuilt 36. Measured 2026-12-27: total
+  848 → 827, and `memory/journal/*.jsonl` got one `consolidate` summary line with no per-row
+  delete or tombstone (journal op types were add/supersede/archive/unarchive only). The journal
+  is the stated rebuildable audit trail, so it described 21 digest rows the DB no longer held.
+- **Cause**: a rebuild was written as "throw the index away and regenerate", which is fine for a
+  cache and wrong for a row: Raw-RAG keeps raw text and supersedes it bi-temporally, so a
+  generated row is still a row. No test covered the refresh path, so nothing noticed the missing
+  records — the same parse-and-ignore gap `--dry-run` had (INC recorded in
+  `tests/mem-consolidate-dryrun.sh`).
+- **Fix applied**: a refresh now archives each live digest (journaled `archive` op) and, once the
+  replacement exists, supersedes the old row from it (`valid_to`, `superseded_by`, a `supersedes`
+  edge and a journaled `supersede` op). A theme whose body is byte-identical is restored in place
+  (`unarchive`, closure cleared) instead of being duplicated; every journal write is suppressed on
+  `--dry-run`, whose rollback would otherwise orphan the record. Live-store dry run: 35 archived,
+  1 superseded, 36 digests built, 0 rows lost.
+- **Guard, and it runs**: `tests/mem-consolidate.sh` asserts across a real `--refresh-digests` run
+  that no pre-run id vanishes, every touched digest has a journal record and a live successor, no
+  hard delete is journaled, a second refresh conserves the row count, and a dry run writes
+  nothing. Negative control: the same pin fails (2 FAILs) against `HEAD`'s mem.py. `bin/pi-tool
+  check --fast` re-ran it twice green.

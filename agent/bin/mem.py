@@ -968,8 +968,13 @@ def head_score(h, f):
     return 1.0 / (1.0 + math.exp(-max(-60.0, min(60.0, z))))
 
 # ---------------------------------------------------------------- consolidate
-def build_digests(c, min_df=4, per=6):
-    """extractive theme digests (RAPTOR-flavoured, but additive: originals stay primary)"""
+def build_digests(c, min_df=4, per=6, refresh=None, jr=journal):
+    """extractive theme digests (RAPTOR-flavoured, but additive: originals stay primary)
+
+    `refresh` is the pre-refresh digest list: a theme whose body is byte-identical to an
+    archived digest is restored instead of re-inserted, so a refresh can archive every old
+    row up front and still leave one live digest per theme (task #1198).
+    """
     made = 0
     ents = c.execute("""SELECT e.id, e.name, e.df FROM entities e WHERE e.df>=? AND length(e.name)>3
         ORDER BY e.df DESC LIMIT 40""", (min_df,)).fetchall()
@@ -988,7 +993,16 @@ def build_digests(c, min_df=4, per=6):
         # digest that was archived and is rebuilt with the same body would collide here and abort
         # the whole weekly consolidation (measured 2026-11-16: UNIQUE constraint on memories.uid).
         uid = uid_for(title, body)
-        if c.execute("SELECT 1 FROM memories WHERE uid=?", (uid,)).fetchone():
+        same = c.execute("SELECT id, archived FROM memories WHERE uid=?", (uid,)).fetchone()
+        if same:
+            if refresh is not None and same["archived"]:
+                # unchanged theme: restore the row it already has rather than leave the theme dead
+                event(c, "unarchive", {"id": same["id"], "via": "refresh-digests"})
+                jr({"op": "unarchive", "id": same["id"], "via": "refresh-digests", "ts": now()})
+                # reinstated as the current row, so its closure from an earlier refresh goes too
+                c.execute("UPDATE memories SET archived=0, valid_to=NULL, superseded_by=NULL WHERE id=?",
+                          (same["id"],))
+                made += 1
             continue
         cur = c.execute("""INSERT INTO memories(uid,ts,kind,scope,title,body,tags,importance,confidence,
             source,valid_from,checksum) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -1131,20 +1145,45 @@ def cmd_consolidate(a, c):
         if p < a.archive_below and age_days(r["ts"]) > 45:
             c.execute("UPDATE memories SET archived=1 WHERE id=?", (r["id"],))
             ar += 1
-    dig = 0
+    # A refresh rebuilds every digest, but a digest is a row like any other: it is archived and
+    # then superseded by its replacement, never DELETEd. The hard DELETE dropped 21 rows the
+    # journal still described (task #1198), which makes the audit trail a liar on the one store
+    # it exists to rebuild. jr() is silent on a dry run, whose rollback would orphan the record.
+    jr = (lambda rec: None) if a.dry_run else journal
+    dig = digarc = digsup = 0
+    olds = []
     if a.digest and a.refresh_digests:
-        olds = [r["id"] for r in c.execute("SELECT id FROM memories WHERE kind='digest'").fetchall()]
-        for i in olds:
-            c.execute("DELETE FROM embeddings WHERE mem_id=?", (i,))
-            c.execute("DELETE FROM mentions WHERE mem_id=?", (i,))
-            c.execute("DELETE FROM edges WHERE src=? OR dst=?", (i, i))
-            c.execute("DELETE FROM memories WHERE id=?", (i,))
+        olds = c.execute("SELECT id,title,ts,archived FROM memories WHERE kind='digest'").fetchall()
+        for r in olds:
+            if r["archived"]:
+                continue
+            jr({"op": "archive", "id": r["id"], "via": "refresh-digests", "ts": now()})
+            c.execute("UPDATE memories SET archived=1, pinned=0 WHERE id=?", (r["id"],))
+            event(c, "archive", {"id": r["id"], "via": "refresh-digests"})
+            digarc += 1
     if a.digest:
-        dig = build_digests(c, min_df=a.digest_min_df, per=a.digest_per)
+        dig = build_digests(c, min_df=a.digest_min_df, per=a.digest_per,
+                            refresh=olds if a.refresh_digests else None, jr=jr)
+    for r in olds:
+        live = c.execute("SELECT id FROM memories WHERE id=? AND archived=0", (r["id"],)).fetchone()
+        if live:          # restored in place: it is its own replacement
+            continue
+        new = c.execute("""SELECT id,ts FROM memories WHERE kind='digest' AND title=? AND
+            archived=0 ORDER BY ts DESC LIMIT 1""", (r["title"],)).fetchone()
+        if not new or new["id"] == r["id"]:
+            continue
+        jr({"op": "supersede", "old": r["id"], "new": new["id"], "via": "refresh-digests", "ts": now()})
+        c.execute("UPDATE memories SET valid_to=?, superseded_by=? WHERE id=?",
+                  (new["ts"], new["id"], r["id"]))
+        c.execute("INSERT OR REPLACE INTO edges(src,dst,rel,weight,ts) VALUES(?,?,?,?,?)",
+                  (new["id"], r["id"], "supersedes", 1.0, now()))
+        event(c, "supersede", {"old": r["id"], "new": new["id"], "via": "refresh-digests"})
+        digsup += 1
     head_cands.sort(reverse=True)
     for p, x, y in head_cands[: a.head_max]:
         event(c, "head-candidate", {"a": x, "b": y, "p": p, "via": "dedup-head"})
     report = {"deduped": made, "superseded": sup, "archived": ar, "digests": dig,
+              "digests_archived": digarc, "digests_superseded": digsup,
               "head_candidates": len(head_cands),
               "head_top": [{"a": x, "b": y, "p": p} for p, x, y in head_cands[:10]],
               "live": c.execute(
