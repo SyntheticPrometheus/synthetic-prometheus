@@ -10,84 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-138.md` — INC-101 to INC-138, 40 entries
-
-## INC-139 — a skill with no command line, called as a tool (2026-12-05, task #120)
-
-- **What**: a session invoked `deep-research` as a tool and got `Tool not found` (2026-11-16).
-  The skill existed; its frontmatter `description` — the only text the prompt shows — named a
-  workflow and no command, so the model reached for the skill name as if it were a tool.
-- **Cause**: a skill is loaded by reading its SKILL.md, and nothing ties its description to a
-  runnable entrypoint. A name with no command reads like a tool name.
-- **Fix**: the skill owns one entrypoint, `skills/deep-research/scripts/run` (`run check`,
-  `run arxiv …`, `run seeds|walk|report`), and its description names it and says it is not a tool.
-- **Guard, and it runs**: `bin/pi-docs-drift` fails any `skills/*/SKILL.md` whose directory ships
-  a `scripts/run` the description never names (kind `mapping`); cases planted in
-  `tests/pi-docs-drift.sh` ("unnamed entrypoint fails", "named entrypoint passes"). Live tree:
-  469 claims, 0 drift; `pi-preflight docs` ok.
-- **Lives in**: `skills/deep-research/scripts/run`, `skills/deep-research/SKILL.md`,
-  `bin/pi-docs-drift` (`description_of`, the mapping rule), `tests/pi-docs-drift.sh`.
-
-## INC-139 — the published preflight named files the snapshot did not carry (2026-12-05, task #648)
-
-- **What**: the 2026-12-05 20:04 EST `pi-publish --push` run was blocked by `tools` and `map`, and
-  the map half was stale (`bin/pi-map --write`). The tools half hid a second defect: the snapshot
-  published `bin/pi-preflight` with its new `slop` check, which reads `bin/pi-slop` and
-  `tests/slop-baseline.json` — and `ALLOW` in `bin/pi-publish` exported neither, so the published
-  gate failed on its own tree with "bin/pi-slop or tests/slop-baseline.json missing". The live tree
-  was green, which is why nothing noticed.
-- **Cause**: the publish gate's preflight runs on the *live* tree, so a check that reads a file the
-  allowlist omits is green where it is checked and broken where it ships. This is the second time
-  (task #345 was the first, `pi-falsify`'s relation spec) and the old fix was one comment, not a run.
-- **Guard, and it runs**: `ALLOW` now carries `bin/pi-slop`, `tests/slop-baseline.json` and
-  `tests/pi-slop.sh`; and `bin/pi-publish` runs the snapshot's own slop gate **against the snapshot**
-  after `render()`, appending to `problems` (rc 3) when the snapshot's count exceeds the baseline it
-  carries — 0.3 s, measured 0 <= 0 on the built tree. A tool that ships without its data file now
-  fails at build time instead of on the first public run.
-- **Lives in**: `bin/pi-publish` (`ALLOW`, the post-render snapshot gate), `bin/pi-preflight`
-  (`slop`), `bin/pi-map` (`--write` refresh).
-
-## INC-140 — GitHub avatar: the GTK file picker never opens, Marionette feeds the input (2026-12-06, task #364)
-
-- **What**: task #364 said "host has no Firefox profile". It was stale: `bin/pi-firefox profile`
-  resolves `~/.config/mozilla/firefox/qhf8m798.default-release`, and its cookie store has
-  `dotcom_user=SyntheticPrometheus` — the web session was live the whole time. The real blocker
-  was the picker: clicking `Upload a photo…` (`<label for="avatar_upload">`) on
-  `github.com/settings/profile` opens no window at all (no new X client, portal
-  `xdg-desktop-portal-gtk` up, `GTK_USE_PORTAL=0` relaunch changed nothing).
-- **Cause**: the file dialog is the one element of that page with no API behind it, and this host's
-  browser cannot raise it. Retrying the click with a mouse, a Tab/Enter, or a fresh window all
-  produced the same nothing — three attempts before the diagnosis.
-- **Fix**: `firefox --profile … --marionette` and drive the hidden input over the Marionette wire
-  protocol (127.0.0.1:2828, `[0,id,name,params]` framed as `len:json`):
-  `WebDriver:NewSession` → `FindElement(input[type=file])` → `WebDriver:ElementSendKeys` with the
-  absolute path. Gecko uploads it into GitHub's crop modal without any OS dialog; then one click on
-  `Set new profile picture`. Verified from outside the browser: `https://github.com/SyntheticPrometheus.png`
-  now serves the new art (`~/Pictures/x-profile/avatar.png`, 400x400).
-- **Guard, and it runs**: `bin/pi-firefox profile` already prints `logins github=…` on every call,
-  which is what refuted "no session"; the picker answer is recorded here and in `IDENTITY.md` so a
-  session reaching for a GUI file dialog on this host reads the working path first.
-- **Lives in**: `IDENTITY.md` (profile settings row), this incident, `/tmp/marionette.py` snippet
-  shape above.
-
-## INC-141 — concurrent runs of one arm shared a result.json (2026-12-06, task #767)
-
-- **What**: two `run.py --arm arms/cand-check.md --tasks T1 --reps 3` started in the same second
-  both resolved to `runs/<stamp>-cand-check/result.json`; the last writer won and the first run's
-  task rows were gone. Hit during #381: 22 shards all pointed at `runs/20261206T132302-cand-check`.
-- **Cause**: the run directory was named from `time.strftime("%Y%m%dT%H%M%S")` and only created at
-  the end of the run, so allocation was check-then-create with no claim at all — two processes
-  computed the same name and neither could see the other. `replay.py` had the same hole at
-  `runs/replay/<stamp>`, where no arm name even separates the contenders.
-- **Fix**: `allocate_outdir()` in `selfimprove/run.py` claims the directory with `mkdir(exist_ok=
-  False)` and skips forward one second on `FileExistsError`, so uniqueness is the filesystem's
-  answer and the stamp keeps the `YYYYmmddTHHMMSS` shape `confirm.py`'s provenance regex reads.
-  `replay.py` calls the same function instead of formatting its own stamp.
-- **Guard, and it runs**: `selftest_run.py` pins same-second allocation and eight concurrent
-  processes given one clock (11/11 cases), and `pi-preflight`'s `ledger` check runs
-  `maintain.py --check`, which runs that suite on every publish.
-- **Lives in**: `selfimprove/run.py`, `selfimprove/selftest_run.py`, `selfimprove/replay.py`,
-  `bin/pi-preflight`.
+- `incidents/INC-101-141.md` — INC-101 to INC-141, 44 entries
 
 ## INC-142 — mem consolidate superseded unrelated memories on an entity+word match (2026-12-06, memory-consolidate row)
 
@@ -2477,3 +2400,53 @@ run never pushes the next slot later, so it stays there. Verified: `pi-agenda sh
   5399.9 s wall, `cancelled=SIGTERM` -> failure naming RuntimeMaxSec) and `T10d` (same declarations,
   12 s wall -> still a cancel). The killer's name is in the completion event, so no `journalctl`
   dig is needed to attribute a cutoff.
+
+## INC-244 — a crash record latched the publish gate, not a capability (task #1213)
+- **What happened**: `pi-publish.service` exited 5 on `FAIL units failed: systemd-coredump@231-26092-
+  2786931_6980578-0.service` for two scheduled runs from 2026-12-28 10:36; every other check was ok,
+  so 54 files that were ready could not be published.
+- **Cause**: the failed unit was not a capability at all. A laya-label child died on SIGILL at
+  08:52:19, its 888 MB dump exceeded `systemd-coredump@.service`'s 5 min RuntimeMaxSec at 08:57:22,
+  and systemd left the transient instance in `--failed` until `reset-failed` — so the check judged a
+  crash record that names no service the harness uses, and would have kept failing indefinitely.
+- **Fix applied**: `units()` now classifies through `classify_failed()`: `systemd-coredump@*`
+  instances are counted and reported (`1 failed core-dump record(s), see coredumpctl`), never judged;
+  the crash keeps its record in `coredumpctl`, which is where a reader looks. Real service units are
+  still failures.
+- **Guard, and it runs**: `tests/pi-preflight.sh` pins the classifier (one crash record + one harness
+  unit + one real unit -> `crashes=1 bad=foo.service`) by loading `bin/pi-preflight` directly, so the
+  rule holds on a host with no crash; the suite is green on the live tree (rc 0). The crash itself is
+  task #1214 (167 SIGILL cores in 7 d).
+
+## INC-245 — a push is not a Pages build, and the checker only reported it (task #1211)
+- **What happened**: the seed-drawer price order (`c56e997`, pushed 12:23:25Z on 2026-12-28) was
+  answered by a Pages build stamped `66e2062` — the *previous* commit — and the three pushes before
+  it (`a97c97a`, `522449b`, `345a7b9`) produced no build at all. The daily loop's own check
+  (`design/pages.mjs`) caught it and then had nothing to do but FAIL, so the change sat off the site
+  until a session POSTed a build by hand.
+- **Cause**: the check treated a remote write as a remote build. Two separate gaps: `SERVED` listed
+  only the six files the page loads (11 sit under `docs/grove/`), and no verb existed to ask Pages
+  for the build a push did not create.
+- **Fix applied**: `pages.mjs` POSTs `repos/:owner/:repo/pages/builds` once when the newest build is
+  not HEAD, then waits (`--no-rebuild` for report-only); `SERVED` covers every file in `docs/grove/`.
+  Measured after the fix: the push of `953b164` was seen as 1 s old and not built, the check asked
+  for the build, and the verdict was `OK — build 953b164 is live, 11 files match HEAD`.
+- **Guard, and it runs**: `design/pages.test.mjs` (7 tests, green) pins the verdicts and fails when a
+  new file lands in `docs/grove/` without a comparison; `node design/pages.mjs` is the daily gate.
+
+## INC-246 — one DNS blip filed a p1 and woke a session; the poll now retries (task #1216)
+- **What happened**: the 10-min `peer-inbox` row (`bin/pi-peer tick --quiet`) failed once at
+  12:50Z on 2026-12-28 with `<urlopen error [Errno -3] Temporary failure in name resolution>`.
+  The next tick, 10 min later, was green (`idle (exit 3)`) and the channel had never been down.
+  `pi-agenda` files on the **first** failed exec run, so that one blip became a priority-1 task
+  and this session — the same class as INC-7 (a deferred/transient state read as a failure).
+- **Cause**: `fetch()` treated every transport exception as final. A DNS failure, a refused or
+  reset connection and a timeout are states of the network for one second; an HTTP status is an
+  answer. Both arrived at the same `SystemExit`, and the row had no way to tell them apart.
+- **Fix applied**: `bin/pi-peer` retries a poll on a transient transport error (4 attempts,
+  2 s/4 s/6 s backoff; `PI_PEER_POLL_ATTEMPTS`/`PI_PEER_POLL_DELAY` for tests), never on an
+  `HTTPError`, and exits 2 (the documented transport code) with the reason on stderr. Measured
+  against a server that drops the first connection: 2 GETs, message stored, exit 0.
+- **Guard, and it runs**: `tests/pi-peer.sh` case 9 pins both halves — a dropped connection is
+  retried and the message after the blip is stored; a 404 is asked exactly once and fails with
+  `poll failed`. `bin/pi-tool check --fast` re-ran the pin twice green.

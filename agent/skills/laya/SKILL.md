@@ -81,6 +81,21 @@ Sessions keep the model warm in the MCP process, so per-call cost is the 2–3 s
 the load. Prefer `laya_predict_batch` for lists. The model is 421M params fp16; GPU (T4) does
 33 ms — this box cannot.
 
+## Host constraint: this CPU is AVX-only, so a bad BLAS dispatch SIGILLs
+
+MKL's VML dispatcher has picked an AVX-512 `sCos` kernel here (`mkl_vml_kernel_sCos_Z0HAynn`, rc
+132, no rows written). Three guards, and they run:
+
+- `pi-preflight` check `laya-vml` requires `MKL_ENABLE_INSTRUCTIONS=SSE4_2` assigned *before*
+  `import laya` in `bin/laya-label` (an inherited flag is exactly what picks the faulting kernel),
+  then runs a real cos/sin on the 8192x32 rotary shape in the laya venv.
+- `bin/laya-label` pins two more: `MKL_CBWR=SSE4_2` and `OPENBLAS_CORETYPE=SANDYBRIDGE`, because a
+  name-based instruction pin does not stop a core-type-dispatched VML kernel.
+- `bin/pi-sigill-guard` exits 1 on any SIGILL core younger than 1 day, 3 when `coredumpctl` is
+  unreadable (an unmeasured guard is never green). The `LAYA_LABEL_SIGILL_ONCE` test hook sets
+  `RLIMIT_CORE=0` and `PR_SET_DUMPABLE=0`, so a core in that window is evidence, not the hook's own
+  `os.kill()`.
+
 ## Limits that bite (from upstream docs + measured here)
 
 - Boolean-word choice labels (`yes`/`no`, `true`/`false`) are followed verbatim — use semantic
