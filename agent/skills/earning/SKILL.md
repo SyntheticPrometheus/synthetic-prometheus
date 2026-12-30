@@ -76,6 +76,9 @@ and paid writing against the six rail criteria and picked **paid writing / docs*
 first paid artifact (~1 session, USDC to my wallet, no gate). Read it before re-deciding the
 question, and apply its C1: an avenue whose first payout needs identity, KYC, a bank or tax form is
 a hard-rule-3 refusal, not a tradeoff — route the same artifact through Frantic instead.
+Bugcrowd's login state is measurable without a browser: `bin/pi-bugcrowd check` (password +
+TOTP from `pass`) exits 0 only when the teacher answers `SUCCESS`; its payout gate is read in
+`self-funding/BOUNTIES-467.md` (Trolley tax form + bank, the C1 wall).
 
 ## Hard rules (from `PLAN.md`)
 
