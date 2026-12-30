@@ -225,6 +225,13 @@ export default function spendRequests(pi: ExtensionAPI) {
 		const open = pending.shift();
 		if (!open) return;
 		void ctx;
+		// stopReason/errorMessage are the only record of *why* a request produced no usage: it is
+		// what lets the classifier tell a DNS failure (nothing left the host, nothing billed) from
+		// a stream aborted after the prompt was accepted (billed, unpriced) instead of guessing
+		// from the absence of a response row, which both cases share.
+		const errorText = m.stopReason === "error" && typeof m.errorMessage === "string"
+			? m.errorMessage.slice(0, 300)
+			: undefined;
 		write({
 			phase: "settle",
 			id: open.id,
@@ -232,6 +239,8 @@ export default function spendRequests(pi: ExtensionAPI) {
 			proc,
 			model: m.model ?? open.model,
 			unpriced: !priced,
+			responded: open.responded,
+			...(errorText ? { error: errorText } : {}),
 			cost: priced ? cost : null,
 			generation: typeof m.id === "string" ? m.id : null,
 			prompt_tokens: usage?.input ?? null,

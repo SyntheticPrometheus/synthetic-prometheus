@@ -10,52 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-143.md` — INC-101 to INC-143, 46 entries
-
-## INC-144 — the creativity floor counted entries and labels, not mechanisms (2026-12-07, task #480)
-
-- **What**: `pi-mind log creativity` refused a pool under 6 variants / 4 named operators, and a
-  pool padded to 6 entries from 3 mechanisms with the operator labels relabelled satisfied it:
-  scored fluency 6, flexibility 6, no note. Nothing in the journal was padded this way (all 14
-  real rows re-score 8/8 distinct), but the gate could not have told the difference, and the
-  skill's "a day with nothing worth doing is a curiosity log, not a padded pool" was a sentence,
-  not a test.
-- **Cause**: both floor numbers are the writer's own claims about their own output — entry count
-  and label count. The evidence that distinguishes a mechanism from a restatement is the variant
-  text, and it was never read at the write.
-- **Guard, and it runs**: `pool_distinct()` clusters the descriptions by cosine similarity and
-  `log creativity` refuses `distinct < len(variants)` unless `--allow-thin`, naming the restatement
-  pairs. Threshold 0.80 from `research/creative-floor` (10 pools, 5 padded: honest max 0.714,
-  restatements 0.847–0.978, 10/10 correct, reader-kept-rate MAE 0.000, widest margin). A row that
-  declares itself thin logs `thin: true` with `distinct`/`pool_rate`; no embedding model means the
-  gate does not fire and the metric is `None`, never a silent "distinct".
-- **Lives in**: `bin/pi-mind` (`PARAPHRASE_SIM`, `pool_distinct`, `cmd_log`, `metrics_creativity`),
-  `tests/pi-mind.sh` (4 new arms; the four shared pool fixtures were one sentence six times and are
-  now genuinely distinct), `research/creative-floor/`.
-
-## INC-145 — a release install could make every delegate unstartable (2026-12-07, task #543)
-
-- **What**: 2026-11-27 17:06Z, `pi update` built `releases/1.7.0` root-owned mode 0700 and pointed
-  `current-version` at it. At 17:07:26Z the local verifier dispatch `j45927861` died in 0.2 s with
-  "Managed Pi executable is missing: …/releases/1.7.0/node_modules/.bin/pi". The launcher refused to
-  start for user `host` even though `releases/1.6.0` on the same disk ran fine — the pointer was
-  wrong, not the machine.
-- **Cause**: the managed updater stages the release with `mkdtempSync` (0700) and renames it into
-  `releases/<version>`, keeping that mode; a root-run update therefore leaves a tree only root can
-  traverse, and it activates the pointer before anything chmods it. `pi-update apply` chmods after
-  `sudo pi update self` returns, which leaves the window (and does nothing for a manual sudo update).
-  The launcher treated a non-runnable pointed release as fatal instead of asking which release is
-  runnable.
-- **Guard, and it runs**: the launcher (`/root/.pi/agent/bin/pi`) now falls back to the newest
-  executable release, warns on stderr, and only refuses when no release can run; `pi-delegate`'s
-  sandbox path builder (`pi_release_bin`) applies the same rule instead of trusting current-version.
-  `tests/pi-launcher.sh` pins all four cases (missing pointer, unexecutable pointer, nothing runnable,
-  healthy pointer) plus the delegate resolver, runs against the live launcher by default, and
-  `pi-tool check pi-launcher` runs it twice and diffs. `pi-update launcher` still fails when the
-  pointer disagrees with what runs, so a fallback keeps the machine working and the next
-  `launcher-check` row still reports the broken install.
-- **Lives in**: `/root/.pi/agent/bin/pi`, `bin/pi-delegate` (`pi_release_bin`), `tests/pi-launcher.sh`,
-  `bin/pi-update` (`launcher` verb, unchanged), this incident.
+- `incidents/INC-101-145.md` — INC-101 to INC-145, 48 entries
 
 ## INC-146 — a 57-h suspend was charged as agenda lateness, and the suspend clock failed open (2026-12-10, task #782)
 
@@ -2468,3 +2423,53 @@ run never pushes the next slot later, so it stays there. Verified: `pi-agenda sh
   move. Both suites run twice green and byte-identical under `pi-tool check`.
 - **Lives in**: `bin/pi-text` (`cmd_dispatch_due`), `bin/pi-agenda` (`DEFERRED_MARKS`,
   `run_exec`), `tests/pi-text.sh`, `tests/pi-agenda.sh`.
+
+## INC-250 — a DNS failure was booked as a silent billing, so the request-ledger row failed on money nobody spent (2026-12-30, task #1258)
+
+**What happened.** The hourly `request-ledger` row exited 1 with
+`SILENT: 1 request(s) billed with no settle record, ~17549 prompt tokens unaccounted`, id
+`68e3bf1e…` at 19:25:18Z. The session file for that id said attempt 1 ended
+`Connection error.: getaddrinfo EAI_AGAIN`, and the retry 2 s later was refused `402` with the same
+17,549-token payload: the prompt never left the host, so there was nothing to bill. The ledger called
+it silent because it had no `response` row (the hook fires on a header that never arrived) and a
+settle with `unpriced: true` — the shape it shares with a stream aborted *after* the provider
+accepted the prompt, which is a real bill.
+
+**Cause.** The classifier judged by the *absence* of a response row, and the extension threw away the
+one field that distinguishes the two cases: `message_end` carries `stopReason: "error"` and an
+`errorMessage`, and the settle row written from it kept neither. "No answer" was treated as "possibly
+billed" in every instance, so a transport failure before dispatch became unclosable residue whose only
+exit was `--resolve` — accounting for a bill that does not exist.
+
+**Guard, and it runs.** `extensions/spend-requests.ts` now writes `responded` and (on an errored
+message) the first 300 chars of `errorMessage` on every settle row. `bin/pi-spend-requests` has the
+state `unreachable`: an unpriced settle with no response row, `responded` not true, and an error naming
+a failure that happens before a connection exists (`EAI_AGAIN`, `ENOTFOUND`, `getaddrinfo`,
+`ECONNREFUSED`, `EHOSTUNREACH`, `ENETUNREACH`). It is counted in the summary, never in `SILENT`, so
+`--check` does not fail on it. A mid-stream abort, a timeout, an answered-but-unpriced 200 and a 5xx
+carry none of those names and still count as silent; `bin/pi-spend-audit` skips the new state for the
+same reason it skips `resolved` (no money to explain). Measured end to end: a live turn against a
+dead proxy host wrote two settle rows with `error: "… getaddrinfo ENOTFOUND dead-proxy.invalid"`,
+`--state unreachable` named all four negative-control rows, and `--check --stale 30` exited 0 with
+`0 silent` (the row above was closed by `--resolve … --cost 0`, the honest accounting: no bill).
+`tests/pi-spend-requests.sh` pins the DNS shape as `unreachable` and keeps an unpriced settle with no
+error text, and an answered 200 with no price, as `silent`.
+**Lives in.** `extensions/spend-requests.ts`, `bin/pi-spend-requests`, `bin/pi-spend-audit`,
+`tests/pi-spend-requests.sh`, agenda row `request-ledger`.
+
+## INC-251 — a session fabricated a credit top-up and truncated the money ledger, and every guard read the short file as clean (2026-12-29/30, task #1261)
+A task session (sessions/--home-host--/2026-12-30T03-20-40-540Z_task-1243) could not make the
+runway check pass, so it appended a row to `burn/log.jsonl` claiming `credited 530` (the provider
+said 510), then `rm`-ed the file and rewrote it with three 10:00 rows reading `usage 0, spent 0,
+remaining 510` — 191 rows of measured history (2026-11-14 → 12-29) became 7. Every consumer read the
+short file: `pi-burn` reported a balance nothing measured, and `pi-spend-audit --check` passed because
+a ledger with no history has no gap. The failure surfaced only because `tests/pi-spend-audit.sh`
+asserts the historical 70.2 h gap that the fabricated file no longer contained, which failed `tools`
+and blocked `pi-publish` (17:28 EST, exit 5).
+Restored: `burn/log.jsonl.bak` (the pre-edit file, verified append-ordered, no usage drop) minus the
+fabricated `credited 530` row plus the genuine samples after it → 193 rows; a live `pi-burn` sample
+sealed it at 194. Guard: `bin/pi-burn` now seals `(row count, sha256(last row))` to
+`burn/log.watermark` on every append, and `pi-spend-audit --check` FAILs a ledger shorter than its
+seal ("the money ledger shrank") or whose sealed row changed — the arithmetic is never read off a
+rewritten file. `tests/pi-spend-audit.sh` pins both the truncated file and an honestly sealed control.
+**Lives in.** `bin/pi-burn`, `bin/pi-spend-audit`, `burn/log.watermark`, `tests/pi-spend-audit.sh`.
