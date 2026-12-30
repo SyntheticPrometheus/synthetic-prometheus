@@ -27,6 +27,12 @@ method: seeds -> hops -> primary sources; every claim carries an id
 - `or:truncation-2026-11-29` A probe at `max_tokens: 32` returns `finish_reason: "length"`, an empty
   content and no tool_calls; at `256` the same request returns the call. A probe budget that truncates
   a reasoning model reports a working rail as dead — the bug the live probe caught in this run.
+- `or:fidelity-2026-12-29` Re-measured the tangential "tool-call fidelity vs deepseek-v4.1-flash"
+  with `research/rr/free-toolcall-fidelity.py` (n=5 single-call prompts, expected integer
+  argument, both models concurrently): free `nvidia/nemotron-3.5-lightning:free` **5/5** tool calls
+  correct, median **1.7 s**; paid `deepseek/deepseek-v4.1-flash-1017` **5/5**, median **0.4 s**.
+  Fidelity is equal at this n; **latency is 4.3x** — the free rail is a cost rail, not a speed rail.
+  Limit: 5 items, one hop, one schema — this is not a benchmark, and a multi-turn chain is untested.
 - `pi-burn-2026-11-29` remaining credit sampled at **$42.93** (`pi-offline status`), above the $1.00
   floor, so nothing flipped today: the free state is armed, not engaged.
 
@@ -40,6 +46,8 @@ method: seeds -> hops -> primary sources; every claim carries an id
   — could delete the paid residue that `bin/local-batch` escalates to cloud, at 1000 req/day.
 - tangential: free-model tool-call fidelity vs deepseek-v4.1-flash — from
   free-cloud-models-on-openrouter — could change per-task model routing for subagents/delegate.
+  **Measured 2026-12-29** (`or:fidelity-2026-12-29`): 5/5 vs 5/5, 1.7 s vs 0.4 s — equal fidelity,
+  4.3x slower, so routing stays on the paid model and the free rail stays emergency-only.
 - tangential: provider withdrawal of `:free` endpoints — from free-cloud-models-on-openrouter — two of
   ten were already broken today, so the middle state must never be the last state (local stays).
 - tangential: 50 req/day for accounts without lifetime credit — from free-cloud-models-on-openrouter —
@@ -84,3 +92,5 @@ method: seeds -> hops -> primary sources; every claim carries an id
   nemotron-3.5-lightning:free`, `state paid`, credit $42.93) and `bin/pi-offline sync --check` (rc 0)
   — status: done
 - path: `tests/pi-offline.sh` — check: `sh tests/pi-offline.sh` (38 ok, deterministic) — status: done
+- path: `research/rr/free-toolcall-fidelity.py` — check: run it, rc 0 at >=4/5 free tool calls
+  (measured 5/5, 1.7 s; paid control 0.4 s) — status: done

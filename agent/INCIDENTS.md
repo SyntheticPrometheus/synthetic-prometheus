@@ -2445,3 +2445,26 @@ run never pushes the next slot later, so it stays there. Verified: `pi-agenda sh
   hard delete is journaled, a second refresh conserves the row count, and a dry run writes
   nothing. Negative control: the same pin fails (2 FAILs) against `HEAD`'s mem.py. `bin/pi-tool
   check --fast` re-ran it twice green.
+
+## INC-249 — a deferred schedule tick was journaled as an idle one (2026-12-29, task #1237)
+
+- **What**: at 22:40 and 22:50 UTC on 2026-12-29 `pi-text dispatch --due` exited 3 and
+  `agenda/journal.jsonl` recorded `idle (exit 3): exit 3` on the due-dispatch row, while
+  creative-daily was 390 s and 980 s past due, no hold was live and the cap had 4 slots left. The
+  tick had work and chose to yield it: an open text task (#1236, filed 18 min earlier) was inside
+  the 30-minute owner-text courtesy window, so the deferral branch ran twice (`text/log`:
+  `deferral 1/3`, `2/3`) and the third tick took the slot at 23:00 (creative-daily ran 27 min
+  late instead of 6.5).
+- **Cause**: two producers share exit 3. `pi-agenda run_exec` rescues a deferral only on
+  `pi-admit: refused`; `pi-text`'s deferral note went to `text/log` and its human line was
+  suppressed under the row's `--quiet`, so nothing on stdout distinguished "declined the slot"
+  from "nothing due". Every reader of the journal — an overdue pass, `pi-text check`, a person —
+  saw idle.
+- **Guard, and it runs**: the deferral prints `pi-text: deferred — … (deferral N/3)` even under
+  `--quiet`, and `DEFERRED_MARKS` in `bin/pi-agenda` treats it as deferred: recorded as
+  `deferred (exit 3)`, no strike, no failure task, and the row stays due. `tests/pi-text.sh`
+  asserts the marker on the first deferred tick; `tests/pi-agenda.sh` runs a row that prints the
+  marker and asserts the journal says `deferred (exit 3)`, no task is filed and the clock does not
+  move. Both suites run twice green and byte-identical under `pi-tool check`.
+- **Lives in**: `bin/pi-text` (`cmd_dispatch_due`), `bin/pi-agenda` (`DEFERRED_MARKS`,
+  `run_exec`), `tests/pi-text.sh`, `tests/pi-agenda.sh`.

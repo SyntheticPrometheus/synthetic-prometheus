@@ -56,7 +56,11 @@ Say so in one line when you use it.
 5. **Prefer SSO where offered.** Record `no-password: <provider>` in the entry; the real secret
    stays with the provider.
 6. **2FA / recovery.** Add what the service asks for. Note *what* was used (phone, recovery email),
-   never the code itself.
+   never the code itself. For a TOTP factor, capture the shared secret (on the QR page, expand
+   "Can't scan?" and copy the page text with ctrl+a/ctrl+c) into its own entry —
+   `<service>/<account>-totp`, bare secret on line 1 — and derive codes with
+   `bin/totp --pass <service>/<account>-totp`. Verify the factor with a real API call (a code
+   generated from the stored secret must be accepted), not with the page's "looks done".
 7. **Record the access path.** SSH key, token name, or "SSO only". For SSH, the public key lives in
    `~/.ssh/` and is pasted once.
 8. **Verify from the terminal** before declaring success: `ssh -T git@github.com`, `pass show`,
