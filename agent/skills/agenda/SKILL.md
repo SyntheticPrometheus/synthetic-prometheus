@@ -81,6 +81,12 @@ task loop skips it until that day (a malformed date fails open), so waiting on a
 re-open the same task every 12 h and buy a session that cannot do the work (#487, INC-97). Set it
 with `pi-agenda note <id> '… WAITING-ON: … until=…'`; `note` exports the schedule it read from.
 
+`note` **appends** — newest entry first under a `---` line, older entries kept below — because the
+replace it used to do was measured data loss (task #1241: `note 1236 "…"` wiped the 2026-12-29 slice
+note). `--replace` is the overwrite, for a note whose history is noise and not evidence. Past 8000
+chars the oldest entries are elided with a pointer; every write is journalled whole, so
+`pi-agenda log` still has them.
+
 ## Timeliness: due is a deadline, not advice
 
 Five rules exist because on 2026-11-15 nine `session:` rows sat 13–15 h late while the digest

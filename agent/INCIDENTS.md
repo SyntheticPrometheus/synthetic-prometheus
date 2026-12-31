@@ -5,58 +5,12 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
 - `incidents/INC-101-149.md` — INC-101 to INC-149, 52 entries
 
-## INC-150 — cadence paged on two caught-up slots, and its WORST line read as lateness (2026-12-10, task #794)
+### Archives
 
-- **What happened**: `cadence-measure` failed at 08:40Z on "cadence: WORST vt-guard 10.4m vs 10.0m".
-  The row had not missed its rate: 36 armed intervals, mean 10.38m against 10.0m (1.04x, inside the
-  1.2x bar). The verdict was SKIP on 2 of 33 slots — the 2% allowance over the 5.5 h armed span left
-  by the 56.8 h suspend is one slot, and the tick catching up after the wake missed two.
-- **Cause**: two defects in one line. The coverage check had no absolute floor, so 2 slots over 33
-  failed although the mean carried the same lateness and passed. And `report()` printed WORST as
-  "mean vs cadence" for every non-dead verdict, so a SKIP read as a lateness failure under the bar —
-  which is the only detail the agenda task keeps.
-- **Fix applied**: `SKIP_FLOOR = 2` (more than two missing slots is a pattern; the 13/116 case still
-  fails), WORST names the verdict ("skip 12/142 slots (mean 10.9m vs 10.0m)") and a FAIL adds its
-  ratio. Self-test case `skip2_after_wake`, two shell checks in `tests/pi-cadence.sh`. Verified:
-  30/30 shell checks, `pi-tool check pi-cadence` twice, live run 0 fail twice; replaying the journal
-  at the filing epoch (1796892044.65) now reads vt-guard PASS (was SKIP).
-- **Class rule**: the summary line is the evidence the next reader has — it must name the verdict
-  that failed, and a coverage verdict needs a floor above one slot so slot-grid rounding after an
-  interruption cannot page.
-- **Lives in**: `bin/pi-cadence` (`SKIP_FLOOR`, `report`), `tests/pi-cadence.sh`, this incident.
+Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
-## INC-151 — a suite timed on a busy CPU filed a task to gut five healthy pins (2026-12-10, task #790)
-
-- **What happened**: `pi-tool --selftest`'s last full check recorded `total_s: 2298` for 87 pins,
-  with errclass at 294 s and pi-text at 269 s; the agenda filed task #790 to trim the five slowest
-  to a ≤840 s suite. Re-measured on an idle box the same five pins take 26/14/53/40/10 s — 143 s per
-  pass, 286 s for both — and each `tests/*.sh` was green. `events/done.jsonl` shows a
-  `local-selfimprove` job (775 s of local GGUF on this 2-core box) and an `agent-ctf` bench running
-  across the whole 04:15Z measurement: the number measured the load, not the pins.
-- **Cause**: `record()` wrote a wall-clock total as if it were a property of the suite. On a shared
-  CPU it is a property of the machine's other tenants, and the derived budget and the trim task both
-  key on it — so three concurrent jobs became five deletions.
-- **Fix applied**: every check run carries its own ruler — `calibrate()` times a fixed CPU loop and
-  the state keeps the reference one (`ref_calib_ms`). A run past `LOAD_SLOW = 1.5×` the reference is
-  stored as `contaminated` with a normalized total, cannot raise or lower the consumer budget, and
-  `check` prints the ratio and says to re-measure idle before trimming; two contaminated runs that
-  agree within 10% adopt their own ruler, so a permanently slower box still converges. `TRIM_AT`
-  (the target this task named, 840 s) was itself read off the contaminated total, so it is now
-  derived: at 1440 s `budget_for()` reaches its 3000 s cap and a bigger suite would time out inside
-  a green gate. Selftest covers the ruler, normalization, the budget refusal, the agreement rule and
-  that tripwire.
-- **Measured (task #796)**: the first clean full run under the ruler — 88 pins, 1279.2 s, ruler
-  82.6 ms against an 82.6 ms reference, load 0.73, its five slowest recorded ok. Re-timed idle
-  today, its two slowest reproduce within 8 % per pass (pi-percolate 51.6 s vs 52.3 s; agent-ctf
-  49.0 s vs 53.2 s), and the five pins #790 named to delete total 454 s of the 1279 s for both
-  runs. The suite is a 1279 s suite; the 840 s target was a third of a number that measured three
-  concurrent jobs. The state could not say whether that run was green — it stored a total and a
-  ruler but no failure count — so `record()` now carries `failed` and the check line prints it; a
-  number written by a red run no longer reads like a clean one.
-- **Class rule**: a duration is a measurement of a machine at a moment; before acting on one, check
-  what else was running and re-measure idle. Timing state carries its instrument, not just its number.
-- **Lives in**: `bin/pi-tool` (`calibrate`, `record`, `TRIM_AT`, selftest), `events/tool-check.json`,
-  this incident.
+- `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
+- `incidents/INC-101-151.md` — INC-101 to INC-151, 54 entries
 
 ## INC-152 — `0 fail` hid a 57-h wall-clock outage, and a sleep could pair across a reboot (2026-12-10, task #795)
 
@@ -2470,4 +2424,34 @@ and `pi-preflight "agenda rows"` exits 0 with "no row was killed by its own budg
   fault in the live test prints `FAIL pi-text died at line 80 (rc 1): split=$(load '` instead of a
   bare rc.
 - **Lives in**: `bin/pi-tool` (`run_test`), `tests/pi-text.sh` (ERR trap), `tests/pi-tool.sh`, this
+  incident.
+
+## INC-257 — a wall-clock kill left a billed request nobody could name, so the row filed a p1 about $0.01 (2026-12-31, task #1276)
+
+- **What happened**: sessions killed at the 900 s wall clock with a request in flight left a
+  billed 200 and no usage. `subprocess.run(timeout=)` SIGKILLed pi (#1275 fixed that half with a
+  SIGTERM, so pi's shutdown hook writes a settle row) — but that settle is **unpriced** (the
+  provider billed the prompt, pi never saw the usage), `classify()` still calls it `silent`, the
+  hourly `request-ledger` row exits 1, and a p1 task opens a session that spends more than the
+  $0.01 of unaccounted money. #1275 resolved one by hand (a4b9ee67, $0.0118, 112127 tokens); the
+  mechanism that created the row had no mechanism to account for it.
+- **Cause**: the only process that knows *why* a request is silent is the one that killed the
+  run, and it threw that knowledge away. `bin/pi-text` set rc=124 and returned; the ledger saw an
+  unpriced settle with no cause and no cost estimate, which is indistinguishable from a crash.
+- **Guard, and it runs**: on rc 124 `bin/pi-text` calls `pi-spend-requests --attribute-session
+  SID --cause "hit the <N>s wall clock"`. That verb finds every still-silent send whose session
+  basename contains SID, prices its `prompt_tokens_est` at the **median settled $/prompt-token
+  for that model in the same ledger** (median, so one long-context outlier cannot price a kill at
+  40x), and appends one append-only `resolve` row per request. It is idempotent and never
+  touches another session's rows. `tests/pi-spend-requests.sh` pins the median, the model
+  match, the other-session isolation and the second-run no-op; `tests/pi-text.sh` pins that a
+  timed-out run actually invokes the attribution with its session id and wall clock.
+- **Measured after**: a real 3 s wall-clock kill through `run_headless` (`e2e-kill-152440`)
+  produced exactly the production shape — send, 200 response, `settle unpriced:true responded:true`
+  — and was attributed at 17167 est tokens x model median = **$0.009301**, cause `hit the 3s wall
+  clock`. `pi-spend-requests --check --stale 0` then exited **0** (row shown `resolved`), the
+  agenda row `--check --stale 30` exited 0, and `pi-tool check pi-text pi-spend-requests` passed
+  both pins twice.
+- **Lives in**: `bin/pi-text` (`account_wall_clock`), `bin/pi-spend-requests`
+  (`settle_rate`, `do_attribute_session`), `tests/pi-text.sh`, `tests/pi-spend-requests.sh`, this
   incident.
