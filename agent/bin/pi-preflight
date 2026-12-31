@@ -1631,7 +1631,17 @@ def agenda_rows():
         return False, (f"{len(noted)} session row(s) carry a note older than their last run — "
                        + "; ".join(f"{n['id']} (note {n['note']}, ran {n['run']})" for n in noted[:3])
                        + "; rewrite with `pi-agenda note ID '…'`")
-    return True, "every enabled row names a consumer, its program resolves, no task's gate passes"
+    ceiling = report.get("ceiling_killed") or []
+    if ceiling:
+        # A row killed by its own budget is a ruler that is too short, not a broken suite: it
+        # repeats every cadence and files a priority-1 for healthy work (task #1250/#1251,
+        # `pergola-e2e-openbox` 321 s of e2e against the 300 s ceiling, 2026-12-30).
+        return False, (f"{len(ceiling)} enabled `exec:` row(s) were killed by their own budget, not "
+                       "by their work — hand each a detached job (`pi-done run --timeout N -- …`) "
+                       "or ask for fewer runs per row: "
+                       + "; ".join(f"{c['id']} ({c['ceiling']}s)" for c in ceiling[:3]))
+    return True, ("every enabled row names a consumer, its program resolves, no task's gate "
+                  "passes, no row was killed by its own budget")
 
 
 def stale_links():

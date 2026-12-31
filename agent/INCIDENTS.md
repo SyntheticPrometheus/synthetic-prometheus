@@ -3,130 +3,14 @@
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-118.md` — INC-101 to INC-118, 19 entries
+- `incidents/INC-101-147.md` — INC-101 to INC-147, 50 entries
 
 ### Archives
 
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-145.md` — INC-101 to INC-145, 48 entries
-
-## INC-146 — a 57-h suspend was charged as agenda lateness, and the suspend clock failed open (2026-12-10, task #782)
-
-- **What**: this host suspended with the lid closed 2026-12-07 13:27 EST and woke 2026-12-09 22:07
-  EST (56.8 h). No timer can fire while the kernel is asleep, so every short agenda row held one
-  56-h gap. `pi-cadence` spent that time as lateness and the 22:10 tick filed a p1 (`cadence:
-  WORST due-dispatch 2.4d vs 10.0m`) against rows that had not missed a slot. The boot list does
-  not see suspend: the kernel never rebooted, so no boot gap exists. Commit `4640760` (audit,
-  22:21 EST) added `sleep_windows()` over `_COMM=systemd-sleep` and the live row went to 0 fail.
-- **Cause, second half**: `sleep_windows()` returned `[]` when journalctl could not be read
-  (missing, exit != 0, 30 s timeout). An empty list reads as "no suspends", so the same 56.8 h
-  charged as lateness — a blind clock indistinguishable from a quiet one, the exact defect task
-  #548 removed from the boot path. The first post-wake run raced journald and printed the 28.5 h
-  FAIL while the same command read clean five minutes later.
-- **Guard, and it runs**: `sleep_windows()` returns `None` on an unreadable journal (and `[]` only
-  on a successful empty read); `main()` treats `None` like an unreadable boot list — prints
-  `UNMEASURED — suspend log unreadable`, judges no row, exits 0. `tests/pi-cadence.sh` pins both
-  halves against a fabricated 56.8 h journal the boot list cannot see: an explicit empty
-  `--sleeps` still charges it (exit 1, `WORST row`, the defect), the same journal with no
-  readable journalctl is `UNMEASURED` (exit 0, no FAIL/WORST, stderr names the clock).
-- **Measured after**: `pi-cadence --quiet` = 0 fail / 59 exec rows, exit 0; `--self-test` ok;
-  `tests/pi-cadence.sh` 28/28 ok (0 FAIL); `pi-tool check pi-cadence` ok (also normalised the temp-path
-  warning the two `--sleeps` calls leaked, which made the pin diff between runs).
-- **Lives in**: `bin/pi-cadence` (`sleep_windows`, `main`), `tests/pi-cadence.sh`, this incident.
-
-## INC-147 — the instrument registry dated a prebuilt while the router answered from the distro build (2026-12-10, task #785)
-
-- **What happened**: the weekly `instruments` row went stale — `llama.cpp local 12925 upstream 13132`,
-  behind by 207 against a grace of 40. The registry's `local` was `~/.local/opt/llama-b12925/llama-cli`,
-  but `llama-router.service` ran `/usr/bin/llama-server` — pacman's build **12359**, 773 behind upstream
-  and measured by nothing. So `pi-instrument verdict` could clear a capability claim against b13132 while
-  every answer out of `127.0.0.1:9931/v1/chat/completions` came from b12359: INC-126 rebuilt one layer
-  down, where the registry and the process had quietly stopped being the same instrument.
-- **Cause**: `local` was a path chosen when the registry was written (2026-12-02) and the router's
-  `ExecStart` was chosen earlier still (2026-11-16); nothing connected "the instrument" to "the process
-  answering", and the registry's upgrade note ("point bin/pi-rail / the llama router at it") was prose
-  that no check read. The check could only ever say fresh about a binary nobody called.
-- **Fix applied**: fetched `llama-b13132-bin-ubuntu-x64.tar.gz` (23,861,853 B) into `~/.local/opt/llama-b13132`
-  (verified `llama-cli --version` → `build 13132, commit 756aea708`, and a Qwen3-0.6B generation), symlinked
-  `~/.local/opt/llama -> llama-b13132`, and added
-  `~/.config/systemd/user/llama-router.service.d/10-upstream.conf` (`LD_LIBRARY_PATH` + `ExecStart=` the
-  prebuilt, same args). Router restarted; `/props` → `b13132-756aea708`, `/v1/chat/completions` answered
-  `ok` through `qwen2.5-1.5b-instruct-q4_k_m` (36 prompt / 2 completion tokens, 20.6 tok/s prompt).
-  Registry `llama.cpp.local` now names the b13132 build; `pi-instrument check --all` → `fresh local 13132
-  upstream 13132`, exit 0. b12925 is left on disk as the rollback.
-- **Guard, and it runs**: a registry entry may carry `runs`, a command that prints the version of the
-  binary *answering right now*; a `runs` that parses and differs from `local` is `mismatch` (exit 1, the
-  running build named), and `runs` printing `none` contradicts nothing (nothing is answering).
-  `llama.cpp` carries `pgrep -x llama-server` → `readlink /proc/PID/exe --version`. `tests/pi-instrument.sh`
-  gained two assertions (mismatch is rc 1 and names 12359; `runs: none` is fresh) — 10/10 ok.
-- **Second defect, found when the task was finally worked (2026-12-10 18:2x UTC)**: the failure was
-  recorded, but its *measurement* was not. `pi-agenda`'s `run_exec` kept `lines[-1]` as a row's detail,
-  and `pi-instrument check` printed its table (`stale llama.cpp local 12925 upstream 13132`) first and
-  its upgrade note second — so the p1 title, the phone text and `agenda/DUE.md` all read
-  `instruments failed: behind by 207 — the verdict is about the instrument. curl -L …`: a distance
-  with no name and no version, and any session picking it up had to re-run the check to learn what
-  was behind what. The instrument that reports a stale instrument was itself dated blind.
-- **Guard, and it runs**: a failure record keeps both ends of a tool's output — `run_exec` now composes
-  `head | tail` when the first and last lines differ (the head is where the numbers are, the tail where
-  the conclusion is), and `pi-instrument` prints a self-contained last line per non-fresh row
-  (`STALE lagging local 12359 upstream 12926 — behind by 567 (grace 0), …`), because `lines[-1]` is what
-  a `check`-style tool's consumer files. `tests/pi-agenda.sh` fails if a two-line failing row's task title
-  lacks the head line's `local`/`upstream`/`behind by`; `tests/pi-instrument.sh` fails if a stale check's
-  last line lacks name, both versions or the distance. Both suites 0 FAIL; `pi-tool check pi-instrument`
-  and `pi-tool check pi-agenda` ok (each run twice and diffed).
-- **Class rule**: an instrument is the binary that answers, not the path in a config file; date the
-  process, not the label. A "fresh" that describes something no caller executes is a false negative on
-  the exact question the check exists for. And a failure that drops its own measurement is the same
-  false negative one layer up: the record must carry what was compared, not just the verdict on it.
-- **Lives in**: `bin/pi-instrument` (`assess`, `cmd_check`), `tests/pi-instrument.sh`,
-  `techwatch/instruments.json` (`runs`), `~/.config/systemd/user/llama-router.service.d/10-upstream.conf`,
-  `AGENTS.md` (the instrument bullet).
-
-## INC-148 — a 57-h suspend was reported as a stopped local producer (2026-12-10, task #788)
-
-- **What happened**: `local-shift-drift` failed at 2026-12-09 22:36 EST with "REGRESSED: no local
-  request for 71 hours (last 2026-12-06 23:30:59): the producer is stopped, not tapering". The box
-  had suspended 2026-12-07 13:27 and woken 2026-12-09 22:07 (**56.7 h**, INC-146's window), so 56.7
-  of those 71 h were hours in which no local request could physically be served. The producer
-  resumed on its own 17 min later (21 requests 22:53-23:53).
-- **Cause**: the silence arm in `bin/pi-model-share --check` measured wall-clock age only. The
-  agenda already knew (INC-146) that a suspended host is not a late host, and `bin/pi-cadence`
-  subtracts `systemd-sleep` windows, but the drift guard was never taught the same fact: one
-  instrument, two definitions of "asleep".
-- **Fix applied**: `sleep_windows()` / `asleep_seconds()` in `pi-model-share`, the same
-  `_COMM=systemd-sleep` JSON records `pi-cadence` uses; the tripwire is now 48 **awake** hours.
-  An unreadable suspend log returns None and the silence arm refuses to judge (INC-146's rule —
-  a failed clock read is not an empty clock). Measured on the real journal: the 71 h span is
-  **56.7 h asleep / 14.3 h awake**, so the replayed Dec 9 verdict is now a note, exit 0.
-- **Guard, and it runs**: `tests/pi-model-share.sh` gained four cases with a fabricated journald
-  export — 100 h silence with 80 h asleep exits 0; the same with only 10 h asleep exits 1 and
-  says "awake hours"; a sleep-explained 3-day rate drop does not reach the rate gate; a missing
-  export exits 0 saying the clock is blind. 63/63 ok, `pi-tool check pi-model-share` ok (twice).
-- **Class rule**: a producer cannot be called stopped across time the host spent suspended. Any
-  wall-clock silence tripwire owes the suspend clock the same subtraction the agenda already makes.
-- **Lives in**: `bin/pi-model-share` (`sleep_windows`, `asleep_seconds`, `check`),
-  `tests/pi-model-share.sh`, this incident.
-
-## INC-149 — the openbox e2e failed on a chord the desktop had not claimed (2026-12-10, task #789)
-
-- **What happened**: `pergola-e2e-openbox` failed with "turning tags off damaged the plan:
-  Ctrl+Alt+Space everything Ctrl+Alt+Up zoom-out Ctrl+Alt+Down zoom-in" (248 passed, 1 failed).
-  A rerun was 249/0, so the suite was flaky, not broken. The test asserted that the literal
-  `Super+Left` and `dock left` chords survive `tags:false`; the daemon binds `Super+Left` for
-  `neighbour?dir=left` only when openbox already owns `Ctrl+Alt+Left`. When pergola's reload ran
-  before openbox's grab, every command was still bound but on the primary `Ctrl+Alt` chords, and
-  the fixed-chord grep read that as damage.
-- **Cause**: the assertion over-specified the chord instead of the command set. Which candidate
-  binds is a function of the desktop's grab state, and the e2e raced that state.
-- **Fix applied**: `scripts/e2e.sh` snapshots the plan's commands (`awk '{$1=""; sub(/^ /,"")}'`,
-  tag commands filtered) before `tags:false` and compares the sorted command set after; a dropped
-  command fails with a diff, a changed chord does not. Verified: 251 passed, 0 failed under
-  openbox; a synthetic dropped-command case is detected and a chord-only change passes.
-- **Class rule**: an assertion about a fallback chord measures the desktop's timing, not the
-  product; assert the command, not the chord it happened to land on.
-- **Lives in**: `Projects/pergola/scripts/e2e.sh` (section 15), this incident.
+- `incidents/INC-101-149.md` — INC-101 to INC-149, 52 entries
 
 ## INC-150 — cadence paged on two caught-up slots, and its WORST line read as lateness (2026-12-10, task #794)
 
@@ -1066,13 +950,6 @@ gate and re-registers as executable text). All seven claims re-registered with `
   archives too, so a rotated entry's guard is still checked.
 - **Lives in**: `bin/pi-incidents`, `tests/pi-incidents.sh`, `tests/incidents-baseline.json`,
   `bin/pi-preflight` (`incidents`), `bin/pi-publish` (rotate before scan).
-
-### Archives
-
-Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
-
-- `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-118.md` — INC-101 to INC-118, 18 entries
 
 ## INC-193 — a verdict keyed by the task hash judged a re-run it never saw (2026-12-19, task #982)
 
@@ -2473,3 +2350,107 @@ sealed it at 194. Guard: `bin/pi-burn` now seals `(row count, sha256(last row))`
 seal ("the money ledger shrank") or whose sealed row changed — the arithmetic is never read off a
 rewritten file. `tests/pi-spend-audit.sh` pins both the truncated file and an honestly sealed control.
 **Lives in.** `bin/pi-burn`, `bin/pi-spend-audit`, `burn/log.watermark`, `tests/pi-spend-audit.sh`.
+
+**Addendum (task #1260).** The seal above was only ever *written*. The hourly sampler re-sealed
+unconditionally, so a rewrite followed by one append would have laundered the short ledger into a
+clean one before `--check` read it — the exact sequence of 2026-12-29. `verify_seal` now runs at the
+start of the sample path: a file shorter than its seal, or whose sealed row changed, is refused
+(exit 3, nothing appended, no provider call), and `tests/pi-burn.sh` pins the refusal plus an
+honestly-sealed control that must still append.
+
+## INC-252 — a row killed by its own 300 s ceiling filed a priority-1 for a healthy suite (2026-12-30, tasks #1250/#1251)
+
+**What happened.** `pergola-e2e-openbox` runs three e2e passes that measured {108, 106, 107}s — 321 s
+of work against the agenda tick's 300 s `exec:` ceiling. Runs 1 and 2 had already passed (251 pass /
+0 fail) when the third was cut off, and the tick recorded `timeout after 300s` and filed a phone
+priority-1 as if the suite had failed. Every cadence repeated it, so the same healthy row would have
+bought a session each time.
+
+**Cause.** Nothing read the difference between "the work failed" and "the ruler was too short". The
+journal row was `ok: false` with `detail: timeout after <N>s`, and both `pi-agenda tick` (which files
+the p1) and `pi-agenda lint` treated that record as any other failure — the seconds were in the text
+and no reader parsed them.
+
+**Guard, and it runs.** `pi-agenda lint` reads the latest non-claim `obligation` journal record per
+enabled row, matches `^timeout after (\d+)s`, and exits 1 naming the row, the ceiling in seconds and
+both remedies (`pi-done run --timeout N`, or fewer runs per row) unless the row's command already
+launches a detached job (`pi-done run`, `systemd-run`, `nohup`, `--detach`) — a row that hands its
+work off is measured by the handoff, not by the ceiling. `bin/pi-preflight`'s `agenda rows` check
+fails the same fact, because lint alone is a reader nobody is blocked by. `tests/pi-agenda.sh` pins
+the fixture row (no record, timeout, green-after-kill, detached, disabled) and `tests/pi-preflight.sh`
+pins the blocking half. Live: `pergola-e2e-openbox` now runs through `pi-done run --timeout 1800`,
+and `pi-preflight "agenda rows"` exits 0 with "no row was killed by its own budget".
+**Lives in.** `bin/pi-agenda` (`ceiling_kills`, `latest_runs`), `bin/pi-preflight` (`agenda_rows`),
+`tests/pi-agenda.sh`, `tests/pi-preflight.sh`, agenda row `pergola-e2e-openbox`.
+
+## INC-253 — a provider 402 was read as a clean exit, so "You still there?" got five hours of silence (2026-12-30, task #1256)
+
+- **What happened**: the owner's text arrived 2026-12-30T20:10:48Z ("You still there?"), #1256 was
+  filed, and a fresh session spawned 1 s later at a **$0.18** OpenRouter balance. The provider
+  answered `stopReason: error` — `402: This request requires more credits … can only afford
+  79904`. The CLI exited **0**, `parse_events` found no text, the dispatch ledger recorded
+  `route: fresh, ok: true, wall_s: 2.4`, and `text/log` said only "attempt failed (exit 0, 2 s):
+  Still queued; the next run tries again". No text went out; the question sat 5 h 10 min until the
+  hourly task loop opened a session for it.
+- **Cause**: `parse_events()` read `content` and `usage` from an assistant message and never
+  `stopReason`/`errorMessage`, so a billing refusal was byte-identical to a terse answer;
+  `run_headless()` returned the CLI's rc 0 as the run's verdict; and the one sentence the owner
+  would have needed describes a queue ("next run tries again"), not a wall no retry can cross.
+- **Guard, and it runs**: `parse_events` records `error`/`stop`; `run_headless` makes an errored
+  turn with no answer rc 1; `money_wall()` recognises a credit refusal; `credit_wall_notice()`
+  tells the owner once per unchanged wall (again at once when the wording changes — the same
+  state-diff rule as `cap_notice`) naming the balance, the floor and the remedy, and the ledger
+  route `credit-wall` is not counted by the two-failure bug ladder. `tests/pi-text.sh` pins the
+  refusal read, a normal answer not flagged, one notice per unchanged wall, a changed wall
+  speaking, and `run_headless` rc 1 on an errored empty turn.
+- **Measured after**: `tests/pi-text.sh` **232 ok, 0 FAIL, rc 0**, identical output on two
+  consecutive runs; `pi-rail status` credit **$98.50**, floor $1.00, state paid.
+- **Lives in**: `bin/pi-text` (`parse_events`, `run_headless`, `money_wall`, `credit_wall_notice`,
+  `run_one`), `tests/pi-text.sh`, this incident.
+
+## INC-254 — a $510 "balance" released the rail to a paid model with $0.18 left (2026-12-30, task #1265)
+
+- **What happened**: at 2026-12-30T02:50Z `credits-watch` engaged the free rail correctly
+  (credit $0.15 ≤ floor $1.00). At 03:52Z it **released** — `released: default model ->
+  openrouter/deepseek/… (credit $510.00)`. $510 is the account's lifetime `credited` total, not the
+  balance ($0.18). The paid model went back in front with no money behind it: the owner's "You
+  still there?" at 20:10Z died on 402 in 2.4 s, and the channel said nothing until the hourly task
+  loop recovered it five hours later (INC-253 is that half). The owner refilled and texted
+  "you have not successfully figured out how to continue without cloud models".
+- **Cause**: `release()` trusted `credit()["estimate"]` from the newest `remaining` row with no
+  cross-check. The provider already publishes the invariant `remaining == credited - spent` on
+  every honest sample this host recorded (checked: 610 - 512.04 = 97.956, exact), so a `remaining`
+  carrying `credited`, or a spend cache that reads negative, manufactures a release.
+- **Guard, and it runs**: `credit()` clamps any `sample` above `credited - spent + $0.05` to the
+  bound and marks it `SUSPECT` in `why`; it clamps the *estimate* (sample - local spend) to the same
+  bound, closing the negative-spend route; and `release()` refuses a sample older than
+  `PI_OFFLINE_RELEASE_AGE` (2 h) — a number from yesterday is the same failure one coat further out.
+- **Measured after**: `tests/pi-rail.sh` **85 ok, 0 FAIL, rc 0** (was 76), including a fabricated
+  row (remaining 510 / credited 510 / spent 509.8), a negative spend bucket, and a 3 h-old honest
+  $5 sample that refuses to release; `bin/pi-tool check pi-rail` ok on two runs; live
+  `pi-rail status` credit $97.96, state paid, local Llama-3.2-3B **ready (probed now)**.
+- **Lives in**: `bin/pi-rail` (`credit`, `release`), `tests/pi-rail.sh`, this incident.
+
+## INC-255 — a local llama.cpp turn was reported as a silent bill and failed the hourly ledger row (2026-12-31, task #1268)
+
+- **What happened**: at 2026-12-31T05:12:02Z the `request-ledger` row exited 1 with
+  `SILENT: 1 request(s) billed with no settle record, ~1302 prompt tokens unaccounted`, naming
+  `8f569f69…`: a `Llama-3.2-3B-Instruct-Q4_K_M` turn served by the local llama-router on
+  127.0.0.1:9931, 89 s of CPU, cost **$0**. Nothing left the host, so there was no bill to be
+  silent about — and `--resolve` would have been an accounting of money nobody spent.
+- **Cause**: llama.cpp returns no `usage` block, so the settle row is unpriced with zero tokens —
+  byte-for-byte the shape of a stream aborted after the prompt was accepted, which *is* a bill
+  (INC-228). The classifier had no way to say "the provider is this host", and `priced` in the hook
+  cannot help: there is no cost and no token count to see. Every local turn therefore nagged, and
+  the p1 that opened this session was the second such false positive on the same row
+  (#1125, #1193, #1245, #1258, #1268 were all filed this way; the earlier ones were real aborts).
+- **Guard, and it runs**: `bin/pi-spend-requests` reads `models.json` and treats any provider whose
+  `baseUrl` is loopback as unbilled: an unpriced settle for one of its model ids (bare or
+  `local/<id>`) is the state `free`, counted and printed as `N free (local, $0)` and never silent.
+  Read from the registry rather than the model name because a name is a label and a baseUrl is a
+  route — a remote model with the identical row shape stays `silent`.
+- **Measured after**: `--check --stale 30` **rc 0** on the live ledger, `827 requests: 809 settled
+  ($0.494135), 0 silent, …, 1 free (local, $0)`; `tests/pi-spend-requests.sh` **rc 0** with a new
+  fixture where `l1` (local, unpriced, responded) is `free` and `l2` (remote `m/x`, identical shape)
+  stays `silent`; `bin/pi-tool check pi-spend-requests` ok twice.
+- **Lives in**: `bin/pi-spend-requests` (`local_models`, `is_local`, `classify`), `tests/pi-spend-requests.sh`, `models.json`, agenda row `request-ledger`.

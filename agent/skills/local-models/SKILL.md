@@ -462,3 +462,7 @@ not down — the marker records which rail took the default (`rail`), and when t
 answering a tool-calling probe, `sync` walks to the next rail before it considers local. `status`
 lists both rails and whether each has a key; `bin/pi-tier` classifies the Groq free ids as `free`
 so the weak-tier scaffold still matches the model that is actually answering.
+
+## A free rung that answers nothing is a dead rung
+
+A rail can answer a small tool probe and still be dead for a session: groq's `openai/gpt-oss-120b` free tier meters 8,000 tokens/min while a pi harness sends ~16,300, so every session 413s and pi exits 0 with no text (measured 2026-12-31, task #1267). It was retired from `FREE_RAILS`; `bin/pi-rail-rung2-check` reads the shipped ladder and fails if it comes back, so probe evidence alone cannot put it back.
