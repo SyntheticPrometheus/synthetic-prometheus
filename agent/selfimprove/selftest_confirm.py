@@ -6,7 +6,8 @@ about refusals as much as verdicts: a stale run, a reseeded family, an arm edite
 a second freeze of the same bytes, and a confirmation win that regresses the development floor
 must each fail to promote. Uses a temp CONFIRM_DIR/LEDGER; no network, no model, no cost.
 
-  selftest_confirm.py
+  selftest_confirm.py               # all cases
+  selftest_confirm.py --case rejudge --repeat 40   # chase one flaky case cheaply
 """
 import hashlib
 import json
@@ -473,23 +474,44 @@ def _c17():
     return call("measure", "--base", str(arm("base14")), "--cand", str(a))
 
 
-def main():
+def main(argv=None):
+    """--case SUBSTR runs the matching cases only; --repeat N runs the selection N times. Both
+    exist so a one-in-twenty failure can be chased without paying for the other nineteen
+    (task #1274: the count alone left the failing case unnamed across four FAIL ledger rows)."""
     global TMP, ENV
-    fails = 0
-    for name, want_rc, want_text, fn in CASES:
-        with tempfile.TemporaryDirectory() as td:
-            TMP = Path(td)
-            ENV = {**os.environ, "CONFIRM_DIR": str(TMP / "confirm"),
-                   "CONFIRM_LEDGER": str(TMP / "ledger.jsonl")}
-            (TMP / "ledger.jsonl").write_text("")
-            rc, out = fn()
-        ok = rc == want_rc and (want_text is None or want_text in out)
-        print(f"{'ok  ' if ok else 'FAIL'} [{rc}/{want_rc}] {name}")
-        if not ok:
-            fails += 1
-            print("\n".join("      " + ln for ln in out.splitlines()[-8:]))
-    print(f"\n{len(CASES) - fails}/{len(CASES)} confirmation cases pass")
-    return 1 if fails else 0
+    argv = list(sys.argv[1:] if argv is None else argv)
+    only = argv[argv.index("--case") + 1] if "--case" in argv else None
+    reps = int(argv[argv.index("--repeat") + 1]) if "--repeat" in argv else 1
+    picked = [c for c in CASES if only is None or only.lower() in c[0].lower()]
+    if not picked:
+        print(f"no case matches {only!r} ({len(CASES)} cases)")
+        return 2
+    failed, ran = [], 0
+    for _ in range(reps):
+        for name, want_rc, want_text, fn in picked:
+            with tempfile.TemporaryDirectory() as td:
+                TMP = Path(td)
+                ENV = {**os.environ, "CONFIRM_DIR": str(TMP / "confirm"),
+                       "CONFIRM_LEDGER": str(TMP / "ledger.jsonl")}
+                (TMP / "ledger.jsonl").write_text("")
+                try:
+                    rc, out = fn()
+                except Exception as e:                    # a crash is a failure, and it is named
+                    rc, out = "crash", f"{type(e).__name__}: {e}"
+            ok = rc == want_rc and (want_text is None or want_text in out)
+            print(f"{'ok  ' if ok else 'FAIL'} [{rc}/{want_rc}] {name}")
+            ran += 1
+            if not ok:
+                failed.append(name)
+                print("\n".join("      " + ln for ln in out.splitlines()[-8:]))
+    # The summary is the only line most callers keep (maintain.py keeps tail[-1]), so it must name
+    # the failing case: a bare "19/20" was four publish-ledger rows of unreadable detail.
+    if failed:
+        print(f"\n{ran - len(failed)}/{ran} confirmation cases pass — failed: "
+              + "; ".join(dict.fromkeys(failed)))
+        return 1
+    print(f"\n{ran}/{ran} confirmation cases pass")
+    return 0
 
 
 if __name__ == "__main__":

@@ -241,7 +241,17 @@ def judge():
 def ledger():
     r = subprocess.run([sys.executable, str(AGENT / "selfimprove" / "maintain.py"),
                         "--check", "--research", "--lineage"], capture_output=True, text=True)
-    return r.returncode == 0, (r.stdout.strip().splitlines() or ["no output"])[-1]
+    lines = r.stdout.strip().splitlines() or ["no output"]
+    if r.returncode == 0:
+        return True, lines[-1]
+    # The last line is the *research* count whenever every section printed, so reporting it named a
+    # reason that was not the reason (task #1264: "FAIL ledger research files 27, unindexed 0" on
+    # four runs, cause unrecoverable). A failing run names the line that failed, or its stderr.
+    for l in lines:
+        if l.startswith(("DRIFT:", "UNINDEXED:", "LINEAGE:")) or "selftest failed" in l:
+            return False, l.strip()
+    err = (r.stderr or "").strip().splitlines()
+    return False, (err[-1] if err else lines[-1]).strip()
 
 
 def allowlist():

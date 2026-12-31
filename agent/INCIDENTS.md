@@ -3,13 +3,6 @@
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-147.md` — INC-101 to INC-147, 50 entries
-
-### Archives
-
-Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
-
-- `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
 - `incidents/INC-101-149.md` — INC-101 to INC-149, 52 entries
 
 ## INC-150 — cadence paged on two caught-up slots, and its WORST line read as lateness (2026-12-10, task #794)
@@ -2454,3 +2447,27 @@ and `pi-preflight "agenda rows"` exits 0 with "no row was killed by its own budg
   fixture where `l1` (local, unpriced, responded) is `free` and `l2` (remote `m/x`, identical shape)
   stays `silent`; `bin/pi-tool check pi-spend-requests` ok twice.
 - **Lives in**: `bin/pi-spend-requests` (`local_models`, `is_local`, `classify`), `tests/pi-spend-requests.sh`, `models.json`, agenda row `request-ledger`.
+
+## INC-256 — a pin that died under `set -eu` was recorded as `rc=1` and nothing else (2026-12-31, task #1273)
+
+- **What happened**: the 3-day complete pin run (`pins-complete`, job j54174166) failed at
+  2026-12-31T15:33:19Z after **3744 s** with a 46-byte log: `FAIL pi-text test failed: rc=1`. The
+  task loop then filed it as a p1 "unseen completion event" — the event was read, but the record
+  it carried named no command, no line and no assertion, so nothing could be repaired from it. The
+  test passed 7/7 on re-run (3 sequential, 4 in parallel under CPU load, and inside a 200 M memory
+  cap), so the failing run's cause is unrecoverable by construction: `run_test()` kept only lines
+  starting with `FAIL`, and a script that dies under `set -eu` prints none.
+- **Cause**: two halves. `bin/pi-tool run_test()` built its detail from `[l for l in out if
+  l.startswith("FAIL")]` and fell back to the bare `rc=<n>`, discarding every other line the pin
+  wrote. `tests/pi-text.sh` had no ERR trap, so a command that fails mid-script exits 1 with its
+  last output as the only trace — and that trace was the part being thrown away.
+- **Guard, and it runs**: `run_test()` now appends the pin's last non-blank output line to the
+  detail (`test failed: rc=1, last output: …`) when the pin printed no `FAIL`; `tests/pi-text.sh`
+  carries an `ERR` trap that names the line and the command it died on. `tests/pi-tool.sh` pins
+  both halves with a fixture that dies silently and one that names its own line.
+- **Measured after**: `bin/pi-tool check pi-tool` **ok**, `bin/pi-tool check pi-text` **ok**; the
+  silent-death fixture reports `test failed: rc=1, last output: partial evidence`, and an injected
+  fault in the live test prints `FAIL pi-text died at line 80 (rc 1): split=$(load '` instead of a
+  bare rc.
+- **Lives in**: `bin/pi-tool` (`run_test`), `tests/pi-text.sh` (ERR trap), `tests/pi-tool.sh`, this
+  incident.
