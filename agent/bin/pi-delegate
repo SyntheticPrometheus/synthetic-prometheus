@@ -8,6 +8,9 @@ self-improve suite, or a shell where no TUI is running.
   pi-delegate plan  "<task>" [--cwd DIR] [--files N]     decide solo / delegate / parallel
   pi-delegate run   --agent NAME --task "..." [--cwd DIR] [--model M] [--timeout S] [--sandbox]
                     [--plan PATH]                         dispatch one agent, fold its output;
+                                                          the model is resolved (catalog, auth, credit)
+                                                          before anything is spent — exit 4 names why
+                                                          (--force-model overrides that refusal);
                                                           exploration needs --plan, one line per step;
                                                           --sandbox keeps auth.json out of the wall
                                                           and has the host proxy inject the key
@@ -49,6 +52,7 @@ skills/delegate/SKILL.md.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -360,6 +364,144 @@ def rail_state() -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return st if st.get("engaged") else {}
+
+
+THINKING_SUFFIXES = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+OPENROUTER_CREDITS = "https://openrouter.ai/api/v1/credits"
+OPENROUTER_KEY = "https://openrouter.ai/api/v1/key"
+
+
+def model_catalog(pattern: str | None = None) -> list[tuple[str, str]]:
+    """`pi --list-models` is the only authority on which ids resolve; asked through PI so a test
+    stub answers the same question the real binary would. Empty on failure."""
+    try:
+        r = subprocess.run([PI, "--list-models"] + ([pattern] if pattern else []),
+                           capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in r.stdout.splitlines()[1:]:
+        f = line.split()
+        if len(f) >= 2 and not f[0].startswith("provider"):
+            rows.append((f[0], f[1]))
+    return rows
+
+
+def route_model(model: str, rows: list[tuple[str, str]]) -> tuple[str, str, list[str]]:
+    """(provider, model id, nearest ids) for the id as pi resolves it, or ("", "", near).
+
+    pi takes `provider/id` as a provider prefix and otherwise matches inside its catalog; an id
+    in neither dead-ends as `Use /login to log into a provider` — in the child, after the row is
+    written (task #1257: 8 scouts on `google/gemini-flash-latest` for a catalog that only carries
+    `~google/gemini-flash-latest`)."""
+    pairs = set(rows)
+    ids = {i for _, i in rows}
+    head, _, rest = model.partition("/")
+    if rest and (head, rest) in pairs:
+        return head, rest, []
+    if model in ids:
+        provs = {p for p, i in rows if i == model}
+        if len(provs) > 1:
+            try:
+                pref = json.loads((AGENT_DIR / "settings.json").read_text()).get("defaultProvider")
+            except (OSError, json.JSONDecodeError):
+                pref = None
+            provs = {pref} if pref in provs else provs
+        return sorted(provs)[0], model, []
+    base, sep, lvl = model.rpartition(":")
+    if sep and lvl in THINKING_SUFFIXES:
+        provider, mid, near = route_model(base, rows)
+        if provider:
+            return provider, mid, []
+    if "/" not in model:
+        # A bare token is pi's shorthand (`--model haiku`): the same fuzzy search answers it, and
+        # only one distinct id is allowed to — two candidates is a coin flip, not a route.
+        hits = model_catalog(model)
+        wants = {i for _, i in hits}
+        if len(wants) == 1:
+            return hits[0][0], next(iter(wants)), []
+        if wants:
+            return "", "", sorted(wants)[:3]
+    return "", "", difflib.get_close_matches(model, sorted(ids), n=3, cutoff=0.5)
+
+
+def provider_readiness(provider: str) -> tuple[int, str]:
+    """`pi auth check` for the provider: 0 ready, 1 not_ready, 2 invalid (the /login cases)."""
+    try:
+        r = subprocess.run([PI, "auth", "check", "--provider", provider, "--json"],
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 0, f"credential probe failed ({e})"
+    detail = (r.stdout or r.stderr).strip()
+    try:
+        parsed = json.loads(r.stdout).get("reason") or ""
+    except (ValueError, AttributeError):
+        parsed = ""
+    return r.returncode, parsed or detail[-200:]
+
+
+def provider_credit(provider: str) -> tuple[float | None, str]:
+    """(credits left, note) where the provider exposes a free balance endpoint. None = unknown:
+    an unreadable balance is reported, not treated as zero."""
+    if provider != "openrouter":
+        return None, ""
+    try:
+        key = json.loads((AGENT_DIR / "auth.json").read_text()).get(provider, {}).get("key")
+    except (OSError, json.JSONDecodeError):
+        key = None
+    if not key:
+        return None, "no key in auth.json"
+    left = None
+    for url, pick in ((OPENROUTER_KEY, "limit_remaining"), (OPENROUTER_CREDITS, None)):
+        try:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.loads(resp.read()).get("data") or {}
+        except (OSError, ValueError, urllib.error.URLError) as e:
+            return None, f"balance unreadable ({e})"
+        if pick:
+            if data.get(pick) is not None:
+                return float(data[pick]), ""
+        else:
+            got = float(data.get("total_credits") or 0) - float(data.get("total_usage") or 0)
+            left = got if left is None else min(left, got)
+    return left, ""
+
+
+def dispatch_model_refusal(model: str) -> str:
+    """Why `run` must not start a child on this model, or "" when it is routable.
+
+    Runs before pi-admit and before the open ledger row, so an unroutable or credit-exhausted
+    model costs one catalog call (~0.6 s) instead of a slot, a row, and a panel of raters."""
+    rows = model_catalog()
+    if not rows:
+        return ("cannot resolve model ids: `pi --list-models` returned nothing, so routability "
+                f"of {model} is unknown; fix pi (or pass --force-model) before dispatching")
+    provider, mid, near = route_model(model, rows)
+    if not provider:
+        hint = f"; nearest in the catalog: {', '.join(near)}" if near else ""
+        providers = ", ".join(sorted({p for p, _ in rows}))
+        return (f"{model} is not in pi's model catalog, so no provider resolves it "
+                f"(providers here: {providers}){hint}. Use the exact id from `pi --list-models` "
+                "(a missing `~` or `:free` suffix is a different model), or --force-model.")
+    ready, why = provider_readiness(provider)
+    if ready != 0:
+        return (f"{model} resolves to provider {provider}, which is not ready ({why}); that child "
+                f"dies with `Use /login to log into a provider`. Run `pi auth login {provider}` "
+                "or pass --force-model.")
+    left, note = provider_credit(provider)
+    # $1.00 is pi-rail's floor (bin/pi-rail status), so a dispatch is never released below the
+    # point the rail itself calls exhausted; the arithmetic credited-spent is the invariant
+    # INC-254's guard clamps to, not the lifetime `credited` total that once read $510.
+    if left is not None and left < 1.0:
+        return (f"{model} resolves to {provider}, but the account has ${left:.2f} left (pi-rail's "
+                "floor is $1.00) — that child returns 402 `maximum cost exceeds available credits` "
+                "after the row is written (task #1257). Top up, or pass --force-model.")
+    if note:
+        print(f"pi-delegate: {provider} balance unknown ({note}); dispatching {model}",
+              file=sys.stderr)
+    return ""
 
 
 def router_models() -> list[str]:
@@ -810,6 +952,15 @@ def cmd_run(args) -> int:
             f"escalates to cloud at {residue}:\n  {fallback}\n"
             "(--via-local runs that now through this command; --allow-local re-measures the "
             "harness path.)")
+    # Resolve the model before anything is spent on it: a dispatch row (and an admission slot)
+    # written for an id no provider answers is a child that dies at its first request — 8 scouts
+    # on `google/gemini-flash-latest` cost a panel and taught the ledger only from failed rows
+    # (task #1257). Ordered after the local rail so a local/* id keeps its own refusal.
+    if model and not getattr(args, "force_model", False):
+        why = dispatch_model_refusal(model)
+        if why:
+            print(f"pi-delegate: refusing to dispatch — {why}", file=sys.stderr)
+            return 4
     sandbox_conf = None
     if args.sandbox and local_rail:
         sys.exit("pi-delegate: --sandbox cannot reach the host's local model server "
@@ -2268,6 +2419,9 @@ def main() -> int:
     p.add_argument("--task", required=True)
     p.add_argument("--cwd", default=".")
     p.add_argument("--model")
+    p.add_argument("--force-model", action="store_true",
+                   help="dispatch even when the id is absent from pi's catalog, its provider is "
+                        "not logged in, or the account balance cannot cover it (task #1257)")
     p.add_argument("--allow-local", action="store_true",
                    help="permit a Pi subagent on a local/* model (measured 397 s for 2 tokens)")
     p.add_argument("--via-local", action="store_true",

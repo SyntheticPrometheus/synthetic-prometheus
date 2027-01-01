@@ -19,6 +19,7 @@ is not a promotion (gate.py decides the floor; this script refuses to skip it).
 Exit codes on decide: 0 confirm, 2 hold, 3 reject, 1 void/refuse.
 """
 import argparse
+import calendar
 import hashlib
 import json
 import math
@@ -62,6 +63,22 @@ def freeze_path(arm_sha):
 def superseded(arm_sha):
     """Freezes retired because the judge changed under them, oldest first."""
     return sorted(CONFIRM.glob(f"frozen-{arm_sha[:12]}.superseded-*.json"))
+
+
+def retire_stamp(sha12):
+    """A retired-family suffix that is unique even when rejudges land in the same second.
+
+    The stamp is second-resolution, so a fast run (or the selftest's three freezes) reused it and
+    the second rename of the non-empty retired dir died with Errno 39 instead of reaching the
+    rejudge cap (task #1285). A numeric suffix keeps the names sortable and the glob unchanged.
+    """
+    base = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    stamp, n = base, 1
+    while ((CONFIRM / f"{sha12}.superseded-{stamp}").exists()
+           or (CONFIRM / f"frozen-{sha12}.superseded-{stamp}.json").exists()):
+        n += 1
+        stamp = f"{base}-{n}"
+    return stamp
 
 
 def ledger():
@@ -227,7 +244,7 @@ def cmd_freeze(a):
                              f"{len(superseded(s))} times ({superseded(s)[-1].name}) and still has "
                              f"no verdict — a judge that keeps moving is not grounds for another "
                              f"seed; settle the judge first")
-        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        stamp = retire_stamp(s[:12])
         fam = CONFIRM / s[:12]
         if fam.exists():
             fam.rename(CONFIRM / f"{s[:12]}.superseded-{stamp}")
@@ -371,8 +388,12 @@ def merge(paths, k):
 
 
 def parse_stamp(s):
+    """Epoch seconds of a UTC stamp. timegm, never mktime: the stamps are written with
+    time.gmtime, so mktime would read them in the host zone and move a fresh run by the offset
+    (5 h in EST — which silently bought the provenance check the margin that made
+    selftest_confirm's '+60 s later' records pass; east of UTC it voids every run)."""
     try:
-        return time.mktime(time.strptime(s, "%Y%m%dT%H%M%S"))
+        return calendar.timegm(time.strptime(s, "%Y%m%dT%H%M%S"))
     except Exception:
         return None
 

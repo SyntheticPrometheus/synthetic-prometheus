@@ -70,7 +70,10 @@ def check():
                             capture_output=True, text=True)
         tail = (st.stdout or st.stderr).strip().splitlines()
         if st.returncode != 0:
-            problems.append(f"{name} selftest failed: {tail[-1] if tail else 'no output'}")
+            # Keep the assertion detail, not just the summary: the four 2026-12/31 FAIL ledger
+            # rows carried "19/20 confirmation cases pass" and nothing that named the case.
+            problems.append(f"{name} selftest failed: "
+                            + (" | ".join(tail[-3:]) if tail else "no output"))
         else:
             print(f"{name} selftest: {tail[-1] if tail else 'ok'}")
     print(f"suite {cur[:12]}  runs {len(rs)}  arms {len(accepted)}")

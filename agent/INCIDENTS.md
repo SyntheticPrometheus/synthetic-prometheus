@@ -10,34 +10,7 @@ Older entries, rotated out so this file stays readable and publishable (`bin/pi-
 Older entries, rotated out so this file stays readable and publishable (`bin/pi-incidents rotate`):
 
 - `incidents/INC-007-100.md` — INC-7 to INC-100, 95 entries
-- `incidents/INC-101-151.md` — INC-101 to INC-151, 54 entries
-
-## INC-152 — `0 fail` hid a 57-h wall-clock outage, and a sleep could pair across a reboot (2026-12-10, task #795)
-
-- **What happened**: after the 56.8 h suspend of 2026-12-07 13:27 -> 12-09 22:07, `bin/pi-cadence`
-  subtracted the sleep and printed `0 fail / 59 exec rows` while `publish-watch` was genuinely
-  blocked for the whole window. The #787 audit's debator attacked the fix and the FLIP was that host
-  availability and scheduler rate were conflated: every row that lost slots to the suspend was
-  laundered into PASS, so the one number a reader trusts said nothing happened.
-- **Cause, second half**: `sleep_windows()` paired `"Performing sleep operation"` with the next
-  `"returned from sleep operation"` without comparing `_BOOT_ID`. A box that died asleep and booted
-  again produced a window spanning the reboot, double-counting downtime the boot list already owns
-  and ending it at a timestamp in a different boot.
-- **Fix applied**: a distinct `SUSPEND` verdict (exit 0, never a FAIL) counts and prints the
-  wall-clock slots the host was asleep for, so the footer reads `N suspend` beside `N fail` and the
-  suspend cannot pass as clean; `sleep_windows()` closes a sleep only inside the boot it started in
-  and drops the orphan (the boot gap owns that time); `gaps()` drops any interval that touches
-  unarmed time instead of measuring a fragment (the fragment is what inflated `dense`); `dense`
-  needs `--min-n` intervals and at least one owed slot; `DEAD` measures armed silence. Live after
-  the change: `0 fail / 59 rows · 29 suspend · 9 dense` (the debator's FLIP bar was <=10 dense).
-- **Guard, and it runs**: `bin/pi-cadence --self-test` gained `suspend57h` -> SUSPEND,
-  `suspend_real_miss` -> FAIL (a suspend does not launder awake lateness), `suspend_n_a` -> SUSPEND
-  (availability outranks n/a's silence), and `sleep_boot_pairing` (same boot pairs, cross-boot and
-  orphan do not); `tests/pi-cadence.sh` pins the footer line, the no-FAIL assertion, and the
-  cross-boot journal through `--sleep-journal`. Tester panel: boundaries + state lenses, with a
-  `--plan` handover (the reason #787's panel never ran).
-- **Lives in**: `bin/pi-cadence` (`sleep_windows`, `gaps`, `verdict_for`, `report`),
-  `tests/pi-cadence.sh`, this incident.
+- `incidents/INC-101-152.md` — INC-101 to INC-152, 55 entries
 
 ## INC-153 — a deliberate stop was written as UNKNOWN, so it blocked preflight and bought a session (2026-12-10, task #800)
 
@@ -2455,3 +2428,27 @@ and `pi-preflight "agenda rows"` exits 0 with "no row was killed by its own budg
 - **Lives in**: `bin/pi-text` (`account_wall_clock`), `bin/pi-spend-requests`
   (`settle_rate`, `do_attribute_session`), `tests/pi-text.sh`, `tests/pi-spend-requests.sh`, this
   incident.
+
+## INC-258 — eight scouts were dispatched on a model id that no provider answers (2026-12-30, task #1257)
+
+- **What happened**: on 2026-12-30 a panel fired 8 `scout` fan-outs on `google/gemini-flash-latest`.
+  pi's catalog carries `~google/gemini-flash-latest` — the `~` is OpenRouter's alias, so the plain
+  string is a different model that no provider resolves. Every child died at its first request:
+  first 402 `maximum cost exceeds available credits`, later `Use /login to log into a provider`.
+  Each had already taken a `pi-admit` slot and written an open ledger row, so the panel lost 8
+  raters and the ledger only learned from failed rows — the dispatch was recorded as work.
+- **Cause**: `cmd_run` resolved the *local/* case* (task #577) and nothing else. `--model` and the
+  agent frontmatter's `model:` line went straight into the child's argv, so an id pi could not
+  resolve was discovered by the child, after admission and after the row.
+- **Guard, and it runs**: `dispatch_model_refusal()` asks the same three questions before
+  `pi-admit` and before the open row — `pi --list-models` for the id (prefix, exact, `:<level>`
+  suffix and a unique bare-token search), `pi auth check --provider` for the credential, and the
+  provider's own balance endpoint for credits (credited − spent, the invariant INC-254 clamps to;
+  floor $1.00, pi-rail's). A refusal exits 4 with the reason and the catalog's nearest ids; an
+  unreadable balance is reported and does not block; `--force-model` is the named override.
+- **Measured after**: live `run --model google/gemini-flash-latest` → rc 4 in **771 ms**, ledger
+  780 → 780 rows, message naming `~google/gemini-flash-latest`. `tests/pi-delegate.sh`
+  **113 ok, 0 FAIL** on two identical runs, including the <2 s refusal, the untouched ledger and
+  burn log, the exact catalog id still dispatching, and `--force-model`.
+- **Lives in**: `bin/pi-delegate` (`model_catalog`, `route_model`, `provider_readiness`,
+  `provider_credit`, `dispatch_model_refusal`), `tests/pi-delegate.sh`, this incident.
